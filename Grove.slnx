@@ -1,0 +1,17 @@
+<Solution>
+  <Project Path="Core/Grove.Core.csproj" />
+  <Project Path="Grove.Backends.Cpu/Grove.Backends.Cpu.csproj" />
+  <Project Path="Grove.Backends.Cuda/Grove.Backends.Cuda.csproj" />
+  <Project Path="Grove.Benchmarks/Grove.Benchmarks.csproj" />
+  <Project Path="Grove.Data/Grove.Data.csproj" />
+  <Project Path="Grove.Diagnostics/Grove.Diagnostics.csproj" />
+  <Project Path="Grove.Generate/Grove.Generate.csproj" />
+  <Project Path="Grove.IO/Grove.IO.csproj" />
+  <Project Path="Grove.Metrics/Grove.Metrics.csproj" />
+  <Project Path="Grove.Models/Grove.Models.csproj" />
+  <Project Path="Grove.Nn/Grove.Nn.csproj" />
+  <Project Path="Grove.Optim/Grove.Optim.csproj" />
+  <Project Path="Grove.Samples/Grove.Samples.csproj" />
+  <Project Path="Grove.Text/Grove.Text.csproj" />
+  <Project Path="Grove.Train/Grove.Train.csproj" />
+</Solution>
