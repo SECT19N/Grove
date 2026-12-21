@@ -1,5 +1,11 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
+    <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
