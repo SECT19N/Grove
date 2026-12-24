@@ -13,6 +13,8 @@ dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
 dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- compress
+dotnet run -c Release --project Grove.Samples -- order
+dotnet run -c Release --project Grove.Samples -- search
 dotnet run -c Release --project Grove.Samples -- gpu
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
@@ -54,7 +56,7 @@ Tensor.Seed(1);
 ImageFolder images = new("images");
 Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.7, 0.15, 0.15);     // training, validation, test
 
-ITransform augment = new Compose(new RandomResizedCrop(64, 64, SmallestShare: 0.5f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
+ITransform augment = new Compose(new RandomResizedCrop(64, 64, SmallestShare: 0.5f), new RandomRandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
 ITransform plain = new Resize(64, 64);
 DataLoader training = new(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4);
 DataLoader validation = new(parts[1], 32, transform: plain.OnInput(), workers: 4);
@@ -199,6 +201,62 @@ Measured with the sample `compress` on a laptop processor (i5-1135G7):
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
 `GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
+
+## Several inputs and outputs
+
+Derive the model from `MultiModule` if it sees, for example, a photo and a table row, or gives more than one answer:
+
+```csharp
+class HouseModel : MultiModule {
+    readonly Module photo, row, price, kind;
+
+    public HouseModel() {
+        photo = AddChild(Networks.Cnn(32), "photo");
+        row = AddChild(new Dense(32), "row");
+        price = AddChild(new Dense(1), "price");
+        kind = AddChild(new Dense(4), "kind");
+    }
+
+    protected override IReadOnlyDictionary<string, Tensor> Run(IReadOnlyDictionary<string, Tensor> inputs) {
+        Tensor both = Tensor.Cat(1, photo.Forward(inputs["photo"]), row.Forward(inputs["row"]));
+        return new Dictionary<string, Tensor> { ["price"] = price.Forward(both), ["kind"] = kind.Forward(both) };
+    }
+}
+```
+
+The dataset gives `new MultiSample(inputs, targets)` with the same names. The rest stays as it is:
+
+```csharp
+MultiLoss loss = new(("price", new HuberLoss(), 1), ("kind", new CrossEntropyLoss(), 0.5f));       // the number says how much each one counts
+Trainer trainer = new(new HouseModel(), loss, new AdamW(), new TrainingOptions { Metrics = [new OutputMetric("kind", new Accuracy())] });
+trainer.Fit(new DataLoader(training, 32, shuffle: true, transform: new RandomHorizontalFlip().OnInput("photo")));
+```
+
+`MixUp`, `CutMix` and `PackedDataset` do not work with named inputs. The sample `order` shows a complete run.
+
+## Finding good settings
+
+`SettingsSearch` trains with many settings and ends weak runs early. After the first few runs, a run stops once its best value is worse than that of half of the others at the same epoch:
+
+```csharp
+SearchSpace space = new SearchSpace().Range("rate", 1e-4, 0.1, logarithmic: true).Whole("size", 16, 256, logarithmic: true).Choice("batch", 32, 64);
+SearchResult result = SettingsSearch.Run(space.Random(20, new Random(1)), settings => {
+    Module model = Networks.Mlp([settings.Get<int>("size")], 3);
+    Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(settings.Get<float>("rate")), new TrainingOptions { Epochs = 10, Metrics = [new Accuracy()] });
+    return new SearchRun(trainer, new DataLoader(training, settings.Get<int>("batch"), shuffle: true), new DataLoader(validation, 256));
+}, "accuracy", higherIsBetter: true, log: Console.Out);
+SearchReport.Write("search.html", result);
+```
+
+`space.Grid()` tries every combination instead. The best value of a search is a little too good, because it was picked for being the best. Train once more with `result.Best.Settings` and measure that on test data. The sample `search` does this: 98.2 % in the search, 97.7 % on the test data.
+
+## Long runs
+
+```csharp
+TrainingOptions options = new() { CheckpointPath = "run.safetensors", CheckpointEvery = 500, KeepCheckpoints = 3, Resume = true };
+```
+
+This saves after every epoch and also after every 500 updates, and keeps the last three files. If the program is stopped, start it again: it continues in the middle of the epoch, with the same result as without the pause.
 
 ## Using the graphics chip
 

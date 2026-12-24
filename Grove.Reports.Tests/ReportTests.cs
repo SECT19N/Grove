@@ -19,6 +19,24 @@ public sealed class ReportTests : IDisposable {
 
     static XElement[] Parts(Chart chart, string name) => [.. XDocument.Parse(chart.ToString()).Descendants().Where(element => element.Name.LocalName == name)];
 
+    /// <summary>The page of a search names every run, also failed ones, and draws one chart for each setting.</summary>
+    [Fact]
+    public void SearchReportShowsEveryRun() {
+        SearchTrial Create(double rate, string kind, double value, string? problem = null, bool stopped = false)
+            => new(new SearchSettings(("rate", rate), ("kind", kind)), [new EpochResult(1, 1, value, new Dictionary<string, double>(), 0.1, TimeSpan.Zero)], value, stopped, problem, TimeSpan.FromSeconds(2));
+        SearchResult result = new([Create(1e-4, "a", 0.9, stopped: true), Create(1e-3, "b", 0.5), Create(1e-2, "a", 0.2), Create(3e-2, "b", 0.3), Create(0.1, "a", 0.4), Create(0.5, "b", 0.6), Create(9, "<odd>", double.NaN, "The loss became NaN")], null, false);
+        SearchReport.Write(At("search.html"), result);
+        string page = File.ReadAllText(At("search.html"));
+        Assert.Contains("7 runs, 1 stopped early, 1 failed", page);
+        Assert.Contains("The loss became NaN", page);
+        Assert.Contains("log10 of rate", page);
+        Assert.Contains("Best loss for each kind", page);
+        Assert.Contains("&lt;odd&gt;", page);
+        Assert.DoesNotContain("<odd>", page);
+        SearchReport.Write(At("failed.html"), new SearchResult([result.Trials[^1]], null, false));
+        Assert.Contains("1 failed", File.ReadAllText(At("failed.html")));
+    }
+
     /// <summary>All kinds of charts are valid XML, also with odd names and undefined values, and never contain undefined positions.</summary>
     [Fact]
     public void ChartsAreValid() {

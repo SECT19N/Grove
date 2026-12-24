@@ -137,8 +137,10 @@ public abstract class Module {
 
     /// <summary>Creates all weights by running the module once. Needed before loading saved weights into a new model.</summary>
     /// <param name="sampleInput">Any input of the right shape.</param>
-    public void Build(Tensor sampleInput) {
-        // Evaluation mode keeps the run from touching running averages.
+    public void Build(Tensor sampleInput) => BuildWith(() => Forward(sampleInput));
+
+    /// <summary>Runs something in evaluation mode, which keeps it from touching running averages, and restores the mode.</summary>
+    private protected void BuildWith(Action run) {
         bool selfTraining = IsTraining;
         Dictionary<Module, bool> modes = [];
         foreach ((_, Module module) in Walk("")) {
@@ -147,7 +149,7 @@ public abstract class Module {
         SetTraining(false);
         try {
             using IDisposable pause = Autograd.NoGrad();
-            Forward(sampleInput);
+            run();
         } finally {
             foreach ((_, Module module) in Walk("")) {
                 module.IsTraining = modes.GetValueOrDefault(module, selfTraining);     // the run may have added modules

@@ -46,8 +46,17 @@ public sealed class ModelSummary {
     /// <param name="sampleInput">Any input of the right shape.</param>
     /// <param name="depth">Levels of parts to list inside modules that are not simple chains. 0 lists none.</param>
     /// <returns>The summary.</returns>
-    public static ModelSummary Create(Module model, Tensor sampleInput, int depth = 1) {
-        model.Build(sampleInput);                                // creates missing weights and warms up the code for fair times
+    public static ModelSummary Create(Module model, Tensor sampleInput, int depth = 1) => Create(model, () => model.Build(sampleInput), () => model.Forward(sampleInput), depth);
+
+    /// <summary>Runs a model with named inputs in evaluation mode and looks at each layer.</summary>
+    /// <param name="model">Model to look at.</param>
+    /// <param name="sampleInputs">Any inputs of the right shapes, by name.</param>
+    /// <param name="depth">Levels of parts to list inside modules that are not simple chains. 0 lists none.</param>
+    /// <returns>The summary.</returns>
+    public static ModelSummary Create(MultiModule model, IReadOnlyDictionary<string, Tensor> sampleInputs, int depth = 1) => Create(model, () => model.Build(sampleInputs), () => model.Forward(sampleInputs), depth);
+
+    private static ModelSummary Create(Module model, Action build, Action run, int depth) {
+        build();                                                 // creates missing weights and warms up the code for fair times
         bool wasTraining = model.IsTraining;
         model.SetTraining(false);
         Dictionary<string, (int[] Shape, TimeSpan Time, bool IsFinite)> calls = [];
@@ -62,7 +71,7 @@ public sealed class ModelSummary {
                 (_, TimeSpan time, bool wasFinite) = calls.GetValueOrDefault(call.Name, ([], TimeSpan.Zero, true));
                 calls[call.Name] = (call.Output.Shape, time + call.Time, wasFinite && isFinite);
             });
-            model.Forward(sampleInput);
+            run();
         } finally {
             model.SetTraining(wasTraining);
         }
@@ -109,6 +118,13 @@ public static class ModuleReports {
     /// <param name="depth">Levels of parts to list inside modules that are not simple chains.</param>
     /// <returns>The summary.</returns>
     public static ModelSummary Summary(this Module model, Tensor sampleInput, int depth = 1) => ModelSummary.Create(model, sampleInput, depth);
+
+    /// <summary>Lists the layers of a model with named inputs. The table shows the first output of the model itself.</summary>
+    /// <param name="model">Model to look at.</param>
+    /// <param name="sampleInputs">Any inputs of the right shapes, by name.</param>
+    /// <param name="depth">Levels of parts to list inside modules that are not simple chains.</param>
+    /// <returns>The summary.</returns>
+    public static ModelSummary Summary(this MultiModule model, IReadOnlyDictionary<string, Tensor> sampleInputs, int depth = 1) => ModelSummary.Create(model, sampleInputs, depth);
 }
 
 /// <summary>State of one weight tensor and its gradient.</summary>

@@ -9,14 +9,18 @@ public static class Collate {
     /// <param name="samples">Samples of the batch.</param>
     /// <returns>Tensors with the batch as first dimension.</returns>
     public static Sample Stack(IReadOnlyList<Sample> samples)
-        => new(Tensor.Stack(0, [.. samples.Select(sample => sample.Input)]), Tensor.Stack(0, [.. samples.Select(sample => sample.Target)]));
+        => Join(samples, tensors => Tensor.Stack(0, tensors), tensors => Tensor.Stack(0, tensors));
 
     /// <summary>Makes samples of different length equally long. Targets are padded too if their lengths differ.</summary>
     /// <param name="inputValue">Fills up inputs.</param>
     /// <param name="targetValue">Fills up targets. Cross-entropy skips -100.</param>
     /// <returns>A function for the loader.</returns>
     public static Func<IReadOnlyList<Sample>, Sample> Pad(float inputValue = 0, float targetValue = -100) => samples
-        => new(PadAll([.. samples.Select(sample => sample.Input)], inputValue), PadAll([.. samples.Select(sample => sample.Target)], targetValue));
+        => Join(samples, tensors => PadAll(tensors, inputValue), tensors => PadAll(tensors, targetValue));
+
+    static Sample Join(IReadOnlyList<Sample> samples, Func<Tensor[], Tensor> joinInputs, Func<Tensor[], Tensor> joinTargets)
+        => samples[0] is MultiSample ? MultiSample.Join(samples, joinInputs, joinTargets)
+            : new Sample(joinInputs([.. samples.Select(sample => sample.Input)]), joinTargets([.. samples.Select(sample => sample.Target)]));
 
     /// <summary>Extends the first dimension of every tensor to the longest one and stacks them.</summary>
     /// <param name="tensors">Tensors that differ only in their first dimension.</param>
@@ -73,22 +77,26 @@ public sealed class DataLoader : IEnumerable<Sample> {
     /// <summary>Number of the next epoch. It rises with each loop. Set it when continuing an earlier run.</summary>
     public int Epoch { get; set; }
 
+    /// <summary>Batches to leave out at the start of the next loop, for continuing in the middle of an epoch. The loop sets it back to 0.</summary>
+    public int Skip { get; set; }
+
     /// <summary>Batches per epoch.</summary>
     public int BatchCount => dropLast ? sampler.Count / batchSize : (sampler.Count + batchSize - 1) / batchSize;
 
     /// <inheritdoc/>
     public IEnumerator<Sample> GetEnumerator() {
-        int epoch = Epoch++;
+        int epoch = Epoch++, first = Skip;
+        Skip = 0;
         int[] order = sampler.Order(RandomFor(epoch, -1));
         if (workers is 0) {
-            for (int batch = 0; batch < BatchCount; batch++) {
+            for (int batch = first; batch < BatchCount; batch++) {
                 yield return Load(order, epoch, batch);
             }
             yield break;
         }
         Queue<Task<Sample>> ahead = [];
         try {
-            for (int next = 0; next < BatchCount || ahead.Count > 0;) {
+            for (int next = first; next < BatchCount || ahead.Count > 0;) {
                 while (next < BatchCount && ahead.Count < workers) {
                     int batch = next++;
                     ahead.Enqueue(Task.Run(() => Load(order, epoch, batch)));

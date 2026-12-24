@@ -19,9 +19,7 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Training
 
-- [ ] Search over settings, such as rate, batch size and layer sizes.
-- [ ] Models with several inputs or outputs in `Trainer`.
-- [ ] Checkpoints within long epochs, and keeping the last few files.
+- [ ] Mixing batches and packed files for samples with named inputs.
 
 ## Speed
 

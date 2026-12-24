@@ -36,9 +36,7 @@ public static class LearningRateFinder {
         const double Explosion = 4;
         int epoch = data.Epoch;
         bool wasTraining = model.IsTraining;
-        if (!model.Parameters().Any()) {
-            model.Build(data.First().Input);
-        }
+        Answers.Build(model, data);
         (Parameter Weight, Tensor Value)[] weights = [.. model.Parameters().Select(weight => (weight, weight.Value))];
         (Buffer Buffer, Tensor Value)[] buffers = [.. model.NamedBuffers().Select(entry => (entry.Value, entry.Value.Value))];
         List<double> rates = [], losses = [];
@@ -49,7 +47,7 @@ public static class LearningRateFinder {
             foreach (Sample batch in Enumerable.Repeat(data, steps).SelectMany(repeated => repeated).Take(steps)) {
                 double rate = lowest * Math.Pow(highest / lowest, rates.Count / (steps - 1.0));
                 model.ZeroGrad();
-                Tensor value = loss.Compute(model.Forward(batch.Input), batch.Target);
+                Tensor value = Answers.Of(model, batch).Loss(loss);
                 average = Smoothing * average + (1 - Smoothing) * value.Item();
                 double smooth = average / (1 - Math.Pow(Smoothing, rates.Count + 1));
                 if (!double.IsFinite(smooth) || (rates.Count > steps / 10 && smooth > Explosion * best)) {

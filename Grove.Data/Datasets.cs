@@ -16,7 +16,7 @@ public interface IDataset<out T> {
 /// <summary>What a model gets and what it should answer. Also used for whole batches, with a batch dimension in front.</summary>
 /// <param name="Input">Model input.</param>
 /// <param name="Target">Wanted output.</param>
-public sealed record Sample(Tensor Input, Tensor Target);
+public record Sample(Tensor Input, Tensor Target);
 
 /// <summary>Samples stored in two large tensors.</summary>
 public sealed class TensorDataset : IDataset<Sample> {

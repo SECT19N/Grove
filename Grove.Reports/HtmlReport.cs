@@ -51,6 +51,9 @@ public sealed class HtmlReport : Callback {
     /// <summary>One input of the right shape, for the table of layers. Null leaves the table out.</summary>
     public Tensor? SampleInput { get; init; }
 
+    /// <summary>The same for a model with named inputs.</summary>
+    public IReadOnlyDictionary<string, Tensor>? SampleInputs { get; init; }
+
     /// <summary>Epochs on a scale where equal steps multiply. For very long runs in which much happens at the start.</summary>
     public bool LogEpochs { get; init; }
 
@@ -182,8 +185,8 @@ public sealed class HtmlReport : Callback {
         }
         page.Append("</div>");
         page.Append(ReportPage.Section("Settings", [["setting", "value"], .. settings.Select(entry => (string[]) [entry.Key, entry.Value])]));
-        if (SampleInput is not null && finished > 0) {
-            ModelSummary summary = trainer.Model.Summary(SampleInput);
+        ModelSummary? summary = finished is 0 ? null : SampleInputs is not null && trainer.Model is MultiModule named ? named.Summary(SampleInputs) : SampleInput is not null ? trainer.Model.Summary(SampleInput) : null;
+        if (summary is not null) {
             page.Append(ReportPage.Section("Layers", [["layer", "type", "output", "weights", "ms"], .. summary.Layers.Select(layer => (string[]) [
                 new string('\u2003', layer.Depth) + (layer.Name.Length is 0 ? "model" : layer.Name), layer.Type, layer.OutputShape.Length > 0 ? $"[{string.Join(", ", layer.OutputShape)}]" : "",
                 layer.Parameters.ToString("N0", CultureInfo.InvariantCulture), layer.OutputShape.Length > 0 ? layer.Time.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture) : ""])]));
