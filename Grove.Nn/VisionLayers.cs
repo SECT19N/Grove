@@ -24,7 +24,7 @@ public sealed class DepthwiseSeparableConv : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         int channels = input.Size(1);
         depthwise ??= AddChild(new Conv2D(channels, kernelSize, stride, padding, groups: channels, useBias: false), "depthwise");
         pointwise ??= AddChild(new Conv2D(filters, 1), "pointwise");
@@ -43,7 +43,7 @@ public sealed class SqueezeExcite : Module {
     public SqueezeExcite(int reduction = 16) => this.reduction = reduction;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         int channels = input.Size(1), hidden = Math.Max(1, channels / reduction);
         squeezeWeights ??= AddParameter("squeezeWeights", Initializers.HeUniform([channels, hidden]));
         exciteWeights ??= AddParameter("exciteWeights", Initializers.XavierUniform([hidden, channels]));
@@ -70,7 +70,7 @@ public sealed class ResidualBlock : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (shortcut is null && (stride is not 1 || input.Size(1) != filters)) {
             shortcut = AddChild(new Sequential(new Conv2D(filters, 1, stride, useBias: false), new BatchNorm()), "shortcut");
         }
@@ -88,7 +88,7 @@ public sealed class AdaptiveAvgPool : Module {
     public AdaptiveAvgPool(params int[] size) => this.size = size;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Convolution.AdaptivePool(input, size, average: true);
+    protected override Tensor Run(Tensor input) => Convolution.AdaptivePool(input, size, average: true);
 }
 
 /// <summary>Max pooling to a fixed output size, whatever the input size.</summary>
@@ -100,7 +100,7 @@ public sealed class AdaptiveMaxPool : Module {
     public AdaptiveMaxPool(params int[] size) => this.size = size;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Convolution.AdaptivePool(input, size, average: false);
+    protected override Tensor Run(Tensor input) => Convolution.AdaptivePool(input, size, average: false);
 }
 
 /// <summary>Adds a border around the spatial dimensions of [batch, channels, ...].</summary>
@@ -120,7 +120,7 @@ public sealed class Pad : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         for (int dim = 2; dim < input.Rank; dim++) {
             input = input.Pad(dim, amount, amount, mode, value);
         }
@@ -137,7 +137,7 @@ public sealed class PixelShuffle : Module {
     public PixelShuffle(int scale) => this.scale = scale;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         int batch = input.Size(0), channels = input.Size(1) / (scale * scale), height = input.Size(2), width = input.Size(3);
         return input.Reshape(batch, channels, scale, scale, height, width)
                     .Permute(0, 1, 4, 2, 5, 3)                  // [batch, channels, height, scale, width, scale]

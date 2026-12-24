@@ -27,7 +27,7 @@ public sealed class Gan : Module {
     /// <summary>Turns codes into samples.</summary>
     /// <param name="input">Codes, [batch, codeSize].</param>
     /// <returns>Samples.</returns>
-    public override Tensor Forward(Tensor input) => Generator.Forward(input);
+    protected override Tensor Run(Tensor input) => Generator.Forward(input);
 
     /// <summary>Makes new samples from random codes.</summary>
     /// <param name="count">Number of samples.</param>
@@ -70,13 +70,15 @@ public sealed class TimeConditioned : Module {
     /// <summary>Runs at time 0, for building the layers.</summary>
     /// <param name="input">Samples shaped [batch, channels, ...].</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public override Tensor Forward(Tensor input) => Forward(input, Tensor.Zeros(input.Size(0)));
+    protected override Tensor Run(Tensor input) => Run(input, Tensor.Zeros(input.Size(0)));
 
     /// <summary>Predicts the noise in samples.</summary>
     /// <param name="input">Samples shaped [batch, channels, ...].</param>
     /// <param name="timesteps">Noise step of each sample, [batch].</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor timesteps) {
+    public Tensor Forward(Tensor input, Tensor timesteps) => Observe(input, () => Run(input, timesteps));
+
+    private Tensor Run(Tensor input, Tensor timesteps) {
         int batch = input.Size(0);
         float[] steps = timesteps.ToArray(), waves = new float[batch * timeFeatures];
         for (int row = 0; row < batch; row++) {

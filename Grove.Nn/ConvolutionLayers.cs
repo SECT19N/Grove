@@ -40,7 +40,7 @@ public abstract class ConvolutionLayer : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (input.Rank != dimensions + 2) {
             throw new ArgumentException($"Expected {dimensions + 2} dimensions, got {input.Rank}.", nameof(input));
         }
@@ -171,7 +171,7 @@ public abstract class PoolingLayer : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (input.Rank != dimensions + 2) {
             throw new ArgumentException($"Expected {dimensions + 2} dimensions, got {input.Rank}.", nameof(input));
         }
@@ -236,13 +236,13 @@ public sealed class AvgPool3D : PoolingLayer {
 /// <summary>Averages each channel over all spatial positions.</summary>
 public sealed class GlobalAvgPool : Module {
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input.Reshape(input.Size(0), input.Size(1), -1).Mean(-1);
+    protected override Tensor Run(Tensor input) => input.Reshape(input.Size(0), input.Size(1), -1).Mean(-1);
 }
 
 /// <summary>Takes the largest value of each channel over all spatial positions.</summary>
 public sealed class GlobalMaxPool : Module {
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input.Reshape(input.Size(0), input.Size(1), -1).Max(-1);
+    protected override Tensor Run(Tensor input) => input.Reshape(input.Size(0), input.Size(1), -1).Max(-1);
 }
 
 /// <summary>Makes spatial dimensions larger.</summary>
@@ -259,7 +259,7 @@ public sealed class Upsample : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         for (int dim = 2; dim < input.Rank; dim++) {
             input = smooth ? Resampling.Linear(input, dim, input.Size(dim) * scale) : input.RepeatInterleave(scale, dim);
         }

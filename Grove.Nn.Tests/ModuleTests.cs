@@ -141,9 +141,29 @@ public class ModuleTests {
         Check.Close(1, loss.Compute(Tensor.Ones(2), Tensor.Zeros(2)).Item());
     }
 
+    /// <summary>Watchers hear every run once, inner modules first, also of layers that are created on the way and of extra versions of Forward.</summary>
+    [Fact]
+    public void Watching() {
+        List<string> names = [];
+        Module block = new ResidualBlock(4, stride: 2);
+        IDisposable watch = block.Watch(call => names.Add(call.Name));
+        block.Forward(Tensor.Randn(1, 2, 8, 8));
+        Assert.Equal(["first.0", "first.1", "first", "shortcut.0", "shortcut.1", "shortcut", "second.0", "second.1", "second", ""], names);
+        watch.Dispose();
+        block.Forward(Tensor.Randn(1, 2, 8, 8));
+        Assert.Equal(10, names.Count);
+
+        TransformerEncoderLayer layer = new(8, 2);
+        int attention = 0;
+        using IDisposable other = layer.Watch(call => attention += call.Module is MultiHeadAttention ? 1 : 0);
+        layer.Forward(Tensor.Randn(1, 3, 8));
+        layer.Forward(Tensor.Randn(1, 3, 8), Tensor.Zeros(3, 3));
+        Assert.Equal(2, attention);
+    }
+
     /// <summary>A small user-defined module that flips the sign.</summary>
     sealed class Negate : Module {
         /// <inheritdoc/>
-        public override Tensor Forward(Tensor input) => -input;
+        protected override Tensor Run(Tensor input) => -input;
     }
 }

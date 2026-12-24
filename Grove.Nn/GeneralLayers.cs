@@ -5,7 +5,7 @@ namespace Grove.Nn;
 /// <summary>Returns its input unchanged.</summary>
 public sealed class Identity : Module {
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input;
+    protected override Tensor Run(Tensor input) => input;
 }
 
 /// <summary>Runs any function that has no weights of its own.</summary>
@@ -17,7 +17,7 @@ public sealed class Lambda : Module {
     public Lambda(Func<Tensor, Tensor> function) => this.function = function;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => function(input);
+    protected override Tensor Run(Tensor input) => function(input);
 }
 
 /// <summary>Changes the shape of each sample. The batch dimension stays.</summary>
@@ -29,7 +29,7 @@ public sealed class Reshape : Module {
     public Reshape(params int[] shape) => this.shape = shape;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input.Reshape([input.Size(0), .. shape]);
+    protected override Tensor Run(Tensor input) => input.Reshape([input.Size(0), .. shape]);
 }
 
 /// <summary>Reorders dimensions.</summary>
@@ -41,7 +41,7 @@ public sealed class Permute : Module {
     public Permute(params int[] dims) => this.dims = dims;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input.Permute(dims);
+    protected override Tensor Run(Tensor input) => input.Permute(dims);
 }
 
 /// <summary>Combines two vectors so that every pair of features has its own weight.</summary>
@@ -57,13 +57,15 @@ public sealed class Bilinear : Module {
     /// <summary>Combines the input with itself.</summary>
     /// <param name="input">Tensor shaped [batch, features].</param>
     /// <returns>Tensor shaped [batch, units].</returns>
-    public override Tensor Forward(Tensor input) => Forward(input, input);
+    protected override Tensor Run(Tensor input) => Run(input, input);
 
     /// <summary>Combines two inputs.</summary>
     /// <param name="first">Tensor shaped [batch, firstFeatures].</param>
     /// <param name="second">Tensor shaped [batch, secondFeatures].</param>
     /// <returns>Tensor shaped [batch, units].</returns>
-    public Tensor Forward(Tensor first, Tensor second) {
+    public Tensor Forward(Tensor first, Tensor second) => Observe(first, () => Run(first, second));
+
+    private Tensor Run(Tensor first, Tensor second) {
         float limit = 1f / MathF.Sqrt(first.Size(1));
         weights ??= AddParameter("weights", Initializers.Uniform([units, first.Size(1), second.Size(1)], -limit, limit));
         bias ??= AddParameter("bias", Tensor.Zeros(units));
@@ -87,7 +89,7 @@ public sealed class Maxout : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         Tensor candidates = dense.Forward(input);
         return candidates.Reshape([.. input.Shape[..^1], units, pieces]).Max(-1);
     }
@@ -112,7 +114,7 @@ public sealed class MixtureOfExperts : Module {
     public Tensor? AuxiliaryLoss { get; private set; }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         int features = input.Size(-1);
         routerWeights ??= AddParameter("routerWeights", Initializers.XavierUniform([features, experts.Length]));
         Func<Tensor, Tensor>[] functions = Array.ConvertAll(experts, expert => (Func<Tensor, Tensor>) expert.Forward);
@@ -136,13 +138,15 @@ public sealed class GraphConv : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, adjacency);
+    protected override Tensor Run(Tensor input) => Run(input, adjacency);
 
     /// <summary>Runs on a different graph with the same weights.</summary>
     /// <param name="input">Tensor shaped [nodes, features].</param>
     /// <param name="graph">Links between these nodes.</param>
     /// <returns>Tensor shaped [nodes, units].</returns>
-    public Tensor Forward(Tensor input, Tensor graph) {
+    public Tensor Forward(Tensor input, Tensor graph) => Observe(input, () => Run(input, graph));
+
+    private Tensor Run(Tensor input, Tensor graph) {
         weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]));
         return Graph.GcnLayer(graph, input, weights.Value);
     }
@@ -165,13 +169,15 @@ public sealed class GraphAttention : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, adjacency);
+    protected override Tensor Run(Tensor input) => Run(input, adjacency);
 
     /// <summary>Runs on a different graph with the same weights.</summary>
     /// <param name="input">Tensor shaped [nodes, features].</param>
     /// <param name="graph">Links between these nodes.</param>
     /// <returns>Tensor shaped [nodes, units].</returns>
-    public Tensor Forward(Tensor input, Tensor graph) {
+    public Tensor Forward(Tensor input, Tensor graph) => Observe(input, () => Run(input, graph));
+
+    private Tensor Run(Tensor input, Tensor graph) {
         weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]));
         receiverWeights ??= AddParameter("receiverWeights", Initializers.XavierUniform([units, 1]));
         senderWeights ??= AddParameter("senderWeights", Initializers.XavierUniform([units, 1]));
@@ -190,7 +196,7 @@ public sealed class WeightNorm : Module {
     public WeightNorm(Module layer) => this.layer = AddChild(layer, "layer");
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         target ??= MainWeights(layer, input);
         Tensor direction = target.Value, flat = direction.Reshape(direction.Size(0), -1);
         magnitude ??= AddParameter("magnitude", flat.Square().Sum(1, keepDim: true).Sqrt());
@@ -226,7 +232,7 @@ public sealed class SpectralNorm : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         target ??= WeightNorm.MainWeights(layer, input);
         return target.With(Norms.SpectralNorm(target.Value, iterations), () => layer.Forward(input));
     }
@@ -264,7 +270,7 @@ public sealed class Mamba : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         inputWeights ??= AddParameter("inputWeights", Initializers.XavierUniform([features, 2 * innerSize]));
         outputWeights ??= AddParameter("outputWeights", Initializers.XavierUniform([innerSize, features]));
         logDecay ??= AddParameter("logDecay", (Tensor.Arange(stateSize) + 1f).Log().Expand(innerSize, -1));

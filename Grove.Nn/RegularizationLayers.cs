@@ -11,7 +11,7 @@ public sealed class Dropout : Module {
     public Dropout(float probability) => this.probability = probability;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.Dropout(input, probability, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.Dropout(input, probability, IsTraining);
 }
 
 /// <summary>Zeros whole channels during training.</summary>
@@ -23,7 +23,7 @@ public sealed class SpatialDropout : Module {
     public SpatialDropout(float probability) => this.probability = probability;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.SpatialDropout(input, probability, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.SpatialDropout(input, probability, IsTraining);
 }
 
 /// <summary>Dropout that keeps mean and variance, for use with SELU.</summary>
@@ -35,7 +35,7 @@ public sealed class AlphaDropout : Module {
     public AlphaDropout(float probability) => this.probability = probability;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.AlphaDropout(input, probability, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.AlphaDropout(input, probability, IsTraining);
 }
 
 /// <summary>Multiplies by noise centered on 1 during training.</summary>
@@ -47,7 +47,7 @@ public sealed class GaussianDropout : Module {
     public GaussianDropout(float probability) => this.probability = probability;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.GaussianDropout(input, probability, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.GaussianDropout(input, probability, IsTraining);
 }
 
 /// <summary>Adds noise during training.</summary>
@@ -59,7 +59,7 @@ public sealed class GaussianNoise : Module {
     public GaussianNoise(float standardDeviation) => this.standardDeviation = standardDeviation;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.GaussianNoise(input, standardDeviation, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.GaussianNoise(input, standardDeviation, IsTraining);
 }
 
 /// <summary>Skips a whole branch for random samples during training. Put it inside a residual.</summary>
@@ -71,5 +71,5 @@ public sealed class DropPath : Module {
     public DropPath(float probability) => this.probability = probability;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Regularization.DropPath(input, probability, IsTraining);
+    protected override Tensor Run(Tensor input) => Regularization.DropPath(input, probability, IsTraining);
 }

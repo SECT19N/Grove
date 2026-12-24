@@ -31,7 +31,7 @@ public abstract class RecurrentLayer : Module {
     private protected int Units => units;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         for (int layer = 0; layer < layerCount; layer++) {
             Tensor[] outputs = new Tensor[directions];
             for (int direction = 0; direction < directions; direction++) {

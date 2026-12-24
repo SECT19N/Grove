@@ -94,7 +94,7 @@ public sealed class UNet : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         int unit = 1 << down.Length;
         if (input.Size(2) % unit is not 0 || input.Size(3) % unit is not 0) {
             throw new ArgumentException($"Height and width must be multiples of {unit}. Resize or pad the images first.", nameof(input));
@@ -140,7 +140,7 @@ public sealed class Autoencoder : Module {
     public Tensor Decode(Tensor code) => decoder.Forward(code);
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Decode(Encode(input));
+    protected override Tensor Run(Tensor input) => Decode(Encode(input));
 }
 
 /// <summary>Autoencoder whose codes follow a normal distribution, so new samples can be made from random codes. Train it with <see cref="VaeLoss"/>.</summary>
@@ -176,7 +176,7 @@ public sealed class Vae : Module {
     public Tensor Sample(int count) => decoder.Forward(Tensor.Randn(count, codeSize));
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         (Tensor mean, Tensor logVariance) = Encode(input);
         Last = (mean, logVariance);
         return decoder.Forward(IsTraining ? mean + (0.5f * logVariance).Exp() * Tensor.Randn(mean.Shape) : mean);

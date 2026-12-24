@@ -24,7 +24,7 @@ public sealed class LoraLayer : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (target is null) {
             target = WeightNorm.MainWeights(layer, input);
             int outputs = target.Value.Size(0), inputs = target.Value.Reshape(outputs, -1).Size(1);
@@ -73,7 +73,7 @@ public sealed class QuantizationAware : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         target ??= WeightNorm.MainWeights(layer, input);
         return target.With(Round(target.Value, bits), () => layer.Forward(input));
     }

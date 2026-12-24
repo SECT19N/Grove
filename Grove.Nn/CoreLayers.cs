@@ -21,7 +21,7 @@ public sealed class Dense : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (weights is null) {
             weights = AddParameter("weights", Initializers.XavierUniform([units, input.Size(-1)]));
             if (useBias) {
@@ -48,7 +48,7 @@ public sealed class Embedding : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         weights ??= AddParameter("weights", Tensor.Randn(count, size));
         return Layers.Embedding(input, weights.Value);
     }
@@ -57,7 +57,7 @@ public sealed class Embedding : Module {
 /// <summary>Joins every dimension after the first into one.</summary>
 public sealed class Flatten : Module {
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => input.Reshape(input.Size(0), -1);
+    protected override Tensor Run(Tensor input) => input.Reshape(input.Size(0), -1);
 }
 
 /// <summary>Runs modules one after another.</summary>
@@ -74,7 +74,7 @@ public sealed class Sequential : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         foreach (Module layer in layers) {
             input = layer.Forward(input);
         }
@@ -91,7 +91,7 @@ public sealed class Residual : Module {
     public Residual(Module body) => this.body = AddChild(body);
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Blocks.Residual(input, body.Forward);
+    protected override Tensor Run(Tensor input) => Blocks.Residual(input, body.Forward);
 }
 
 /// <summary>Runs modules side by side on the same input and joins their outputs.</summary>
@@ -115,7 +115,7 @@ public sealed class Concatenate : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input)
+    protected override Tensor Run(Tensor input)
         => Tensor.Cat(dim, branches.Select(branch => branch.Forward(input)).ToArray());
 }
 
@@ -135,5 +135,5 @@ public sealed class Repeat : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => copies.Forward(input);
+    protected override Tensor Run(Tensor input) => copies.Forward(input);
 }

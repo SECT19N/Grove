@@ -136,7 +136,7 @@ Callbacks = [
 // Simple stacks need no class.
 Module small = new Sequential(new Dense(64), new Relu(), new Dropout(0.2f), new Dense(3));
 
-// Anything else is a class with a Forward method. AddChild makes the weights known to training and saving.
+// Anything else is a class with a Run method. AddChild makes the weights known to training and saving.
 sealed class TwoPaths : Module {
     private readonly Conv2D fine, coarse;
     private readonly Dense head;
@@ -147,7 +147,7 @@ sealed class TwoPaths : Module {
         head = AddChild(new Dense(classes));
     }
 
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         Tensor both = Activations.Relu(fine.Forward(input) + coarse.Forward(input));
         return head.Forward(both.Mean(-1).Mean(-1));
     }

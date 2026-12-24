@@ -62,13 +62,15 @@ public sealed class Gpt : Module {
     public int LayerCount => layers.Length;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, null);
+    protected override Tensor Run(Tensor input) => Run(input, null);
 
     /// <summary>Continues a sequence whose earlier tokens are in the caches.</summary>
     /// <param name="input">New token ids, [batch, time].</param>
     /// <param name="caches">One cache per layer, or null to run without.</param>
     /// <returns>Scores for the token after each new one.</returns>
-    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches) {
+    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches) => Observe(input, () => Run(input, caches));
+
+    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches) {
         if (caches is not null && caches.Count != layers.Length) {
             throw new ArgumentException($"The model needs {layers.Length} caches, not {caches.Count}.", nameof(caches));
         }
@@ -113,7 +115,7 @@ public sealed class Bert : Module {
     /// <summary>Scores for every token at every position. Train them with TokenTransforms.MaskForTraining and <see cref="CrossEntropyLoss"/>.</summary>
     /// <param name="input">Token ids, [batch, time].</param>
     /// <returns>Scores shaped [batch, time, vocabulary].</returns>
-    public override Tensor Forward(Tensor input) => Encode(input).MatMul(table.Value.T);
+    protected override Tensor Run(Tensor input) => Encode(input).MatMul(table.Value.T);
 
     /// <summary>Finds a vector for each token that depends on the whole text.</summary>
     /// <param name="input">Token ids, [batch, time].</param>
@@ -153,7 +155,7 @@ public sealed class TextClassifier : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input)
+    protected override Tensor Run(Tensor input)
         => head.Forward(dropout.Forward(Bridges.MaskedMeanOverTime(encoder.Encode(input), encoder.Keep(input))));
 }
 
@@ -181,7 +183,7 @@ public sealed class VisionTransformer : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         Tensor hidden = dropout.Forward(positions.Forward(patches.Forward(input)));
         foreach (TransformerEncoderLayer layer in layers) {
             hidden = layer.Forward(hidden);
@@ -228,7 +230,7 @@ public sealed class Seq2Seq : Module {
     /// <summary>Runs on samples made by <see cref="CreateSample"/>, so the normal trainer can be used.</summary>
     /// <param name="input">Source and target ids side by side, [batch, sourceLength + targetTime].</param>
     /// <returns>Scores shaped [batch, targetTime, vocabulary].</returns>
-    public override Tensor Forward(Tensor input)
+    protected override Tensor Run(Tensor input)
         => Decode(input.Slice(1, sourceLength, input.Size(1)), Encode(input.Slice(1, 0, sourceLength)), input.Slice(1, 0, sourceLength));
 
     /// <summary>Reads the source.</summary>

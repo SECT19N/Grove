@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Grove.Core;
@@ -9,19 +8,20 @@ namespace Grove.Diagnostics;
 /// <summary>One layer of a summary.</summary>
 /// <param name="Name">Position in the model, as in the names of its weights.</param>
 /// <param name="Type">Kind of layer.</param>
-/// <param name="OutputShape">Shape of its output.</param>
+/// <param name="OutputShape">Shape of its output. Empty if the model never ran this layer on its own.</param>
 /// <param name="Parameters">Number of weights.</param>
-/// <param name="Time">Duration of the run.</param>
+/// <param name="Time">Duration of its runs, including the parts inside it.</param>
 /// <param name="IsFinite">False if the output holds infinite or undefined numbers.</param>
 public sealed record LayerRow(string Name, string Type, int[] OutputShape, long Parameters, TimeSpan Time, bool IsFinite) {
-    /// <summary>0 for a layer that was run and measured. Above 0 for a part inside such a layer, for which only the weights are known.</summary>
+    /// <summary>0 for a layer of the main chain. Above 0 for a part inside such a layer.</summary>
     public int Depth { get; init; }
 }
 
 /// <summary>Shows what is inside a model: shapes, weights and time per layer.</summary>
 public sealed class ModelSummary {
-    private ModelSummary(LayerRow[] layers, long parameters, long trainable) {
+    private ModelSummary(LayerRow[] layers, LayerRow? firstBroken, long parameters, long trainable) {
         Layers = layers;
+        FirstBroken = firstBroken;
         ParameterCount = parameters;
         TrainableCount = trainable;
     }
@@ -36,7 +36,7 @@ public sealed class ModelSummary {
     public long TrainableCount { get; }
 
     /// <summary>First layer whose output is infinite or undefined, or null if all is well.</summary>
-    public LayerRow? FirstBroken => Layers.FirstOrDefault(layer => !layer.IsFinite);
+    public LayerRow? FirstBroken { get; }
 
     /// <summary>Runs a model in evaluation mode and looks at each layer.</summary>
     /// <param name="model">Model to look at.</param>
@@ -47,21 +47,46 @@ public sealed class ModelSummary {
         model.Build(sampleInput);                                // creates missing weights and warms up the code for fair times
         bool wasTraining = model.IsTraining;
         model.SetTraining(false);
-        List<LayerRow> rows = [];
+        Dictionary<string, (int[] Shape, TimeSpan Time, bool IsFinite)> calls = [];
+        List<string> broken = [];                                // in the order in which they finished
         try {
             using IDisposable pause = Autograd.NoGrad();
-            Visit(model, "", sampleInput, depth, rows);
+            using IDisposable watch = model.Watch(call => {
+                bool isFinite = Numbers.AreFinite(call.Output);
+                if (!isFinite) {
+                    broken.Add(call.Name);
+                }
+                (_, TimeSpan time, bool wasFinite) = calls.GetValueOrDefault(call.Name, ([], TimeSpan.Zero, true));
+                calls[call.Name] = (call.Output.Shape, time + call.Time, wasFinite && isFinite);
+            });
+            model.Forward(sampleInput);
         } finally {
             model.SetTraining(wasTraining);
         }
-        return new ModelSummary([.. rows], Count(model.Parameters()), Count(model.Parameters().Where(parameter => parameter.IsTrainable)));
+        List<LayerRow> rows = [];
+        List(model, "", 0);
+        LayerRow? firstBroken = broken.Select(name => rows.Find(row => row.Name == name)).FirstOrDefault(row => row is not null);
+        return new ModelSummary([.. rows], firstBroken, Count(model.Parameters()), Count(model.Parameters().Where(parameter => parameter.IsTrainable)));
+
+        void List(Module module, string name, int level) {
+            bool isChain = module is Sequential && level is 0;
+            if (!isChain) {
+                (int[] shape, TimeSpan time, bool isFinite) = calls.GetValueOrDefault(name, ([], TimeSpan.Zero, true));
+                rows.Add(new LayerRow(name, module.GetType().Name, shape, Count(module.Parameters()), time, isFinite) { Depth = level });
+            }
+            if (isChain || level < depth) {
+                foreach ((string childName, Module child) in module.Children) {
+                    List(child, name.Length is 0 ? childName : $"{name}.{childName}", isChain ? 0 : level + 1);
+                }
+            }
+        }
     }
 
     /// <inheritdoc/>
     public override string ToString() {
         string[][] cells = [["Layer", "Type", "Output", "Weights", "ms"], .. Layers.Select(layer => (string[]) [
-            new string(' ', 2 * layer.Depth) + (layer.Name.Length is 0 ? "model" : layer.Name), layer.Type, layer.Depth is 0 ? $"[{string.Join(", ", layer.OutputShape)}]" : "",
-            layer.Parameters.ToString("N0", CultureInfo.InvariantCulture), layer.Depth is 0 ? layer.Time.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture) : ""])];
+            new string(' ', 2 * layer.Depth) + (layer.Name.Length is 0 ? "model" : layer.Name), layer.Type, layer.OutputShape.Length > 0 ? $"[{string.Join(", ", layer.OutputShape)}]" : "",
+            layer.Parameters.ToString("N0", CultureInfo.InvariantCulture), layer.OutputShape.Length > 0 ? layer.Time.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture) : ""])];
         int[] widths = [.. Enumerable.Range(0, 5).Select(column => cells.Max(row => row[column].Length))];
         StringBuilder text = new();
         foreach (string[] row in cells) {
@@ -69,35 +94,6 @@ public sealed class ModelSummary {
         }
         return text.Append(string.Create(CultureInfo.InvariantCulture, $"{ParameterCount:N0} weights, {TrainableCount:N0} trainable, {ParameterCount * 4 / 1048576.0:F1} MB")).ToString();
     }
-
-    private static Tensor Visit(Module module, string name, Tensor input, int depth, List<LayerRow> rows) {
-        if (module is Sequential) {
-            foreach ((string childName, Module child) in module.Children) {
-                input = Visit(child, Join(name, childName), input, depth, rows);
-            }
-            return input;
-        }
-        Stopwatch clock = Stopwatch.StartNew();
-        Tensor output = module.Forward(input);
-        clock.Stop();
-        rows.Add(new LayerRow(name, module.GetType().Name, output.Shape, Count(module.Parameters()), clock.Elapsed, Numbers.AreFinite(output)));
-        ListParts(module, name, 1, depth, rows);
-        return output;
-    }
-
-    /// <summary>Lists what is inside a module. Its parts are not run one by one, because only the module knows how they are connected.</summary>
-    private static void ListParts(Module module, string name, int level, int depth, List<LayerRow> rows) {
-        if (level > depth) {
-            return;
-        }
-        foreach ((string childName, Module child) in module.Children) {
-            string full = Join(name, childName);
-            rows.Add(new LayerRow(full, child.GetType().Name, [], Count(child.Parameters()), TimeSpan.Zero, true) { Depth = level });
-            ListParts(child, full, level + 1, depth, rows);
-        }
-    }
-
-    private static string Join(string name, string childName) => name.Length is 0 ? childName : $"{name}.{childName}";
 
     private static long Count(IEnumerable<Parameter> parameters) => parameters.Sum(parameter => parameter.Value.Shape.Aggregate(1L, (product, size) => product * size));
 }

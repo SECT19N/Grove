@@ -31,7 +31,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 - [ ] Models with several inputs or outputs in `Trainer`.
 - [ ] Load published weights, such as ResNet trained on ImageNet, by mapping their names to ours.
 - [ ] Checkpoints within long epochs, and keeping the last few files.
-- [ ] Show output shapes of the inner parts in `model.Summary()`.
 
 ## Speed
 

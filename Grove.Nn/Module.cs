@@ -1,13 +1,23 @@
+using System.Diagnostics;
 using Grove.Core;
 using Buffer = Grove.Core.Buffer;
 
 namespace Grove.Nn;
+
+/// <summary>One run of a watched module.</summary>
+/// <param name="Name">Position below the watched module, such as "0.body". Empty for the watched module itself.</param>
+/// <param name="Module">The module that ran.</param>
+/// <param name="Input">Its main input.</param>
+/// <param name="Output">Its output.</param>
+/// <param name="Time">Duration, including the modules inside it.</param>
+public readonly record struct ModuleCall(string Name, Module Module, Tensor Input, Tensor Output, TimeSpan Time);
 
 /// <summary>A layer or model. It owns its weights and the modules inside it.</summary>
 public abstract class Module {
     private readonly List<(string Name, Parameter Value)> ownParameters = [];
     private readonly List<(string Name, Buffer Value)> ownBuffers = [];
     private readonly List<(string Name, Module Value)> children = [];
+    private readonly List<Watcher> watchers = [];
     private bool isFrozen;
 
     /// <summary>True while training. Dropout and batch norm behave differently then.</summary>
@@ -19,7 +29,38 @@ public abstract class Module {
     /// <summary>Runs the module.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <returns>The module output.</returns>
-    public abstract Tensor Forward(Tensor input);
+    public Tensor Forward(Tensor input) => watchers.Count is 0 ? Run(input) : Observe(input, () => Run(input));
+
+    /// <summary>The work of the module. Write this for your own layers, and call Forward on the modules inside.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <returns>The module output.</returns>
+    protected abstract Tensor Run(Tensor input);
+
+    /// <summary>Tells the watchers about a run. Needed only for extra versions of Forward with more arguments.</summary>
+    /// <param name="input">The main input.</param>
+    /// <param name="run">The work to do.</param>
+    /// <returns>What the function returned.</returns>
+    protected Tensor Observe(Tensor input, Func<Tensor> run) {
+        if (watchers.Count is 0) {
+            return run();
+        }
+        long start = Stopwatch.GetTimestamp();
+        Tensor output = run();
+        TimeSpan time = Stopwatch.GetElapsedTime(start);
+        foreach (Watcher watcher in watchers.ToArray()) {        // a watcher may stop watching
+            watcher.Report(new ModuleCall(watcher.Name, this, input, output, time));
+        }
+        return output;
+    }
+
+    /// <summary>Reports each run of this module and of everything inside it. Inner modules finish first, so they are reported first.</summary>
+    /// <param name="report">Called after each run.</param>
+    /// <returns>Dispose it to stop.</returns>
+    public IDisposable Watch(Action<ModuleCall> report) {
+        object key = new();
+        AddWatcher(new Watcher(key, "", report));
+        return new Watching(this, key);
+    }
 
     /// <summary>The weights of this module and everything inside it. Layers create them on their first call.</summary>
     /// <returns>Each weight once.</returns>
@@ -118,7 +159,30 @@ public abstract class Module {
         if (isFrozen) {
             child.Freeze();
         }
+        foreach (Watcher watcher in watchers) {
+            child.AddWatcher(watcher.For(children[^1].Name));
+        }
         return child;
+    }
+
+    private void AddWatcher(Watcher watcher) {
+        watchers.Add(watcher);
+        foreach ((string name, Module child) in children) {
+            child.AddWatcher(watcher.For(name));
+        }
+    }
+
+    /// <summary>One call of <see cref="Watch"/>, with the name this module has from there.</summary>
+    private sealed record Watcher(object Key, string Name, Action<ModuleCall> Report) {
+        public Watcher For(string child) => this with { Name = Name.Length is 0 ? child : $"{Name}.{child}" };
+    }
+
+    private sealed class Watching(Module root, object key) : IDisposable {
+        public void Dispose() {
+            foreach ((_, Module module) in root.Walk("")) {
+                module.watchers.RemoveAll(watcher => watcher.Key == key);
+            }
+        }
     }
 
     /// <summary>This module and everything inside it, each with the start of its weight names.</summary>

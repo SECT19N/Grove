@@ -47,7 +47,7 @@ public sealed class MultiHeadAttention : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, null);
+    protected override Tensor Run(Tensor input) => Run(input, null, null, null);
 
     /// <summary>Attends to another sequence, or uses a mask or a cache.</summary>
     /// <param name="input">Sequence that asks, [batch, time, features].</param>
@@ -55,7 +55,9 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="mask">Added to the scores: 0 keeps a position and minus infinity hides it. Must broadcast to [batch, heads, time, contextTime].</param>
     /// <param name="cache">Earlier keys and values, or null. Only for self-attention.</param>
     /// <returns>The attended sequence, shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null) {
+    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, mask, cache));
+
+    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache) {
         if (context is not null && cache is not null) {
             throw new ArgumentException("A cache works only with self-attention.", nameof(cache));
         }
@@ -101,7 +103,7 @@ public sealed class FeedForward : Module {
         => layers = AddChild(new Sequential(new Dense(hiddenSize ?? 4 * features, activation ?? Activations.Gelu), new Dense(features)), "layers");
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => layers.Forward(input);
+    protected override Tensor Run(Tensor input) => layers.Forward(input);
 }
 
 /// <summary>Feed-forward block whose hidden values are multiplied by a learned gate.</summary>
@@ -121,7 +123,7 @@ public sealed class SwiGlu : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (inputWeights is null) {
             inputWeights = AddParameter("inputWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]));
             gateWeights = AddParameter("gateWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]));
@@ -158,14 +160,16 @@ public sealed class TransformerEncoderLayer : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, null);
+    protected override Tensor Run(Tensor input) => Run(input, null, null);
 
     /// <summary>Runs the layer with a mask or a cache.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <param name="mask">Added to the attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values, or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null)
+    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null) => Observe(input, () => Run(input, mask, cache));
+
+    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache)
         => Blocks.EncoderLayer(input, normed => dropout.Forward(attention.Forward(normed, null, mask, cache)),
                                normed => dropout.Forward(feedForward.Forward(normed)), attentionNorm.Forward, feedForwardNorm.Forward);
 }
@@ -198,7 +202,7 @@ public sealed class TransformerDecoderLayer : Module {
     /// <summary>Runs without an encoder: the input serves as its own context.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public override Tensor Forward(Tensor input) => Forward(input, input);
+    protected override Tensor Run(Tensor input) => Run(input, input, null, null);
 
     /// <summary>Runs the layer.</summary>
     /// <param name="input">Output tokens so far, [batch, time, features].</param>
@@ -206,7 +210,9 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="contextMask">Added to the cross-attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values of the self-attention, or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null)
+    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, contextMask, cache));
+
+    private Tensor Run(Tensor input, Tensor context, Tensor? contextMask, IKeyValueCache? cache)
         => Blocks.DecoderLayer(input, context, normed => dropout.Forward(selfAttention.Forward(normed, null, null, cache)),
                                (normed, source) => dropout.Forward(crossAttention.Forward(normed, source, contextMask)),
                                normed => dropout.Forward(feedForward.Forward(normed)), selfNorm.Forward, crossNorm.Forward, feedForwardNorm.Forward);
@@ -222,13 +228,15 @@ public sealed class PositionalEmbedding : Module {
     public PositionalEmbedding(int maxLength) => this.maxLength = maxLength;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, 0);
+    protected override Tensor Run(Tensor input) => Run(input, 0);
 
     /// <summary>Adds the vectors of later positions.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <param name="offset">Position of the first token.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, int offset) {
+    public Tensor Forward(Tensor input, int offset) => Observe(input, () => Run(input, offset));
+
+    private Tensor Run(Tensor input, int offset) {
         table ??= AddParameter("table", Initializers.Normal([maxLength, input.Size(-1)], 0, 0.02f));
         return input + table.Value.Slice(0, offset, offset + input.Size(1));
     }
@@ -237,13 +245,15 @@ public sealed class PositionalEmbedding : Module {
 /// <summary>Adds fixed sine and cosine waves that tell positions apart. It has nothing to learn.</summary>
 public sealed class SinusoidalEncoding : Module {
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => Forward(input, 0);
+    protected override Tensor Run(Tensor input) => Run(input, 0);
 
     /// <summary>Adds the waves of later positions.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <param name="offset">Position of the first token.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, int offset) {
+    public Tensor Forward(Tensor input, int offset) => Observe(input, () => Run(input, offset));
+
+    private Tensor Run(Tensor input, int offset) {
         int length = offset + input.Size(1), features = input.Size(2);
         Tensor waves = Tensor.FromArray([.. Positions.Sinusoidal(length, features).Cast<float>()], length, features);
         return input + waves.Slice(0, offset, length);
@@ -264,5 +274,5 @@ public sealed class PatchEmbedding : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) => projection.Forward(Bridges.Patchify(input, patchSize));
+    protected override Tensor Run(Tensor input) => projection.Forward(Bridges.Patchify(input, patchSize));
 }

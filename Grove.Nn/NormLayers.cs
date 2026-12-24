@@ -21,7 +21,7 @@ public sealed class BatchNorm : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (scale is null) {
             int[] shape = ChannelShape(input);
             scale = AddParameter("scale", Tensor.Ones(shape));
@@ -60,7 +60,7 @@ public sealed class GroupNorm : Module {
     }
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (scale is null) {
             int[] shape = BatchNorm.ChannelShape(input);
             scale = AddParameter("scale", Tensor.Ones(shape));
@@ -81,7 +81,7 @@ public sealed class InstanceNorm : Module {
     public InstanceNorm(float epsilon = 1e-5f) => this.epsilon = epsilon;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (scale is null) {
             int[] shape = BatchNorm.ChannelShape(input);
             scale = AddParameter("scale", Tensor.Ones(shape));
@@ -102,7 +102,7 @@ public sealed class LayerNorm : Module {
     public LayerNorm(float epsilon = 1e-5f) => this.epsilon = epsilon;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         if (scale is null) {
             scale = AddParameter("scale", Tensor.Ones(input.Size(-1)));
             shift = AddParameter("shift", Tensor.Zeros(input.Size(-1)));
@@ -121,7 +121,7 @@ public sealed class RmsNorm : Module {
     public RmsNorm(float epsilon = 1e-6f) => this.epsilon = epsilon;
 
     /// <inheritdoc/>
-    public override Tensor Forward(Tensor input) {
+    protected override Tensor Run(Tensor input) {
         scale ??= AddParameter("scale", Tensor.Ones(input.Size(-1)));
         return Norms.RmsNorm(input, scale.Value, epsilon);
     }
