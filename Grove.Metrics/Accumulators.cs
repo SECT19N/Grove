@@ -128,6 +128,25 @@ public sealed class ExplainedVariance : Metric {
     public override double Compute() => 1 - errors / (squares - sum * sum / count);
 }
 
+/// <summary>Your own metric from a function, such as new FunctionMetric("bias", (prediction, target) => prediction - target).</summary>
+public sealed class FunctionMetric : MeanMetric {
+    private readonly Func<Tensor, Tensor, Tensor> function;
+
+    /// <summary>Creates the metric.</summary>
+    /// <param name="name">Name in logs.</param>
+    /// <param name="function">Gets the predictions and targets of a batch, and returns one value per sample or element. The metric is the mean of all values.</param>
+    public FunctionMetric(string name, Func<Tensor, Tensor, Tensor> function) {
+        Name = name;
+        this.function = function;
+    }
+
+    /// <inheritdoc/>
+    public override string Name { get; }
+
+    /// <inheritdoc/>
+    private protected override Tensor Measure(Tensor prediction, Tensor target) => function(prediction, target);
+}
+
 /// <summary>Counts which classes get mixed up, and derives a score from the counts.</summary>
 public sealed class ConfusionMetric : Metric {
     private readonly Func<int[,], double> score;
@@ -147,6 +166,35 @@ public sealed class ConfusionMetric : Metric {
     /// <param name="classCount">Number of classes.</param>
     /// <returns>The metric.</returns>
     public static ConfusionMetric MacroF1(int classCount) => new("f1", classCount, ClassificationMetrics.MacroF1);
+
+    /// <summary>How often a predicted class is right, averaged over the classes.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <returns>The metric.</returns>
+    public static ConfusionMetric MacroPrecision(int classCount) => new("precision", classCount, counts => MeanShare(counts, ofPredicted: true));
+
+    /// <summary>How much of each true class is found, averaged over the classes. Also called balanced accuracy.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <returns>The metric.</returns>
+    public static ConfusionMetric MacroRecall(int classCount) => new("recall", classCount, counts => MeanShare(counts, ofPredicted: false));
+
+    /// <summary>Mean share of right answers per predicted or per true class. Classes without any true sample are skipped, and a class that is never predicted has precision 0.</summary>
+    static double MeanShare(int[,] counts, bool ofPredicted) {
+        double sum = 0;
+        int classes = 0;
+        for (int index = 0; index < counts.GetLength(0); index++) {
+            long truths = 0, guesses = 0;
+            for (int other = 0; other < counts.GetLength(0); other++) {
+                truths += counts[index, other];
+                guesses += counts[other, index];
+            }
+            if (truths > 0) {
+                long all = ofPredicted ? guesses : truths;
+                sum += all > 0 ? (double) counts[index, index] / all : 0;
+                classes++;
+            }
+        }
+        return classes > 0 ? sum / classes : double.NaN;
+    }
 
     /// <summary>Mean overlap of predicted and true areas, for segmentation.</summary>
     /// <param name="classCount">Number of classes.</param>
