@@ -1,0 +1,174 @@
+using Grove.Data;
+using Grove.IO;
+using Grove.Metrics;
+using Grove.Nn;
+using Grove.Optim;
+
+namespace Grove.Train.Tests;
+
+/// <summary>Tests for the training loop.</summary>
+public sealed class TrainerTests : IDisposable {
+    readonly string folder = Directory.CreateTempSubdirectory("grove").FullName;
+
+    /// <inheritdoc/>
+    public void Dispose() => Directory.Delete(folder, recursive: true);
+
+    string At(string name) => Path.Combine(folder, name);
+
+    static readonly TensorDataset Data = SyntheticData.Moons(new Random(1), 60);
+
+    static DataLoader Load(int batchSize = 16, int seed = 3) => new(Data, batchSize, shuffle: true, seed: seed);
+
+    static Module CreateModel(int seed = 5, float dropout = 0) {
+        Tensor.Seed(seed);
+        Module model = new Sequential(new Dense(16), new BatchNorm(), new Relu(), new Dropout(dropout), new Dense(2));
+        model.Build(Tensor.Zeros(1, 2));
+        return model;
+    }
+
+    static float[] Weights(Module model) => [.. model.Parameters().SelectMany(weight => weight.Value.ToArray())];
+
+    sealed class StopAfter(int epoch) : Callback {
+        public override void OnEpochEnd(Trainer trainer, EpochResult result) => trainer.StopRequested |= result.Epoch >= epoch;
+    }
+
+    /// <summary>A small network learns two moons, and prediction and evaluation agree with that.</summary>
+    [Fact]
+    public void LearnsMoons() {
+        Module model = CreateModel();
+        Accuracy accuracy = new();
+        Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(0.02f), new TrainingOptions { Epochs = 100, Metrics = [accuracy], Schedule = Schedulers.WarmupCosine(0.02, 10) });
+        List<EpochResult> history = trainer.Fit(Load(), new DataLoader(Data, 50));
+        Assert.Equal(100, history.Count);
+        Assert.True(history[^1].Metrics["accuracy"] > 0.97, $"accuracy {history[^1].Metrics["accuracy"]}");
+        Assert.True(history[^1].TrainingLoss < history[0].TrainingLoss / 3);
+        Check.Close(history[^1].Metrics["accuracy"], ClassificationMetrics.Accuracy(trainer.Predict(Data.Inputs, 7), Data.Targets), 1e-6);
+        Assert.True(model.IsTraining);
+    }
+
+    /// <summary>Stopping after two epochs and continuing gives the same weights as one long run, with dropout, averaging, momentum and shuffling.</summary>
+    [Fact]
+    public void ResumeEqualsStraight() {
+        TrainingOptions options = new() { Epochs = 5, AverageDecay = 0.9f, ClipNorm = 1, AccumulationSteps = 2, Schedule = Schedulers.WarmupCosine(0.02, 5) };
+        Module straight = CreateModel(dropout: 0.3f);
+        Trainer whole = new(straight, new CrossEntropyLoss(), new Adam(), options);
+        List<EpochResult> history = whole.Fit(Load(), Load());
+
+        string path = At("c.safetensors");
+        new Trainer(CreateModel(dropout: 0.3f), new CrossEntropyLoss(), new Adam(), options with { CheckpointPath = path, Callbacks = [new StopAfter(2)] }).Fit(Load(), Load());
+        // The stop is part of the saved state, so clear it as a user with a changed plan would: with a copy that was not stopped.
+        Dictionary<string, Tensor> tensors = Safetensors.Load(path).Tensors;
+        Dictionary<string, string> metadata = Safetensors.Load(path).Metadata;
+        Assert.Equal("True", metadata["stopped"]);
+        metadata["stopped"] = "False";
+        Safetensors.Save(path, tensors, metadata);
+        Module resumed = new Sequential(new Dense(16), new BatchNorm(), new Relu(), new Dropout(0.3f), new Dense(2));     // not built yet
+        Trainer second = new(resumed, new CrossEntropyLoss(), new Adam(), options with { CheckpointPath = path, Resume = true });
+        List<EpochResult> rest = second.Fit(Load(), Load());
+
+        Assert.Equal([3, 4, 5], rest.Select(result => result.Epoch));
+        Assert.Equal(Weights(straight), Weights(resumed));
+        Assert.Equal(history[^1].ValidationLoss, rest[^1].ValidationLoss);
+        whole.UseAverage();
+        second.UseAverage();
+        Assert.Equal(Weights(straight), Weights(resumed));
+    }
+
+    /// <summary>Two half batches give the same update as one whole batch.</summary>
+    [Fact]
+    public void AccumulationActsLikeALargerBatch() {
+        Module Create() {
+            Tensor.Seed(5);
+            Module model = new Sequential(new Dense(8, Activations.Tanh), new Dense(2));
+            model.Build(Tensor.Zeros(1, 2));
+            return model;
+        }
+        Module large = Create(), small = Create();
+        new Trainer(large, new CrossEntropyLoss(), new Sgd(0.1f), new TrainingOptions { Epochs = 2 }).Fit(Load(20));
+        new Trainer(small, new CrossEntropyLoss(), new Sgd(0.1f), new TrainingOptions { Epochs = 2, AccumulationSteps = 2 }).Fit(Load(10));
+        Check.Close(Weights(large), Weights(small), 1e-5);
+    }
+
+    /// <summary>Early stopping, saving the best model, lowering the rate and the log file.</summary>
+    [Fact]
+    public void Callbacks() {
+        Module model = CreateModel();
+        Sgd optimizer = new(0);                                    // nothing improves without steps
+        SaveBest best = new(At("best"), "accuracy", higherIsBetter: true);
+        StringWriter output = new();
+        Trainer trainer = new(model, new CrossEntropyLoss(), optimizer, new TrainingOptions {
+            Epochs = 20, Metrics = [new Accuracy()], Callbacks = [new EarlyStopping(patience: 3, smallestChange: 10), best, new CsvLog(At("log.csv")), new PrintProgress(output)]
+        });
+        Assert.Equal(5, trainer.Fit(Load(), Load()).Count);        // the first epoch is the best, then 3 tolerated ones and the last
+        Assert.Equal(5, CsvTable.Load(At("log.csv")).RowCount);
+        Assert.Contains("epoch 5  loss", output.ToString());
+        Module copy = CreateModel(seed: 9);
+        Checkpoint.Load(At("best"), copy);
+        Check.Close(best.Best!.Value, ClassificationMetrics.Accuracy(new Trainer(copy, new CrossEntropyLoss(), optimizer).Predict(Data.Inputs), Data.Targets), 1e-6);
+
+        Sgd falling = new(1e-6f);
+        new Trainer(CreateModel(), new CrossEntropyLoss(), falling, new TrainingOptions { Epochs = 5, Callbacks = [new LowerRateOnPlateau(0.5f, patience: 1, metric: "zero")], Metrics = [new ConfusionMetric("zero", 2, _ => 0)] }).Fit(Load());
+        Check.Close(0.25e-6, falling.LearningRate, 1e-9);
+    }
+
+    /// <summary>A diverging loss and a cancelled run stop at once.</summary>
+    [Fact]
+    public void StopsOnTrouble() {
+        Trainer trainer = new(CreateModel(), new MseLoss(), new Sgd(1e30f), new TrainingOptions { Epochs = 3 });
+        DataLoader pairs = new(new TensorDataset(Data.Inputs, Data.Inputs), 16);
+        Assert.Contains("learning rate", Assert.Throws<InvalidOperationException>(() => trainer.Fit(pairs)).Message);
+        Assert.Throws<OperationCanceledException>(() => trainer.Fit(pairs, cancellation: new CancellationToken(true)));
+    }
+
+    /// <summary>Mixed batches train against shares while validation uses plain ids.</summary>
+    [Fact]
+    public void MixUpTraining() {
+        DataLoader mixed = new(Data, 20, shuffle: true, batchTransform: new MixUp(2).Apply);
+        List<EpochResult> history = new Trainer(CreateModel(), new SoftCrossEntropyLoss(), new Adam(0.02f), new TrainingOptions { Epochs = 15, Metrics = [new Accuracy()] }).Fit(mixed, Load());
+        Assert.True(history[^1].Metrics["accuracy"] > 0.85);
+    }
+
+    /// <summary>The adapter starts without effect, trains only itself and can be merged.</summary>
+    [Fact]
+    public void LoraTrainsOnlyTheCorrection() {
+        foreach ((Module layer, Tensor input) in new (Module, Tensor)[] { (new Dense(3, Activations.Tanh), Tensor.Randn(4, 5)), (new Conv2D(3, 3), Tensor.Randn(2, 2, 5, 5)) }) {
+            Tensor before = layer.Forward(input);
+            LoraLayer adapter = new(layer, rank: 2);
+            Check.Close(before.ToArray(), adapter.Forward(input), 1e-6);
+            float[] frozen = Weights(layer);
+            Adam optimizer = new(0.05f);
+            for (int step = 0; step < 5; step++) {
+                adapter.ZeroGrad();
+                adapter.Forward(input).Square().Mean().Backward();
+                optimizer.Step(adapter.Parameters());
+            }
+            Assert.Equal(frozen, Weights(layer));
+            Tensor adapted = adapter.Forward(input);
+            Assert.True((adapted - before).Abs().Mean().Item() > 1e-3);
+            Check.Close(adapted.ToArray(), adapter.Merge().Forward(input), 1e-5);
+            Check.Close(adapted.ToArray(), adapter.Forward(input), 1e-5);
+        }
+    }
+
+    /// <summary>Rounded weights use few values, and the gradient ignores the rounding.</summary>
+    [Fact]
+    public void QuantizationAwareTraining() {
+        Tensor values = Tensor.Randn(50).TrackGradient();
+        Tensor rounded = QuantizationAware.Round(values, 3);
+        Assert.True(rounded.ToArray().Select(value => MathF.Round(value, 4)).Distinct().Count() <= 8);
+        (rounded * 2f).Sum().Backward();
+        Check.Close(Tensor.Full(2, 50).ToArray(), values.Grad!);
+        Module model = new Sequential(new QuantizationAware(new Dense(16, Activations.Relu), 4), new QuantizationAware(new Dense(2), 4));
+        List<EpochResult> history = new Trainer(model, new CrossEntropyLoss(), new Adam(0.02f), new TrainingOptions { Epochs = 30, Metrics = [new Accuracy()] }).Fit(Load());
+        Assert.True(history[^1].Metrics["accuracy"] > 0.85);
+    }
+
+    /// <summary>The wanted share of weights is gone at the end.</summary>
+    [Fact]
+    public void GradualPruning() {
+        Module model = CreateModel();
+        new Trainer(model, new CrossEntropyLoss(), new Adam(0.02f), new TrainingOptions { Epochs = 10, Callbacks = [new PruneGradually(0.5f)] }).Fit(Load());
+        float[] weights = model.NamedParameters().First(entry => entry.Name is "0.weights").Value.Value.ToArray();
+        Assert.Equal(16, weights.Count(value => value is 0));
+    }
+}

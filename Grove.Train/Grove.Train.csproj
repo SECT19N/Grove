@@ -12,4 +12,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Grove.Data\Grove.Data.csproj" />
+    <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />
+    <ProjectReference Include="..\Grove.Metrics\Grove.Metrics.csproj" />
+  </ItemGroup>
+
 </Project>
