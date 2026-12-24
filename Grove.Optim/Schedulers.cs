@@ -71,6 +71,15 @@ public static class Schedulers {
     /// <returns>The learning rate for this step.</returns>
     public static double Warmup(double baseRate, int step, int warmupSteps) => baseRate * Math.Min(1.0, (double) step / warmupSteps);
 
+    /// <summary>Puts a linear rise in front of any schedule.</summary>
+    /// <param name="warmupSteps">Steps needed to reach the first rate of the schedule.</param>
+    /// <param name="after">Schedule for the remaining steps, which it counts from 0.</param>
+    /// <returns>The joined schedule.</returns>
+    public static LearningRateSchedule WithWarmup(int warmupSteps, LearningRateSchedule after) => (step, totalSteps) => {
+        int remaining = Math.Max(1, totalSteps - warmupSteps);
+        return step < warmupSteps ? Warmup(after(0, remaining), step + 1, warmupSteps) : after(step - warmupSteps, remaining);
+    };
+
     /// <summary>Rises linearly at first and then falls along half a cosine wave. A good default for most models.</summary>
     /// <param name="maxRate">Peak learning rate.</param>
     /// <param name="warmupSteps">Steps needed to reach the peak.</param>
