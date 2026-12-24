@@ -22,6 +22,7 @@
   <Project Path="Grove.Optim.Tests/Grove.Optim.Tests.csproj" />
   <Project Path="Grove.Optim/Grove.Optim.csproj" />
   <Project Path="Grove.Samples/Grove.Samples.csproj" />
+  <Project Path="Grove.Text.Tests/Grove.Text.Tests.csproj" />
   <Project Path="Grove.Text/Grove.Text.csproj" />
   <Project Path="Grove.Train.Tests/Grove.Train.Tests.csproj" />
   <Project Path="Grove.Train/Grove.Train.csproj" />
