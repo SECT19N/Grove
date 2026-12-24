@@ -11,8 +11,10 @@ sealed class JpegDecoder {
         35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
 
     /// <summary>One row per frequency with its cosine wave over 8 pixels.</summary>
-    static readonly float[] Waves = [.. Enumerable.Range(0, 64).Select(i =>
-        (float) ((i / 8 is 0 ? Math.Sqrt(0.125) : 0.5) * Math.Cos((2 * (i % 8) + 1) * (i / 8) * Math.PI / 16)))];
+    static readonly float[] Waves = WavesOver(8);
+
+    /// <summary>The same waves over fewer pixels, for reading images at reduced size.</summary>
+    static readonly float[][] ShortWaves = [[], WavesOver(1), WavesOver(2), [], WavesOver(4)];
 
     private readonly byte[] file;
     private readonly ushort[]?[] quantizers = new ushort[4][];
@@ -25,6 +27,7 @@ sealed class JpegDecoder {
     private int mostVertical;
     private bool progressive;
     private int restartInterval;
+    private int shrink = 1;
     private int adobeTransform = -1;
     private int orientation = 1;
     private int position = 2;
@@ -37,11 +40,15 @@ sealed class JpegDecoder {
 
     private JpegDecoder(byte[] file) => this.file = file;
 
+    static float[] WavesOver(int pixels) => [.. Enumerable.Range(0, 8 * pixels).Select(i =>
+        (float) ((i / pixels is 0 ? Math.Sqrt(0.125) : 0.5) * Math.Cos((2 * (i % pixels) + 1) * (i / pixels) * Math.PI / (2 * pixels))))];
+
     /// <summary>One color channel as it is stored.</summary>
     private sealed class Component {
         public int Id, Horizontal, Vertical, Quantizer;
         public int Width, Height;                       // in pixels, before growing to the full size
         public int BlocksAcross, BlocksDown;            // including the filler at the right and bottom
+        public int BlockSize = 8;                       // pixels that each block turns into
         public short[] Coefficients = [];
         public int LastDc;
         public HuffmanTable? Dc, Ac;
@@ -49,10 +56,28 @@ sealed class JpegDecoder {
 
     /// <summary>Reads a file.</summary>
     /// <param name="file">Contents of a JPEG file.</param>
+    /// <param name="shortSide">If the image is larger, it may be read at 1/2, 1/4 or 1/8 of its size, but the shorter side keeps at least this many pixels.</param>
     /// <returns>Pixels from 0 to 1, channel after channel for each pixel, turned the way the camera was held.</returns>
-    public static (float[] Values, int Channels, int Height, int Width) Decode(byte[] file) {
+    public static (float[] Values, int Channels, int Height, int Width) Decode(byte[] file, int? shortSide = null) {
         JpegDecoder decoder = new(file);
         decoder.ReadSegments();
+        while (decoder.shrink < 8 && Math.Min(decoder.width, decoder.height) / (2 * decoder.shrink) >= shortSide) {
+            decoder.shrink *= 2;
+        }
+        decoder.width = DivideUp(decoder.width, decoder.shrink);
+        decoder.height = DivideUp(decoder.height, decoder.shrink);
+        foreach (Component component in decoder.components) {
+            // Channels that are stored smaller anyway need less shrinking or none.
+            int larger = decoder.shrink;
+            while (decoder.mostHorizontal % (component.Horizontal * larger) is not 0 || decoder.mostVertical % (component.Vertical * larger) is not 0) {
+                larger /= 2;
+            }
+            component.BlockSize = 8 / decoder.shrink * larger;
+            component.Horizontal *= larger;
+            component.Vertical *= larger;
+            component.Width = DivideUp(component.Width * larger, decoder.shrink);
+            component.Height = DivideUp(component.Height * larger, decoder.shrink);
+        }
         return decoder.Turn(decoder.ToPixels());
     }
 
@@ -464,6 +489,9 @@ sealed class JpegDecoder {
     /// <summary>Turns the frequencies of every block into pixels from 0 to 255.</summary>
     private float[] ToPlane(Component component) {
         ushort[] quantizer = quantizers[component.Quantizer & 3] ?? throw new InvalidDataException("The JPEG file has no quantization table.");
+        if (component.BlockSize < 8) {
+            return ToSmallPlane(component, quantizer);
+        }
         int stride = component.BlocksAcross * 8;
         float[] plane = new float[component.Coefficients.Length];
         Span<float> scaled = stackalloc float[8];
@@ -500,9 +528,39 @@ sealed class JpegDecoder {
         return plane;
     }
 
+    /// <summary>Uses only the low frequencies, which gives each block fewer pixels and leaves out details that would be averaged away anyway.</summary>
+    private float[] ToSmallPlane(Component component, ushort[] quantizer) {
+        int size = component.BlockSize, stride = component.BlocksAcross * size;
+        float[] plane = new float[component.Coefficients.Length / 64 * size * size], waves = ShortWaves[size];
+        Span<float> half = stackalloc float[size * size];
+        for (int block = 0; block < component.Coefficients.Length / 64; block++) {
+            ReadOnlySpan<short> values = component.Coefficients.AsSpan(block * 64, 64);
+            half.Clear();
+            for (int row = 0; row < size; row++) {
+                for (int column = 0; column < size; column++) {
+                    float value = values[row * 8 + column] * quantizer[row * 8 + column];
+                    for (int y = 0; y < size && value is not 0; y++) {
+                        half[y * size + column] += value * waves[row * size + y];
+                    }
+                }
+            }
+            int start = (block / component.BlocksAcross * stride + block % component.BlocksAcross) * size;
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    float pixel = 128;
+                    for (int frequency = 0; frequency < size; frequency++) {
+                        pixel += half[y * size + frequency] * waves[frequency * size + x];
+                    }
+                    plane[start + y * stride + x] = pixel;
+                }
+            }
+        }
+        return plane;
+    }
+
     /// <summary>Stretches a channel that was stored smaller, with smooth steps in between.</summary>
     private float[] Grow(Component component, float[] plane) {
-        int stride = component.BlocksAcross * 8;
+        int stride = component.BlocksAcross * component.BlockSize;
         float[] output = new float[checked(width * height)];
         if (component.Horizontal == mostHorizontal && component.Vertical == mostVertical) {
             for (int y = 0; y < height; y++) {

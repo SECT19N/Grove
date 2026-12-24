@@ -29,9 +29,8 @@ public sealed class CsvTable {
     /// <returns>The table.</returns>
     public static CsvTable Load(string path, bool hasHeader = true, char? separator = null, bool quotes = true) {
         using StreamReader reader = new(path);
-        bool tabs = Path.GetExtension(path).ToLowerInvariant() is ".tsv" or ".tab";
         try {
-            return Read(reader, hasHeader, separator ?? (tabs ? '\t' : ','), quotes);
+            return Read(reader, hasHeader, separator ?? UsualSeparator(path), quotes);
         } catch (InvalidDataException error) {
             throw new InvalidDataException($"{path}: {error.Message}", error);
         }
@@ -72,13 +71,24 @@ public sealed class CsvTable {
         float[] values = new float[rows.Count * indices.Length];
         for (int row = 0; row < rows.Count; row++) {
             for (int i = 0; i < indices.Length; i++) {
-                string text = rows[row][indices[i]].Trim();
-                values[row * indices.Length + i] = text.Length is 0 ? float.NaN
-                    : float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ? value
-                    : throw new InvalidDataException($"'{text}' in column {columns[i]}, data row {row + 1} is not a number.");
+                values[row * indices.Length + i] = ParseNumber(rows[row][indices[i]], $"{columns[i]}, data row {row + 1}");
             }
         }
         return Tensor.FromArray(values, rows.Count, indices.Length);
+    }
+
+    /// <summary>A tab for .tsv and .tab files, and a comma for others.</summary>
+    internal static char UsualSeparator(string path) => Path.GetExtension(path).ToLowerInvariant() is ".tsv" or ".tab" ? '\t' : ',';
+
+    /// <summary>Splits a single row into its fields.</summary>
+    internal static string[] ParseRow(string row, char separator, bool quotes) => ReadRows(new StringReader(row), separator, quotes).Single();
+
+    /// <summary>Reads a number. An empty field becomes NaN.</summary>
+    internal static float ParseNumber(string field, string column) {
+        string text = field.Trim();
+        return text.Length is 0 ? float.NaN
+            : float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ? value
+            : throw new InvalidDataException($"'{text}' in column {column} is not a number.");
     }
 
     private int Find(string column) {

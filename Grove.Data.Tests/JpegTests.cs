@@ -74,6 +74,26 @@ public class JpegTests {
         }
     }
 
+    /// <summary>Reading at reduced size gives nearly the same as reading everything and averaging.</summary>
+    [Theory]
+    [InlineData("color444"), InlineData("color420"), InlineData("color422"), InlineData("progressive"), InlineData("gray")]
+    public void ReducedSize(string name) {
+        Tensor full = ImageFile.Read(Image(name + ".jpg"));
+        int height = full.Size(1), width = full.Size(2), side = Math.Min(height, width);
+        foreach (int shrink in new[] { 2, 4, 8 }) {
+            Tensor small = ImageFile.Read(Image(name + ".jpg"), shortSide: side / shrink);
+            Assert.Equal([full.Size(0), (height + shrink - 1) / shrink, (width + shrink - 1) / shrink], small.Shape);
+            // Whole blocks only. The last row and column cover less than a full square.
+            int rows = height / shrink, columns = width / shrink;
+            Tensor averages = full.Slice(1, 0, rows * shrink).Slice(2, 0, columns * shrink).Reshape(full.Size(0), rows, shrink, columns, shrink).Mean(4).Mean(2);
+            float error = (averages - small.Slice(1, 0, rows).Slice(2, 0, columns)).Abs().Mean().Item();
+            // Color that is stored at half width only gets blurred a little, as in libjpeg.
+            Assert.True(error < 0.05, $"1/{shrink}: {error}");
+        }
+        Assert.Equal(full.Shape, ImageFile.Read(Image(name + ".jpg"), shortSide: side / 2 + 1).Shape);
+        Assert.Equal([3, 18, 14], ImageFile.Read(Image("turned.jpg"), shortSide: 13).Shape);
+    }
+
     /// <summary>The file ending chooses the separator, and quotes can be normal characters.</summary>
     [Fact]
     public void TabSeparated() {

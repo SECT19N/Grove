@@ -101,10 +101,14 @@ public sealed record Resize(int Height, int Width) : IGeometricTransform {
 
 /// <summary>Changes the size and keeps the proportions, so that the shorter side gets a fixed length.</summary>
 /// <param name="Length">New length of the shorter side.</param>
-public sealed record ResizeShortSide(int Length) : IGeometricTransform {
+/// <param name="OnlyShrink">Leave smaller images as they are.</param>
+public sealed record ResizeShortSide(int Length, bool OnlyShrink = false) : IGeometricTransform {
     /// <inheritdoc/>
     public Geometry? Choose(int height, int width, Random random) {
         double scale = (double) Length / Math.Min(height, width);
+        if (OnlyShrink && scale >= 1) {
+            return null;
+        }
         return Geometry.Rectangle(0, 0, width, height, (int) Math.Round(height * scale), (int) Math.Round(width * scale));
     }
 }

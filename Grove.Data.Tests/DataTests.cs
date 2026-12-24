@@ -284,6 +284,7 @@ public class AugmentationTests {
         Check.Close(Image.Slice(1, 0, 2).Slice(2, 1, 3).ToArray(), Run(new CenterCrop(2, 2), Image));
         Assert.Equal([3, 10, 20], ((ITransform) new ResizeShortSide(10)).Apply(Tensor.Zeros(3, 30, 60), new Random(1)).Shape);
         Assert.Equal([3, 15, 10], ((ITransform) new ResizeShortSide(10)).Apply(Tensor.Zeros(3, 6, 4), new Random(1)).Shape);
+        Assert.Equal([3, 6, 4], ((ITransform) new ResizeShortSide(10, OnlyShrink: true)).Apply(Tensor.Zeros(3, 6, 4), new Random(1)).Shape);
         Check.Close(Image.Pad(1, 1, 1).Pad(2, 1, 1).ToArray(), Run(new AddBorder(1), Image));
         Check.Close(Image.ToArray(), Run(new Resize(3, 4), Image));
         Check.Close(Image.ToArray(), Geometry.Affine(3, 4).Apply(Image));

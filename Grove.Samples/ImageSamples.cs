@@ -38,14 +38,16 @@ static class ImageSamples {
             throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
         }
         int size = arguments.Length > 1 ? int.Parse(arguments[1]) : 64, epochs = arguments.Length > 2 ? int.Parse(arguments[2]) : 20;
-        ImageFolder images = new(arguments[0], classOf: ClassOf(arguments.Length > 3 ? arguments[3] : "top"));
+        ImageFolder images = new(arguments[0], classOf: ClassOf(arguments.Length > 3 ? arguments[3] : "top"), shortSide: size * 3 / 2);
         Console.WriteLine($"{images.Count} images in {images.Classes.Length} classes: {string.Join(", ", images.Classes)}");
         if (images.Skipped.Count > 0) {
             Console.WriteLine($"Warning: {images.Skipped.Count} images are not used, because of their format or place. The first one: {images.Skipped[0]}");
         }
 
+        using PackedDataset packed = Pack(images, arguments[0], size * 3 / 2);
+
         // Only the training part is augmented. Validation images are just resized.
-        Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.8, 0.2);
+        Subset<Sample>[] parts = DatasetSplit.Stratified(packed, images.Labels, new Random(1), 0.8, 0.2);
         ITransform augment = new Compose(new RandomResizedCrop(size, size, SmallestShare: 0.5f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f), new RandomErasing(0.25f));
         DataLoader training = new(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4);
         DataLoader validation = new(parts[1], 32, transform: new Resize(size, size).OnInput(), workers: 4);
@@ -70,6 +72,14 @@ static class ImageSamples {
             Console.WriteLine($"  {images.Classes[index]}: {f1.Counts[index, index]} of {total}");
         }
     }
+
+    /// <summary>Shrinks all images once and keeps them in one file, so later epochs and later runs start at once.</summary>
+    /// <param name="images">The images.</param>
+    /// <param name="folder">Where to write the file.</param>
+    /// <param name="shortSide">New length of the shorter side.</param>
+    /// <returns>The shrunk images.</returns>
+    public static PackedDataset Pack(ImageFolder images, string folder, int shortSide) => PackedDataset.Create(
+        Path.Combine(folder, $"images{shortSide}.pack"), images, new ResizeShortSide(shortSide, OnlyShrink: true).OnInput(), compact: true, done => Console.WriteLine($"  {done} of {images.Count} images packed"));
 
     /// <summary>Which folder names the class of an image.</summary>
     /// <param name="choice">One of: top, last, path.</param>

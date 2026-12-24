@@ -21,10 +21,11 @@ public static class ImageFile {
     /// <summary>Reads an image file.</summary>
     /// <param name="path">A JPEG, PNG or BMP file. JPEG photos are turned the way the camera was held.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
+    /// <param name="shortSide">For images that will be made smaller anyway: large JPEG files may be read at 1/2, 1/4 or 1/8 of their size, which is much faster. The shorter side keeps at least this many pixels.</param>
     /// <returns>The image.</returns>
-    public static Tensor Read(string path, int? channels = null) {
+    public static Tensor Read(string path, int? channels = null, int? shortSide = null) {
         try {
-            return Decode(File.ReadAllBytes(path), channels);
+            return Decode(File.ReadAllBytes(path), channels, shortSide);
         } catch (Exception error) when (error is InvalidDataException or NotSupportedException) {
             throw new InvalidDataException($"{path}: {error.Message}", error);
         }
@@ -33,13 +34,17 @@ public static class ImageFile {
     /// <summary>Reads an image from memory.</summary>
     /// <param name="file">Contents of a JPEG, PNG or BMP file.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
+    /// <param name="shortSide">Allows reading large JPEG files at reduced size, as in <see cref="Read"/>.</param>
     /// <returns>The image.</returns>
-    public static Tensor Decode(byte[] file, int? channels = null) {
+    public static Tensor Decode(byte[] file, int? channels = null, int? shortSide = null) {
+        if (shortSide is < 1) {
+            throw new ArgumentOutOfRangeException(nameof(shortSide), shortSide, "The shorter side needs at least one pixel.");
+        }
         Pixels pixels;
         try {
             pixels = file.AsSpan().StartsWith(PngSignature) ? DecodePng(file)
                    : file is [(byte) 'B', (byte) 'M', ..] ? DecodeBmp(file)
-                   : file is [0xFF, 0xD8, ..] ? DecodeJpeg(file)
+                   : file is [0xFF, 0xD8, ..] ? DecodeJpeg(file, shortSide)
                    : throw new InvalidDataException("This is not a JPEG, PNG or BMP file.");
         } catch (Exception error) when (error is ArgumentException or IndexOutOfRangeException or EndOfStreamException or OverflowException) {
             throw new InvalidDataException("The image file is damaged.", error);
@@ -113,8 +118,8 @@ public static class ImageFile {
         return Tensor.FromArray(output, channels, pixels.Height, pixels.Width);
     }
 
-    static Pixels DecodeJpeg(byte[] file) {
-        (float[] values, int channels, int height, int width) = JpegDecoder.Decode(file);
+    static Pixels DecodeJpeg(byte[] file, int? shortSide) {
+        (float[] values, int channels, int height, int width) = JpegDecoder.Decode(file, shortSide);
         return new Pixels(values, channels, height, width);
     }
 
@@ -258,11 +263,12 @@ public static class ImageFile {
 }
 
 /// <summary>Images sorted into folders by class. The folder names are the class names.</summary>
-public sealed class ImageFolder : IDataset<Sample> {
+public sealed class ImageFolder : IDataset<Sample>, IVersioned {
     static readonly string[] OtherFormats = [".webp", ".gif", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jfif", ".jp2", ".jxl", ".ico", ".svg"];
 
     private readonly (string Path, int Class)[] files;
     private readonly int channels;
+    private readonly int? shortSide;
 
     /// <summary>Finds the images. They are read when they are used.</summary>
     /// <param name="folder">Folder that holds the class folders. They may have folders inside.</param>
@@ -270,8 +276,10 @@ public sealed class ImageFolder : IDataset<Sample> {
     /// <param name="classOf">Gets the path of an image inside the folder, such as "animals/cats/1.png", and returns its class, or null to leave it out.
     /// Use <see cref="TopFolder"/>, <see cref="LastFolder"/>, <see cref="FolderPath"/> or your own function. Null means <see cref="TopFolder"/>.</param>
     /// <param name="classes">Known class names in the wanted order, or null to collect them. Pass the classes of the training images when validation images have their own folder.</param>
-    public ImageFolder(string folder, int channels = 3, Func<string, string?>? classOf = null, IReadOnlyList<string>? classes = null) {
+    /// <param name="shortSide">Allows reading large JPEG files at reduced size, as in <see cref="ImageFile.Read"/>. Pass at least the size that the transforms start from.</param>
+    public ImageFolder(string folder, int channels = 3, Func<string, string?>? classOf = null, IReadOnlyList<string>? classes = null, int? shortSide = null) {
         this.channels = channels;
+        this.shortSide = shortSide;
         classOf ??= TopFolder;
         List<(string Path, string Class)> found = [];
         List<string> skipped = [];
@@ -310,7 +318,13 @@ public sealed class ImageFolder : IDataset<Sample> {
     public int Count => files.Length;
 
     /// <inheritdoc/>
-    public Sample this[int index] => new(ImageFile.Read(files[index].Path, channels), Tensor.Full(files[index].Class));
+    public Sample this[int index] => new(ImageFile.Read(files[index].Path, channels, shortSide), Tensor.Full(files[index].Class));
+
+    /// <inheritdoc/>
+    public string Version => $"{channels}|{shortSide}|" + string.Join('|', files.Select(file => {
+        FileInfo info = new(file.Path);
+        return $"{file.Path}:{file.Class}:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+    }));
 
     /// <summary>Uses the outermost folder: "animals/cats/1.png" is "animals".</summary>
     /// <param name="path">Path of an image, with / between the folders.</param>

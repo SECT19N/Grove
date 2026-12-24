@@ -94,6 +94,14 @@ IDataset<string> files = new ListDataset<string>(Directory.GetFiles("scans"));
 IDataset<Sample> scans = new MapDataset<string, Sample>(files, path => new Sample(ReadScan(path), Tensor.Full(ClassOf(path))));
 ```
 
+**Large photos** should be shrunk only once. This writes one file and uses it again in later runs, until the images or the settings change:
+
+```csharp
+ImageFolder photos = new("images", shortSide: 96);                  // reads large JPEG files at reduced size
+using PackedDataset packed = PackedDataset.Create("images.pack", photos, new ResizeShortSide(96, OnlyShrink: true).OnInput(), compact: true);
+Subset<Sample>[] parts = DatasetSplit.Stratified(packed, photos.Labels, new Random(1), 0.7, 0.15, 0.15);     // keeps the mix of classes
+```
+
 Things worth knowing:
 
 - Augmentation belongs on the training loader only. The validation loader should show the real images.
@@ -147,6 +155,8 @@ Callbacks = [
 ## Your own tables
 
 `table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV or TSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
+
+For tables that do not fit into memory, `new CsvFile("large.csv").ToSamples(["size", "age"], "price")` reads rows only when they are used. `TextFile` does the same for lines of text.
 
 ## Your own network
 

@@ -4,9 +4,6 @@ Ideas that are agreed on or worth discussing, most useful first.
 
 ## Data
 
-- [ ] Packed cache: decode and resize images once into one large file, then read samples straight from it. Faster epochs, and datasets can be larger than memory.
-- [ ] Read CSV, TSV and text files piece by piece instead of all at once.
-- [ ] Decode large photos at reduced size when they are resized anyway. A 12 megapixel JPEG takes about 0.3 s and 300 MB now.
 - [ ] Interlaced PNG files.
 
 Video and rare image formats stay outside. Users read them with a tool of their choice and pass tensors through `IDataset<Sample>`.

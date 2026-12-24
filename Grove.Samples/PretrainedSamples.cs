@@ -37,8 +37,9 @@ static class PretrainedSamples {
             throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
         }
         int epochs = arguments.Length > 1 ? int.Parse(arguments[1]) : 5, size = arguments.Length > 2 ? int.Parse(arguments[2]) : 160;
-        ImageFolder images = new(arguments[0], classOf: ImageSamples.ClassOf(arguments.Length > 3 ? arguments[3] : "top"));
-        Subset<Sample>[] parts = DatasetSplit.Stratified(images, images.Labels, new Random(1), 0.7, 0.3);
+        ImageFolder images = new(arguments[0], classOf: ImageSamples.ClassOf(arguments.Length > 3 ? arguments[3] : "top"), shortSide: size * 3 / 2);
+        using PackedDataset packed = ImageSamples.Pack(images, arguments[0], size * 3 / 2);
+        Subset<Sample>[] parts = DatasetSplit.Stratified(packed, images.Labels, new Random(1), 0.7, 0.3);
         ITransform augment = new Compose(new RandomResizedCrop(size, size, SmallestShare: 0.4f), new RandomHorizontalFlip());
         ITransform prepare = new Compose(new ResizeShortSide(size * 8 / 7), new CenterCrop(size, size));
         DataLoader Loader(int part) => new(parts[part], 16, shuffle: part is 0, transform: (part is 0 ? augment : prepare).OnInput(), workers: 4);
