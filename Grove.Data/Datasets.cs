@@ -1,0 +1,173 @@
+using Grove.Core;
+
+namespace Grove.Data;
+
+/// <summary>A numbered collection of items. Items may be loaded from several threads at once.</summary>
+/// <typeparam name="T">Type of one item.</typeparam>
+public interface IDataset<out T> {
+    /// <summary>Number of items.</summary>
+    int Count { get; }
+
+    /// <summary>Loads one item.</summary>
+    /// <param name="index">Position from 0.</param>
+    T this[int index] { get; }
+}
+
+/// <summary>What a model gets and what it should answer. Also used for whole batches, with a batch dimension in front.</summary>
+/// <param name="Input">Model input.</param>
+/// <param name="Target">Wanted output.</param>
+public sealed record Sample(Tensor Input, Tensor Target);
+
+/// <summary>Samples stored in two large tensors.</summary>
+public sealed class TensorDataset : IDataset<Sample> {
+    /// <summary>Creates the dataset.</summary>
+    /// <param name="inputs">Inputs, [samples, ...].</param>
+    /// <param name="targets">Targets, [samples, ...].</param>
+    public TensorDataset(Tensor inputs, Tensor targets) {
+        if (inputs.Size(0) != targets.Size(0)) {
+            throw new ArgumentException($"There are {inputs.Size(0)} inputs but {targets.Size(0)} targets.", nameof(targets));
+        }
+        Inputs = inputs;
+        Targets = targets;
+    }
+
+    /// <summary>All inputs, [samples, ...].</summary>
+    public Tensor Inputs { get; }
+
+    /// <summary>All targets, [samples, ...].</summary>
+    public Tensor Targets { get; }
+
+    /// <inheritdoc/>
+    public int Count => Inputs.Size(0);
+
+    /// <inheritdoc/>
+    public Sample this[int index] => new(Inputs.Slice(0, index, index + 1).Squeeze(0), Targets.Slice(0, index, index + 1).Squeeze(0));
+}
+
+/// <summary>Items from a list.</summary>
+/// <typeparam name="T">Type of one item.</typeparam>
+public sealed class ListDataset<T> : IDataset<T> {
+    private readonly IReadOnlyList<T> items;
+
+    /// <summary>Creates the dataset.</summary>
+    /// <param name="items">The items.</param>
+    public ListDataset(IReadOnlyList<T> items) => this.items = items;
+
+    /// <inheritdoc/>
+    public int Count => items.Count;
+
+    /// <inheritdoc/>
+    public T this[int index] => items[index];
+}
+
+/// <summary>Another dataset with a function applied to each item when it is loaded.</summary>
+/// <typeparam name="TSource">Type of the original items.</typeparam>
+/// <typeparam name="T">Type of the new items.</typeparam>
+public sealed class MapDataset<TSource, T> : IDataset<T> {
+    private readonly IDataset<TSource> source;
+    private readonly Func<TSource, T> convert;
+
+    /// <summary>Creates the dataset.</summary>
+    /// <param name="source">Original items.</param>
+    /// <param name="convert">Function applied to each item. For random changes use the transform of the loader instead.</param>
+    public MapDataset(IDataset<TSource> source, Func<TSource, T> convert) {
+        this.source = source;
+        this.convert = convert;
+    }
+
+    /// <inheritdoc/>
+    public int Count => source.Count;
+
+    /// <inheritdoc/>
+    public T this[int index] => convert(source[index]);
+}
+
+/// <summary>Chosen items of another dataset.</summary>
+/// <typeparam name="T">Type of one item.</typeparam>
+public sealed class Subset<T> : IDataset<T> {
+    private readonly IDataset<T> source;
+    private readonly int[] indices;
+
+    /// <summary>Creates the subset.</summary>
+    /// <param name="source">All items.</param>
+    /// <param name="indices">Positions of the chosen items.</param>
+    public Subset(IDataset<T> source, int[] indices) {
+        this.source = source;
+        this.indices = indices;
+    }
+
+    /// <inheritdoc/>
+    public int Count => indices.Length;
+
+    /// <inheritdoc/>
+    public T this[int index] => source[indices[index]];
+}
+
+/// <summary>Several datasets one after another.</summary>
+/// <typeparam name="T">Type of one item.</typeparam>
+public sealed class ConcatDataset<T> : IDataset<T> {
+    private readonly IDataset<T>[] parts;
+
+    /// <summary>Creates the dataset.</summary>
+    /// <param name="parts">Datasets in order.</param>
+    public ConcatDataset(params IDataset<T>[] parts) => this.parts = parts;
+
+    /// <inheritdoc/>
+    public int Count => parts.Sum(part => part.Count);
+
+    /// <inheritdoc/>
+    public T this[int index] {
+        get {
+            int rest = index;
+            foreach (IDataset<T> part in parts) {
+                if (rest < part.Count) {
+                    return part[rest];
+                }
+                rest -= part.Count;
+            }
+            throw new ArgumentOutOfRangeException(nameof(index));
+        }
+    }
+}
+
+/// <summary>Ways to divide a dataset.</summary>
+public static class DatasetSplit {
+    /// <summary>Divides at random, for example into training, validation and test data.</summary>
+    /// <param name="source">Dataset to divide.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="shares">Share of each part, adding up to at most 1.</param>
+    /// <returns>One subset per share, without overlap.</returns>
+    public static Subset<T>[] Random<T>(IDataset<T> source, Random random, params double[] shares) {
+        if (shares.Any(share => share < 0) || shares.Sum() > 1 + 1e-9) {
+            throw new ArgumentException("Shares must be positive and add up to at most 1.", nameof(shares));
+        }
+        int[] order = [.. Enumerable.Range(0, source.Count)];
+        random.Shuffle(order);
+        double total = 0;
+        int start = 0;
+        return Array.ConvertAll(shares, share => {
+            total += share;
+            int end = (int) Math.Round(Math.Min(total, 1) * order.Length), from = start;
+            start = end;
+            return new Subset<T>(source, order[from..end]);
+        });
+    }
+
+    /// <summary>Cross-validation: every item is used for validation exactly once.</summary>
+    /// <param name="source">Dataset to divide.</param>
+    /// <param name="folds">Number of rounds.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>Training and validation data of each round.</returns>
+    public static IEnumerable<(Subset<T> Training, Subset<T> Validation)> KFold<T>(IDataset<T> source, int folds, Random random) {
+        int count = source.Count;
+        if (folds < 2 || folds > count) {
+            throw new ArgumentOutOfRangeException(nameof(folds), folds, "Use at least 2 folds and at most one per item.");
+        }
+        int[] order = [.. Enumerable.Range(0, count)];
+        random.Shuffle(order);
+        return Enumerable.Range(0, folds).Select(fold => {
+            int start = (int) ((long) fold * count / folds), end = (int) ((long) (fold + 1) * count / folds);
+            return (new Subset<T>(source, [.. order[..start], .. order[end..]]), new Subset<T>(source, order[start..end]));
+        });
+    }
+}

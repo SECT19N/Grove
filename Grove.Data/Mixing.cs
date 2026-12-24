@@ -1,0 +1,154 @@
+using Grove.Core;
+
+namespace Grove.Data;
+
+/// <summary>Blends random pairs of samples and their labels. Pass Apply to the loader as batch transform.</summary>
+/// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
+/// <param name="Alpha">Small values keep one of the two samples dominant.</param>
+public sealed record MixUp(int ClassCount, float Alpha = 0.2f) {
+    /// <summary>Mixes a batch.</summary>
+    /// <param name="batch">Inputs and class ids.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>Mixed inputs, and targets shaped [batch, classes].</returns>
+    public Sample Apply(Sample batch, Random random) {
+        float share = RandomOps.Beta(Alpha, Alpha, random);
+        Tensor partner = BatchMixing.RandomOrder(batch.Input.Size(0), random), targets = BatchMixing.Shares(batch.Target, ClassCount);
+        return new Sample(share * batch.Input + (1 - share) * batch.Input.IndexSelect(0, partner),
+                          share * targets + (1 - share) * targets.IndexSelect(0, partner));
+    }
+}
+
+/// <summary>Pastes a rectangle of one image into another and mixes the labels by area. Pass Apply to the loader as batch transform.</summary>
+/// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
+/// <param name="Alpha">1 makes every rectangle size equally likely.</param>
+public sealed record CutMix(int ClassCount, float Alpha = 1) {
+    /// <summary>Mixes a batch.</summary>
+    /// <param name="batch">Images [batch, channels, height, width] and class ids.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>Mixed images, and targets shaped [batch, classes].</returns>
+    public Sample Apply(Sample batch, Random random) {
+        int height = batch.Input.Size(2), width = batch.Input.Size(3);
+        double side = Math.Sqrt(1 - RandomOps.Beta(Alpha, Alpha, random));
+        int centerY = random.Next(height), centerX = random.Next(width), halfHeight = (int) (side * height / 2), halfWidth = (int) (side * width / 2);
+        int top = Math.Max(0, centerY - halfHeight), bottom = Math.Min(height, centerY + halfHeight);
+        int left = Math.Max(0, centerX - halfWidth), right = Math.Min(width, centerX + halfWidth);
+        Tensor pasted = BatchMixing.Inside(height, top, bottom).Unsqueeze(1) * BatchMixing.Inside(width, left, right);
+        float share = 1 - (float) (bottom - top) * (right - left) / (height * width);
+        Tensor partner = BatchMixing.RandomOrder(batch.Input.Size(0), random), targets = BatchMixing.Shares(batch.Target, ClassCount);
+        return new Sample(Tensor.Where(pasted, batch.Input.IndexSelect(0, partner), batch.Input),
+                          share * targets + (1 - share) * targets.IndexSelect(0, partner));
+    }
+}
+
+/// <summary>Joins four images around a random point and mixes the labels by area. Pass Apply to the loader as batch transform.</summary>
+/// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
+public sealed record MosaicMix(int ClassCount) {
+    /// <summary>Mixes a batch.</summary>
+    /// <param name="batch">Images [batch, channels, height, width] and class ids.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>Mixed images, and targets shaped [batch, classes].</returns>
+    public Sample Apply(Sample batch, Random random) {
+        int count = batch.Input.Size(0), height = batch.Input.Size(2), width = batch.Input.Size(3);
+        int splitY = random.Next(height / 4, height * 3 / 4 + 1), splitX = random.Next(width / 4, width * 3 / 4 + 1);
+        Tensor targets = BatchMixing.Shares(batch.Target, ClassCount), images = batch.Input, labels = targets;
+        for (int part = 1; part < 4; part++) {
+            (int top, int bottom) = part >= 2 ? (splitY, height) : (0, splitY);
+            (int left, int right) = part % 2 is 1 ? (splitX, width) : (0, splitX);
+            Tensor area = BatchMixing.Inside(height, top, bottom).Unsqueeze(1) * BatchMixing.Inside(width, left, right);
+            Tensor partner = BatchMixing.RandomOrder(count, random);
+            float share = (float) (bottom - top) * (right - left) / (height * width);
+            images = Tensor.Where(area, batch.Input.IndexSelect(0, partner), images);
+            labels = labels + share * (targets.IndexSelect(0, partner) - targets);
+        }
+        return new Sample(images, labels);
+    }
+}
+
+/// <summary>Helpers shared by the batch mixers.</summary>
+static class BatchMixing {
+    /// <summary>A random partner for each sample.</summary>
+    public static Tensor RandomOrder(int count, Random random) {
+        float[] order = [.. Enumerable.Range(0, count).Select(i => (float) i)];
+        random.Shuffle(order);
+        return Tensor.FromArray(order, count);
+    }
+
+    /// <summary>One share per class. Targets that already have shares are kept.</summary>
+    public static Tensor Shares(Tensor targets, int classCount) => targets.Rank is 1 ? targets.OneHot(classCount) : targets;
+
+    /// <summary>1 for positions from start up to but not including end.</summary>
+    public static Tensor Inside(int size, int start, int end) => Tensor.Arange(size).Ge(start) * Tensor.Arange(size).Lt(end);
+}
+
+/// <summary>An image together with what is marked in it.</summary>
+/// <param name="Image">Tensor shaped [channels, height, width].</param>
+/// <param name="Boxes">Left, top, right and bottom of each object in pixels, [boxes, 4], or null.</param>
+/// <param name="Labels">Class of each box, or null.</param>
+/// <param name="Mask">Class of each pixel, [height, width], or null.</param>
+public sealed record AnnotatedImage(Tensor Image, Tensor? Boxes = null, int[]? Labels = null, Tensor? Mask = null) {
+    /// <summary>Changes the image and moves the boxes and the mask along.</summary>
+    /// <param name="transform">Any image transform. Pipelines and random choices work too.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>The changed image. Boxes that left it are gone.</returns>
+    public AnnotatedImage Apply(ITransform transform, Random random) => transform switch {
+        Compose pipeline => pipeline.Steps.Aggregate(this, (current, step) => current.Apply(step, random)),
+        RandomApply maybe => random.NextSingle() < maybe.Probability ? Apply(maybe.Step, random) : this,
+        OneOf choice => Apply(choice.Options[random.Next(choice.Options.Count)], random),
+        IGeometricTransform geometric => geometric.Choose(Image.Size(1), Image.Size(2), random) is Geometry geometry ? Apply(geometry) : this,
+        ElasticDeform elastic => Bend(elastic, random),
+        RandAugment or TrivialAugment when Boxes is not null || Mask is not null
+            => throw new NotSupportedException($"{transform.GetType().Name} moves pixels without telling where to. Combine single transforms with OneOf instead."),
+        _ => this with { Image = transform.Apply(Image, random) }
+    };
+
+    /// <summary>Applies one mapping to everything.</summary>
+    /// <param name="geometry">Where each new pixel comes from.</param>
+    /// <returns>The changed image.</returns>
+    public AnnotatedImage Apply(Geometry geometry) {
+        AnnotatedImage result = this with { Image = geometry.Apply(Image), Mask = Mask is null ? null : geometry.ApplyToMask(Mask) };
+        if (Boxes is null) {
+            return result;
+        }
+        (Tensor boxes, int[] kept) = geometry.ApplyToBoxes(Boxes);
+        return result with { Boxes = boxes, Labels = Labels is null ? null : Array.ConvertAll(kept, row => Labels[row]) };
+    }
+
+    /// <summary>Joins four images around a random point, each shrunk to fit its corner.</summary>
+    /// <param name="images">Exactly four images with the same channels.</param>
+    /// <param name="height">Height of the result.</param>
+    /// <param name="width">Width of the result.</param>
+    /// <param name="random">Random number source.</param>
+    /// <returns>The joined image with all boxes. It has a mask only if all four have one.</returns>
+    public static AnnotatedImage Mosaic(AnnotatedImage[] images, int height, int width, Random random) {
+        if (images.Length is not 4) {
+            throw new ArgumentException("A mosaic needs four images.", nameof(images));
+        }
+        int splitY = random.Next(height / 4, height * 3 / 4 + 1), splitX = random.Next(width / 4, width * 3 / 4 + 1);
+        AnnotatedImage[] parts = new AnnotatedImage[4];
+        List<Tensor> boxes = [];
+        for (int part = 0; part < 4; part++) {
+            int partHeight = part < 2 ? splitY : height - splitY, partWidth = part % 2 is 0 ? splitX : width - splitX;
+            Tensor image = images[part].Image;
+            parts[part] = images[part].Apply(Geometry.Rectangle(0, 0, image.Size(2), image.Size(1), partHeight, partWidth));
+            if (parts[part].Boxes is Tensor own) {
+                int left = part % 2 is 0 ? 0 : splitX, top = part < 2 ? 0 : splitY;
+                boxes.Add(own + Tensor.FromArray([left, top, left, top], 4));
+            }
+        }
+        Tensor Join(Func<AnnotatedImage, Tensor> choose) => Tensor.Cat(-2, Tensor.Cat(-1, choose(parts[0]), choose(parts[1])), Tensor.Cat(-1, choose(parts[2]), choose(parts[3])));
+        return new AnnotatedImage(Join(part => part.Image), boxes.Count is 0 ? null : Tensor.Cat(0, [.. boxes]),
+                                  parts.Any(part => part.Labels is null) ? null : [.. parts.SelectMany(part => part.Labels!)],
+                                  parts.Any(part => part.Mask is null) ? null : Join(part => part.Mask!));
+    }
+
+    private AnnotatedImage Bend(ElasticDeform elastic, Random random) {
+        if (Boxes is not null) {
+            throw new NotSupportedException("Elastic deformation cannot move boxes.");
+        }
+        Tensor field = elastic.DrawField(Image.Size(1), Image.Size(2), random);
+        return this with {
+            Image = ImageTransforms.Displace(Image, field, nearest: false),
+            Mask = Mask is null ? null : ImageTransforms.Displace(Mask.Unsqueeze(0), field, nearest: true).Squeeze(0)
+        };
+    }
+}
