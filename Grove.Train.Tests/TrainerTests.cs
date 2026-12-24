@@ -1,6 +1,7 @@
 using Grove.Data;
 using Grove.IO;
 using Grove.Metrics;
+using Grove.Models;
 using Grove.Nn;
 using Grove.Optim;
 
@@ -148,6 +149,108 @@ public sealed class TrainerTests : IDisposable {
             Check.Close(adapted.ToArray(), adapter.Merge().Forward(input), 1e-5);
             Check.Close(adapted.ToArray(), adapter.Forward(input), 1e-5);
         }
+    }
+
+    /// <summary>Layers that adapters must work with, each with an input.</summary>
+    public static IEnumerable<object[]> Adaptable => new[] { "attention", "feedForward", "swiGlu", "conv", "embedding" }.SelectMany(name => new object[][] { [name, false], [name, true] });
+
+    static (Module Model, Tensor Input) CreateAdaptable(string name) => name switch {
+        "attention" => (new MultiHeadAttention(4, 2, causal: true, keyValueHeads: 1), Tensor.Randn(2, 3, 4)),
+        "feedForward" => (new FeedForward(4, 6), Tensor.Randn(2, 3, 4)),
+        "swiGlu" => (new SwiGlu(4, 6), Tensor.Randn(2, 3, 4)),
+        "conv" => (new Conv2D(4, 3, groups: 2), Tensor.Randn(2, 2, 5, 5)),
+        _ => (new Embedding(7, 4), Tensor.FromArray([0, 3, 6, 3], 2, 2))
+    };
+
+    /// <summary>LoRA and DoRA start without effect, have right gradients, train only themselves, and stay the same when merged or saved.</summary>
+    [Theory]
+    [MemberData(nameof(Adaptable))]
+    public void AdaptersFitEveryLayer(string layer, bool learnLength) {
+        Tensor.Seed(3);
+        (Module model, Tensor input) = CreateAdaptable(layer);
+        Tensor before = model.Forward(input), wanted = Tensor.Randn(before.Shape);
+        float[] original = Weights(model);
+        IReadOnlyList<string> names = Adapters.Add(model, _ => true, rank: 2, learnLength: learnLength);
+        Check.Close(before.ToArray(), model.Forward(input), 1e-5);
+        Assert.Equal(names.Count * (learnLength ? 3 : 2), model.Parameters().Count(parameter => parameter.IsTrainable));
+
+        Adam optimizer = new(0.05f);
+        Tensor Loss() => (model.Forward(input) - wanted).Square().Mean();
+        double first = Loss().Item();
+        for (int step = 0; step < 20; step++) {
+            model.ZeroGrad();
+            Loss().Backward();
+            optimizer.Step([.. model.Parameters().Where(parameter => parameter.Grad is not null)]);
+        }
+        Assert.True(Loss().Item() < 0.98 * first);
+
+        model.ZeroGrad();
+        Loss().Backward();
+        foreach ((string name, Parameter parameter) in model.NamedParameters().Where(entry => entry.Value.IsTrainable).ToArray()) {
+            float[] values = parameter.Value.ToArray(), gradient = parameter.Grad.ToArray();
+            int place = Array.IndexOf(gradient, gradient.MaxBy(Math.Abs));
+            double At(float change) {
+                float[] moved = [.. values];
+                moved[place] += change;
+                parameter.Value = Tensor.FromArray(moved, parameter.Value.Shape);
+                return Loss().Item();
+            }
+            double numeric = (At(0.002f) - At(-0.002f)) / 0.004;
+            parameter.Value = Tensor.FromArray(values, parameter.Value.Shape);
+            Assert.True(Math.Abs(numeric - gradient[place]) < 0.01 * Math.Abs(numeric) + 1e-3, $"{name}: {gradient[place]} instead of {numeric}");
+        }
+
+        Tensor adapted = model.Forward(input);
+        string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "adapter.safetensors");
+        Adapters.Save(path, model);
+        Assert.All(Safetensors.Load(path).Tensors.Keys, name => Assert.Contains(names, weight => name.StartsWith(weight + ".")));
+        Adapters.Remove(model);
+        Assert.Equal(original, Weights(model));
+        Check.Close(before.ToArray(), model.Forward(input), 1e-6);
+        Adapters.Load(path, model);
+        Check.Close(adapted.ToArray(), model.Forward(input), 1e-6);
+        Adapters.Load(path, model);                                  // a second time replaces the first
+        Assert.Equal(names.Count, model.Adapters().Count());
+        Adapters.Merge(model);
+        Assert.Empty(model.Adapters());
+        Check.Close(adapted.ToArray(), model.Forward(input), 1e-4);
+        Assert.Equal(original.Length, Weights(model).Length);
+    }
+
+    /// <summary>A new head is saved together with the adapters, normal checkpoints hold everything, and files that do not fit change nothing.</summary>
+    [Fact]
+    public void AdapterFiles() {
+        Tensor input = Tensor.Randn(2, 1, 8, 8);
+        VisionTransformer Create() {
+            VisionTransformer model = new(3, 4, new TransformerOptions { Features = 8, Heads = 2, Layers = 2 });
+            model.Build(input);
+            model.SetTraining(false);
+            return model;
+        }
+        VisionTransformer model = Create();
+        Assert.Throws<ArgumentException>(() => Adapters.Add(model, _ => false));
+        Assert.Equal(8, Adapters.Add(model, name => name.Contains("attention."), rank: 2).Count);
+        foreach (Parameter parameter in model.NamedParameters().Where(entry => entry.Name.StartsWith("head.") || entry.Name.EndsWith(".up")).Select(entry => entry.Value).ToArray()) {
+            parameter.IsTrainable = true;
+            parameter.Value = Tensor.Randn(parameter.Value.Shape);
+        }
+        string folder = Directory.CreateTempSubdirectory().FullName, small = Path.Combine(folder, "small.safetensors"), all = Path.Combine(folder, "all.safetensors");
+        Adapters.Save(small, model);
+        Checkpoint.Save(all, model);
+        Assert.Contains("head.weights", Safetensors.Load(small).Tensors.Keys);
+        Assert.Equal(18, Safetensors.Load(small).Tensors.Count);
+
+        VisionTransformer other = Create();
+        Adapters.Add(other, name => name.Contains("attention."), rank: 2);
+        Checkpoint.Load(all, other);
+        Check.Close(model.Forward(input).ToArray(), other.Forward(input), 1e-6);
+
+        VisionTransformer wrong = new(3, 4, new TransformerOptions { Features = 12, Heads = 2, Layers = 2 });
+        wrong.Build(input);
+        Assert.Contains("wrong shape", Assert.Throws<InvalidDataException>(() => Adapters.Load(small, wrong)).Message);
+        Assert.Empty(wrong.Adapters());
+        Assert.True(wrong.Parameters().All(parameter => parameter.IsTrainable));
+        Assert.Throws<InvalidDataException>(() => Adapters.Load(all, other));
     }
 
     /// <summary>Rounded weights use few values, and the gradient ignores the rounding.</summary>

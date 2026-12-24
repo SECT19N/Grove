@@ -18,6 +18,7 @@ public abstract class Module {
     private readonly List<(string Name, Buffer Value)> ownBuffers = [];
     private readonly List<(string Name, Module Value)> children = [];
     private readonly List<Watcher> watchers = [];
+    private readonly List<(string Name, Parameter Target, WeightAdapter Adapter)> adapters = [];
     private bool isFrozen;
 
     /// <summary>True while training. Dropout and batch norm behave differently then.</summary>
@@ -32,18 +33,22 @@ public abstract class Module {
     /// <summary>Runs the module.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <returns>The module output.</returns>
-    public Tensor Forward(Tensor input) => watchers.Count is 0 ? Run(input) : Observe(input, () => Run(input));
+    public Tensor Forward(Tensor input) => watchers.Count is 0 && adapters.Count is 0 ? Run(input) : Observe(input, () => Run(input));
 
     /// <summary>The work of the module. Write this for your own layers, and call Forward on the modules inside.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <returns>The module output.</returns>
     protected abstract Tensor Run(Tensor input);
 
-    /// <summary>Tells the watchers about a run. Needed only for extra versions of Forward with more arguments.</summary>
+    /// <summary>Applies weight adapters during a run and tells the watchers about it. Needed only for extra versions of Forward with more arguments.</summary>
     /// <param name="input">The main input.</param>
     /// <param name="run">The work to do.</param>
     /// <returns>What the function returned.</returns>
     protected Tensor Observe(Tensor input, Func<Tensor> run) {
+        foreach ((_, Parameter target, WeightAdapter adapter) in adapters) {
+            Func<Tensor> inner = run;
+            run = () => target.With(adapter.Apply(target.Value), inner);
+        }
         if (watchers.Count is 0) {
             return run();
         }
@@ -72,12 +77,37 @@ public abstract class Module {
     /// <summary>The weights with their full names, such as "0.weights". A shared weight is listed under its first name.</summary>
     /// <returns>Each weight once.</returns>
     public IEnumerable<(string Name, Parameter Value)> NamedParameters()
-        => Walk("").SelectMany(entry => entry.Module.ownParameters.Select(own => (entry.Prefix + own.Name, own.Value))).DistinctBy(entry => entry.Value);
+        => Walk("").SelectMany(entry => entry.Module.ownParameters
+            .Concat(entry.Module.adapters.SelectMany(own => own.Adapter.Parameters.Select(part => (Name: $"{own.Name}.{part.Name}", part.Value))))
+            .Select(own => (entry.Prefix + own.Name, own.Value))).DistinctBy(entry => entry.Value);
 
     /// <summary>Tensors that are saved but not trained, with their full names.</summary>
     /// <returns>Each buffer once.</returns>
     public IEnumerable<(string Name, Buffer Value)> NamedBuffers()
         => Walk("").SelectMany(entry => entry.Module.ownBuffers.Select(own => (entry.Prefix + own.Name, own.Value))).DistinctBy(entry => entry.Value);
+
+    /// <summary>The weight adapters of this module and everything inside it, with the full names of the weights they change.</summary>
+    /// <returns>Each adapter once.</returns>
+    public IEnumerable<(string Name, WeightAdapter Adapter)> Adapters()
+        => Walk("").SelectMany(entry => entry.Module.adapters.Select(own => (entry.Prefix + own.Name, own.Adapter))).DistinctBy(entry => entry.Adapter);
+
+    /// <summary>Lets an adapter change a weight whenever its module runs. The parts of the adapter are listed as "weight.part".</summary>
+    /// <param name="weight">Full name of the weight, as in <see cref="NamedParameters"/>.</param>
+    /// <param name="adapter">The adapter, which replaces an earlier one, or null to remove it.</param>
+    public void SetAdapter(string weight, WeightAdapter? adapter) {
+        foreach ((string prefix, Module module) in Walk("")) {
+            foreach ((string name, Parameter target) in module.ownParameters) {
+                if (prefix + name == weight) {
+                    module.adapters.RemoveAll(entry => entry.Target == target);
+                    if (adapter is not null) {
+                        module.adapters.Add((name, target, adapter));
+                    }
+                    return;
+                }
+            }
+        }
+        throw new ArgumentException($"The model has no weight called '{weight}'.", nameof(weight));
+    }
 
     /// <summary>Switches this module and everything inside it between training and evaluation.</summary>
     /// <param name="training">True for training.</param>
@@ -99,7 +129,7 @@ public abstract class Module {
     public void Freeze(bool frozen = true) {
         foreach ((_, Module module) in Walk("")) {
             module.isFrozen = frozen;
-            foreach ((_, Parameter parameter) in module.ownParameters) {
+            foreach ((_, Parameter parameter) in module.ownParameters.Concat(module.adapters.SelectMany(own => own.Adapter.Parameters))) {
                 parameter.IsTrainable = !frozen;
             }
         }
@@ -133,9 +163,10 @@ public abstract class Module {
     /// <summary>Registers a weight so that optimizers can find it.</summary>
     /// <param name="name">Name used in saved files. Must be unique within this module.</param>
     /// <param name="value">Starting value.</param>
+    /// <param name="outputsLast">True for a matrix shaped [inputs, outputs]. Tools that treat each output on its own need to know.</param>
     /// <returns>The registered weight.</returns>
-    protected Parameter AddParameter(string name, Tensor value) {
-        Parameter parameter = new() { Value = value, IsTrainable = !isFrozen };
+    protected Parameter AddParameter(string name, Tensor value, bool outputsLast = false) {
+        Parameter parameter = new() { Value = value, IsTrainable = !isFrozen, OutputsLast = outputsLast };
         ownParameters.Add((name, parameter));
         return parameter;
     }

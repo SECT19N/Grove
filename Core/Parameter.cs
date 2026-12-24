@@ -28,6 +28,9 @@ public sealed class Parameter {
         }
     }
 
+    /// <summary>True if the last dimension of a weight matrix stands for the outputs. Otherwise the first one does.</summary>
+    public bool OutputsLast { get; init; }
+
     /// <summary>Clears the gradient. Call it before each new backward pass.</summary>
     public void ZeroGrad() => Grad = null!;
 

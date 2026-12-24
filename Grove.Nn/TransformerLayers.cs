@@ -64,10 +64,10 @@ public sealed class MultiHeadAttention : Module {
         Tensor source = context ?? input;
         if (queryWeights is null) {
             int keyValueSize = keyValueHeads * (features / heads);
-            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), features]));
-            keyWeights = AddParameter("keyWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]));
-            valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]));
-            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]));
+            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), features]), outputsLast: true);
+            keyWeights = AddParameter("keyWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
+            valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
+            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]), outputsLast: true);
         }
         Tensor queries = Attention.SplitHeads(input.MatMul(queryWeights.Value), heads);
         Tensor keys = Attention.SplitHeads(source.MatMul(keyWeights!.Value), keyValueHeads);
@@ -125,9 +125,9 @@ public sealed class SwiGlu : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         if (inputWeights is null) {
-            inputWeights = AddParameter("inputWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]));
-            gateWeights = AddParameter("gateWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]));
-            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([hiddenSize, features]));
+            inputWeights = AddParameter("inputWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]), outputsLast: true);
+            gateWeights = AddParameter("gateWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]), outputsLast: true);
+            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([hiddenSize, features]), outputsLast: true);
         }
         return Blocks.SwiGlu(input, inputWeights.Value, gateWeights!.Value, outputWeights!.Value);
     }

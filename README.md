@@ -11,6 +11,7 @@ dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
+dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 ```
@@ -153,6 +154,22 @@ Callbacks = [
 
 `Console.WriteLine(model.Summary(sample))` prints a table of all layers with shapes, weights and times. It needs `using Grove.Diagnostics;`.
 
+## Adapting large models: LoRA and DoRA
+
+Instead of all weights, train small additions to some of them. They need little memory, their file is small, and taking them off brings the original model back.
+
+```csharp
+model.Build(sample);                                                 // or load a finished model
+Adapters.Add(model, name => name.Contains("attention"), rank: 8);    // freezes everything else; learnLength: true makes it DoRA
+// train as usual, then
+Adapters.Save("task.safetensors", model);
+
+Adapters.Load("task.safetensors", original);                         // put it on the same original model later
+Adapters.Merge(original);                                            // optional: make it part of the weights
+```
+
+This works for every layer, including your own. `model.Summary(...)` and the error message list the weight names. A new head that you unfreeze is saved in the same file.
+
 ## Reports and charts
 
 `HtmlReport` writes one HTML file per run and keeps it up to date. Open it in a browser and watch the training: loss, scores, learning rate, gradient size per layer, confusion matrix, example answers, the most confident mistakes, all settings and all layers. It needs `using Grove.Reports;`.
@@ -218,7 +235,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
 | `Grove.Text` | Tokenizers, padding, chat template |
-| `Grove.Train` | Training loop, callbacks, LoRA, quantization-aware training |
+| `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, `.npy` files |

@@ -45,8 +45,8 @@ public sealed class SqueezeExcite : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         int channels = input.Size(1), hidden = Math.Max(1, channels / reduction);
-        squeezeWeights ??= AddParameter("squeezeWeights", Initializers.HeUniform([channels, hidden]));
-        exciteWeights ??= AddParameter("exciteWeights", Initializers.XavierUniform([hidden, channels]));
+        squeezeWeights ??= AddParameter("squeezeWeights", Initializers.HeUniform([channels, hidden]), outputsLast: true);
+        exciteWeights ??= AddParameter("exciteWeights", Initializers.XavierUniform([hidden, channels]), outputsLast: true);
         return Blocks.SeBlock(input, squeezeWeights.Value, exciteWeights.Value);
     }
 }

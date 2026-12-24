@@ -116,7 +116,7 @@ public sealed class MixtureOfExperts : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         int features = input.Size(-1);
-        routerWeights ??= AddParameter("routerWeights", Initializers.XavierUniform([features, experts.Length]));
+        routerWeights ??= AddParameter("routerWeights", Initializers.XavierUniform([features, experts.Length]), outputsLast: true);
         Func<Tensor, Tensor>[] functions = Array.ConvertAll(experts, expert => (Func<Tensor, Tensor>) expert.Forward);
         (Tensor output, AuxiliaryLoss) = Experts.MoE(input.Reshape(-1, features), routerWeights.Value, functions, topCount);
         return output.Reshape(input.Shape);
@@ -147,7 +147,7 @@ public sealed class GraphConv : Module {
     public Tensor Forward(Tensor input, Tensor graph) => Observe(input, () => Run(input, graph));
 
     private Tensor Run(Tensor input, Tensor graph) {
-        weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]));
+        weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]), outputsLast: true);
         return Graph.GcnLayer(graph, input, weights.Value);
     }
 }
@@ -178,9 +178,9 @@ public sealed class GraphAttention : Module {
     public Tensor Forward(Tensor input, Tensor graph) => Observe(input, () => Run(input, graph));
 
     private Tensor Run(Tensor input, Tensor graph) {
-        weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]));
-        receiverWeights ??= AddParameter("receiverWeights", Initializers.XavierUniform([units, 1]));
-        senderWeights ??= AddParameter("senderWeights", Initializers.XavierUniform([units, 1]));
+        weights ??= AddParameter("weights", Initializers.XavierUniform([input.Size(1), units]), outputsLast: true);
+        receiverWeights ??= AddParameter("receiverWeights", Initializers.XavierUniform([units, 1]), outputsLast: true);
+        senderWeights ??= AddParameter("senderWeights", Initializers.XavierUniform([units, 1]), outputsLast: true);
         return Graph.GatLayer(graph, input, weights.Value, receiverWeights.Value, senderWeights.Value);
     }
 }
@@ -271,8 +271,8 @@ public sealed class Mamba : Module {
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
-        inputWeights ??= AddParameter("inputWeights", Initializers.XavierUniform([features, 2 * innerSize]));
-        outputWeights ??= AddParameter("outputWeights", Initializers.XavierUniform([innerSize, features]));
+        inputWeights ??= AddParameter("inputWeights", Initializers.XavierUniform([features, 2 * innerSize]), outputsLast: true);
+        outputWeights ??= AddParameter("outputWeights", Initializers.XavierUniform([innerSize, features]), outputsLast: true);
         logDecay ??= AddParameter("logDecay", (Tensor.Arange(stateSize) + 1f).Log().Expand(innerSize, -1));
         passThrough ??= AddParameter("passThrough", Tensor.Ones(innerSize));
         return Blocks.MambaBlock(input, inputWeights.Value, outputWeights.Value,
