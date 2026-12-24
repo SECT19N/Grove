@@ -1,0 +1,70 @@
+using Grove.Core;
+using Grove.Data;
+using Grove.Diagnostics;
+using Grove.IO;
+using Grove.Metrics;
+using Grove.Models;
+using Grove.Nn;
+using Grove.Optim;
+using Grove.Train;
+
+namespace Grove.Samples;
+
+/// <summary>Convolutional networks on images.</summary>
+static class ImageSamples {
+    /// <summary>Handwritten digits.</summary>
+    /// <param name="arguments">Data folder and number of epochs, both optional.</param>
+    public static void Mnist(string[] arguments) {
+        string folder = arguments.Length > 0 ? arguments[0]
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Grove", "mnist");
+        int epochs = arguments.Length > 1 ? int.Parse(arguments[1]) : 3;
+        Console.WriteLine($"Data: {folder}");
+        LabelledImages training = BuiltInDatasets.Mnist(folder, training: true, download: true), test = BuiltInDatasets.Mnist(folder, training: false, download: true);
+
+        Tensor.Seed(1);
+        Module model = Networks.LeNet(10);
+        Console.WriteLine(ModelSummary.Create(model, Tensor.Zeros(1, 1, 28, 28)));
+        DataLoader loader = new(training, 64, shuffle: true, transform: new RandomCrop(28, 28, Border: 2).OnInput(), workers: 4);
+        Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
+            Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.002, 200), Metrics = [new Accuracy()], Callbacks = [new PrintProgress()]
+        });
+        trainer.Fit(loader, new DataLoader(test, 256, workers: 4));
+    }
+
+    /// <summary>Any folder with one subfolder of images per class.</summary>
+    /// <param name="arguments">Folder, and optionally the image size and the number of epochs.</param>
+    public static void OwnImages(string[] arguments) {
+        if (arguments.Length is 0) {
+            throw new ArgumentException("Name a folder that has one subfolder of PNG or BMP files per class.");
+        }
+        int size = arguments.Length > 1 ? int.Parse(arguments[1]) : 64, epochs = arguments.Length > 2 ? int.Parse(arguments[2]) : 20;
+        ImageFolder images = new(arguments[0]);
+        Console.WriteLine($"{images.Count} images in {images.Classes.Length} classes: {string.Join(", ", images.Classes)}");
+
+        // Only the training part is augmented. Validation images are just resized.
+        Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.8, 0.2);
+        ITransform augment = new Compose(new RandomResizedCrop(size, size, SmallestShare: 0.5f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f), new RandomErasing(0.25f));
+        DataLoader training = new(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4);
+        DataLoader validation = new(parts[1], 32, transform: new Resize(size, size).OnInput(), workers: 4);
+        if (validation.BatchCount is 0) {
+            throw new ArgumentException("There are too few images. Use at least a few dozen per class.");
+        }
+
+        Tensor.Seed(1);
+        string best = Path.Combine(arguments[0], "best.safetensors");
+        Module model = Networks.Cnn(images.Classes.Length);
+        ConfusionMetric f1 = ConfusionMetric.MacroF1(images.Classes.Length);
+        Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
+            Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.003, training.BatchCount), Metrics = [new Accuracy(), f1],
+            Callbacks = [new PrintProgress(), new SaveBest(best, "accuracy", higherIsBetter: true)]
+        });
+        trainer.Fit(training, validation);
+        Checkpoint.Load(best, model);
+        trainer.Evaluate(validation);
+        Console.WriteLine($"Best model saved as {best}. Right answers per class:");
+        for (int index = 0; index < images.Classes.Length; index++) {
+            int total = Enumerable.Range(0, images.Classes.Length).Sum(other => f1.Counts[index, other]);
+            Console.WriteLine($"  {images.Classes[index]}: {f1.Counts[index, index]} of {total}");
+        }
+    }
+}

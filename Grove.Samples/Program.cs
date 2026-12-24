@@ -1,1 +1,24 @@
-﻿Console.WriteLine("Hello, World!");
+﻿using Grove.Samples;
+
+// Run with: dotnet run -c Release --project Grove.Samples -- <name> [arguments]
+Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
+    ["spirals"] = ("                       small network on made-up points (seconds)", _ => SpiralSample.Run()),
+    ["mnist"] = ("[data folder] [epochs]   CNN on handwritten digits (downloads 12 MB once)", ImageSamples.Mnist),
+    ["images"] = ("<folder> [size] [epochs] CNN on your own PNG or BMP files, one folder per class", ImageSamples.OwnImages),
+    ["table"] = ("<file.csv> <column>      predicts a category column from the numeric columns", TableSample.Run),
+    ["gpt"] = ("[text file] [epochs]     small language model that writes letter by letter", GptSample.Run)
+};
+if (args.Length is 0 || !samples.TryGetValue(args[0], out (string Help, Action<string[]> Run) sample)) {
+    Console.WriteLine("Samples:");
+    foreach ((string name, (string help, _)) in samples) {
+        Console.WriteLine($"  {name,-8} {help}");
+    }
+    return 1;
+}
+try {
+    sample.Run(args[1..]);
+    return 0;
+} catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or HttpRequestException) {
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
