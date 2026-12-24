@@ -6,7 +6,7 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>A table read from a CSV file.</summary>
+/// <summary>A table read from a CSV or TSV file.</summary>
 public sealed class CsvTable {
     private readonly List<string[]> rows;
 
@@ -24,20 +24,27 @@ public sealed class CsvTable {
     /// <summary>Reads a file.</summary>
     /// <param name="path">File to read.</param>
     /// <param name="hasHeader">The first row holds column names.</param>
-    /// <param name="separator">Character between fields.</param>
+    /// <param name="separator">Character between fields, or null to use a tab for .tsv and .tab files and a comma for others.</param>
+    /// <param name="quotes">Fields may be wrapped in double quotes. Turn it off for files in which a quote is just a character, as in many text datasets.</param>
     /// <returns>The table.</returns>
-    public static CsvTable Load(string path, bool hasHeader = true, char separator = ',') {
+    public static CsvTable Load(string path, bool hasHeader = true, char? separator = null, bool quotes = true) {
         using StreamReader reader = new(path);
-        return Read(reader, hasHeader, separator);
+        bool tabs = Path.GetExtension(path).ToLowerInvariant() is ".tsv" or ".tab";
+        try {
+            return Read(reader, hasHeader, separator ?? (tabs ? '\t' : ','), quotes);
+        } catch (InvalidDataException error) {
+            throw new InvalidDataException($"{path}: {error.Message}", error);
+        }
     }
 
     /// <summary>Reads from any text source.</summary>
     /// <param name="reader">Text to read.</param>
     /// <param name="hasHeader">The first row holds column names.</param>
     /// <param name="separator">Character between fields.</param>
+    /// <param name="quotes">Fields may be wrapped in double quotes.</param>
     /// <returns>The table.</returns>
-    public static CsvTable Read(TextReader reader, bool hasHeader = true, char separator = ',') {
-        List<string[]> rows = [.. ReadRows(reader, separator)];
+    public static CsvTable Read(TextReader reader, bool hasHeader = true, char separator = ',', bool quotes = true) {
+        List<string[]> rows = [.. ReadRows(reader, separator, quotes)];
         if (rows.Count is 0) {
             throw new InvalidDataException("The table is empty.");
         }
@@ -80,7 +87,7 @@ public sealed class CsvTable {
     }
 
     /// <summary>Splits text into rows and fields. Quoted fields may hold separators, line breaks and doubled quotes.</summary>
-    private static IEnumerable<string[]> ReadRows(TextReader reader, char separator) {
+    private static IEnumerable<string[]> ReadRows(TextReader reader, char separator, bool quotes) {
         List<string> fields = [];
         StringBuilder field = new();
         bool quoted = false, wasQuoted = false;
@@ -89,7 +96,7 @@ public sealed class CsvTable {
             char character = (char) next;
             if (quoted) {
                 if (next < 0) {
-                    throw new InvalidDataException("A quoted field is never closed.");
+                    throw new InvalidDataException("A quoted field is never closed. If quotes are normal characters in this file, pass quotes: false.");
                 }
                 if (character is not '"') {
                     field.Append(character);
@@ -99,7 +106,7 @@ public sealed class CsvTable {
                 } else {
                     quoted = false;
                 }
-            } else if (character is '"' && field.Length is 0 && next >= 0) {
+            } else if (quotes && character is '"' && field.Length is 0 && next >= 0) {
                 quoted = wasQuoted = true;
             } else if (next >= 0 && character == separator) {
                 fields.Add(field.ToString());
