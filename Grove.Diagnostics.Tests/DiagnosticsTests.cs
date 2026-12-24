@@ -51,6 +51,24 @@ public class DiagnosticsTests {
         Assert.Equal("1", ModelSummary.Create(model, Tensor.Randn(2, 2)).FirstBroken?.Name);
     }
 
+    /// <summary>The middle of the landscape is the model itself, a trained model lies in a valley, and its weights do not change.</summary>
+    [Fact]
+    public void Landscape() {
+        Tensor inputs = Tensor.Randn(64, 1), targets = 3f * inputs;
+        Module model = new Sequential(new Dense(1));
+        model.Build(inputs);
+        Parameter weight = model.Parameters().First();
+        weight.Value = Tensor.Full(3, 1, 1);
+        LossLandscape landscape = LossLandscape.Compute(model, new MseLoss(), inputs, targets, new Random(1), points: 5, reach: 2);
+        Assert.Equal(3, weight.Value.Item());
+        Assert.True(model.IsTraining);
+        Check.Close(0, landscape.Losses[2, 2], 1e-9);
+        // With a single weight, each step has the length of the weight: 3 in one or the other direction.
+        Check.Close(36 * inputs.Square().Mean().Item(), landscape.Losses[2, 4], 1e-3);
+        Check.Close(landscape.Losses[2, 4], landscape.Losses[4, 2], 1e-3);
+        Assert.Throws<ArgumentException>(() => LossLandscape.Compute(model, new MseLoss(), inputs, targets, new Random(1), points: 4));
+    }
+
     /// <summary>Dead units show up as zero gradients.</summary>
     [Fact]
     public void Gradients() {

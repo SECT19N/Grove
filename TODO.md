@@ -10,10 +10,7 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Seeing results
 
-- [ ] Charts written as SVG without any package: lines (loss per epoch), bars, scatter, histogram, confusion matrix, image grid.
-- [ ] Run report: one HTML file per training run with settings, metrics, charts and sample predictions. This keeps results the way a notebook does.
-- [ ] Callback that rewrites the report after every epoch, so an open browser tab follows the training.
-- [ ] Notebook support: look at Jupyter with a C# kernel once charts exist. Building our own notebook editor is not planned.
+- [ ] Notebook support: look at Jupyter with a C# kernel now that charts exist. Building our own notebook editor is not planned.
 
 ## Easier API
 
@@ -22,7 +19,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Training
 
-- [ ] Learning rate finder: a short run with a rising rate that suggests a starting value.
 - [ ] Search over settings, such as rate, batch size and layer sizes.
 - [ ] Models with several inputs or outputs in `Trainer`.
 - [ ] Checkpoints within long epochs, and keeping the last few files.

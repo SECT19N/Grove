@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Grove.Generate\Grove.Generate.csproj" />
+    <ProjectReference Include="..\Grove.Reports\Grove.Reports.csproj" />
     <ProjectReference Include="..\Grove.Text\Grove.Text.csproj" />
   </ItemGroup>
 

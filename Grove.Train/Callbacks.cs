@@ -224,8 +224,15 @@ public sealed class PrintProgress : Callback {
         this.line = line ?? Show.Epoch;
     }
 
+    /// <summary>Print only every so many epochs, for long runs. The first and the last one are always printed.</summary>
+    public int Every { get; init; } = 1;
+
     /// <inheritdoc/>
-    public override void OnEpochEnd(Trainer trainer, EpochResult result) => output.WriteLine(line(result));
+    public override void OnEpochEnd(Trainer trainer, EpochResult result) {
+        if (result.Epoch % Every is 0 || result.Epoch is 1 || result.Epoch == trainer.Options.Epochs || trainer.StopRequested) {
+            output.WriteLine(line(result));
+        }
+    }
 }
 
 /// <summary>Writes one row per epoch to a CSV file.</summary>

@@ -11,6 +11,7 @@ dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
+dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 ```
 
@@ -152,6 +153,30 @@ Callbacks = [
 
 `Console.WriteLine(model.Summary(sample))` prints a table of all layers with shapes, weights and times. It needs `using Grove.Diagnostics;`.
 
+## Reports and charts
+
+`HtmlReport` writes one HTML file per run and keeps it up to date. Open it in a browser and watch the training: loss, scores, learning rate, gradient size per layer, confusion matrix, example answers, the most confident mistakes, all settings and all layers. It needs `using Grove.Reports;`.
+
+```csharp
+HtmlReport report = new("runs/first.html", "First try") { Classes = images.Classes, SampleInput = Tensor.Zeros(1, 3, 64, 64) };
+Callbacks = [new ProgressBar(), report]
+
+RunOverview.Write("runs", "accuracy", higherIsBetter: true);         // compares all reports in a folder: runs/overview.html
+```
+
+Before training, `LearningRateFinder` suggests a learning rate. After training, `LossLandscape` shows how the loss changes around the weights:
+
+```csharp
+RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
+trial.ToChart().Save("rates.svg");                                   // trial.Suggestion is the rate to start with
+
+Sample batch = validation.First();
+LossLandscape landscape = LossLandscape.Compute(model, new CrossEntropyLoss(), batch.Input, batch.Target, new Random(1));
+report.Add(trainer, landscape.ToSurface());
+```
+
+`Chart` draws lines, points, bars, histograms, heat maps and image grids from your own numbers. `chart.Save("name.svg")` writes a picture.
+
 ## Your own tables
 
 `table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV or TSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
@@ -194,6 +219,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
 | `Grove.Text` | Tokenizers, padding, chat template |
 | `Grove.Train` | Training loop, callbacks, LoRA, quantization-aware training |
+| `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, `.npy` files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |

@@ -96,6 +96,12 @@ public sealed class Trainer {
     /// <summary>The optimizer.</summary>
     public Optimizer Optimizer { get; }
 
+    /// <summary>The settings of the run.</summary>
+    public TrainingOptions Options => options;
+
+    /// <summary>Kind of loss, for reports.</summary>
+    public string LossName => loss.GetType().Name;
+
     /// <summary>Updates made so far.</summary>
     public int Step { get; private set; }
 

@@ -145,6 +145,26 @@ public class ProgressTests {
         Assert.NotEqual(before, seen.Values[2][..before.Length]);
     }
 
+    /// <summary>The suggested rate learns well, and the trial leaves no trace in the model, its averages or the loader.</summary>
+    [Fact]
+    public void FindsALearningRate() {
+        Module model = CreateModel();
+        float[] before = Remember.All(model);
+        DataLoader data = new(Data, 16, shuffle: true) { Epoch = 3 };
+        RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new Sgd(0.1f), data, 1e-5, 100);
+        Assert.Equal(before, Remember.All(model));
+        Assert.Equal(3, data.Epoch);
+        Assert.True(model.IsTraining);
+        Assert.InRange(trial.Suggestion, 0.001, 10);
+        Assert.True(trial.Rates.Zip(trial.Rates.Skip(1)).All(pair => pair.First < pair.Second));
+
+        double Trained(double rate) {
+            Module fresh = CreateModel();
+            return new Trainer(fresh, new CrossEntropyLoss(), new Sgd((float) rate), new TrainingOptions { Epochs = 5 }).Fit(data)[^1].TrainingLoss;
+        }
+        Assert.True(Trained(trial.Suggestion) < 0.7 * Trained(trial.Suggestion / 100));
+    }
+
     /// <summary>Precision and recall by hand, and a split that keeps rare classes in every part.</summary>
     [Fact]
     public void PrecisionRecallAndStratifiedSplit() {

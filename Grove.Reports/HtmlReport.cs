@@ -1,0 +1,313 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Grove.Core;
+using Grove.Data;
+using Grove.Diagnostics;
+using Grove.Metrics;
+using Grove.Nn;
+using Grove.Train;
+
+namespace Grove.Reports;
+
+/// <summary>Keeps one HTML file up to date during a training run: loss, scores, gradients, confusion matrix, example predictions and settings. An open page refreshes itself until the run ends.</summary>
+public sealed class HtmlReport : Callback {
+    const int MostGradientRows = 40;
+    const int MostRatePoints = 2000;
+    const int ExampleCount = 12;
+    const int MostChecked = 500;
+
+    private readonly string path;
+    private readonly string title;
+    private readonly SortedDictionary<int, RunRow> rows = [];
+    private readonly SortedDictionary<int, Dictionary<string, double>> gradients = [];
+    private readonly Dictionary<string, (double Sum, int Count)> gradientSums = [];
+    private readonly List<(double Step, double Rate)> rates = [];
+    private readonly List<Chart> extra = [];
+    private List<(string Title, Func<Chart?> Make)> lateCharts = [];
+    private Chart? mistakes;
+    private int stepsPerEpoch = 1;
+    private long lastWritten;
+    private bool isRunning;
+
+    /// <summary>Creates the callback.</summary>
+    /// <param name="path">File to create or replace, ending in .html.</param>
+    /// <param name="title">Name of the run.</param>
+    public HtmlReport(string path, string title = "Training run") {
+        this.path = path;
+        this.title = title;
+    }
+
+    /// <summary>Extra facts to list, such as the image size or the split.</summary>
+    public IReadOnlyDictionary<string, string> Settings { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Class names, for the confusion matrix and the examples.</summary>
+    public IReadOnlyList<string>? Classes { get; init; }
+
+    /// <summary>Prepared validation samples to show with the model's answers. They must be images with one class each. After the last epoch, the worst mistakes among the first 500 are shown too.</summary>
+    public IDataset<Sample>? Examples { get; init; }
+
+    /// <summary>One input of the right shape, for the table of layers. Null leaves the table out.</summary>
+    public Tensor? SampleInput { get; init; }
+
+    /// <summary>Epochs on a scale where equal steps multiply. For very long runs in which much happens at the start.</summary>
+    public bool LogEpochs { get; init; }
+
+    /// <summary>Shortest time between two updates of the file while training.</summary>
+    public TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>What is known about one epoch.</summary>
+    internal sealed record RunRow(int Epoch, double TrainingLoss, double? ValidationLoss, Dictionary<string, double> Metrics, Dictionary<string, double> TrainingMetrics, double LearningRate, double Seconds);
+
+    /// <summary>What <see cref="RunOverview"/> reads from a report.</summary>
+    internal sealed record RunData(string Title, DateTime Finished, bool IsRunning, Dictionary<string, string> Settings, List<RunRow> Rows);
+
+    private sealed record State(List<RunRow> Rows, Dictionary<int, Dictionary<string, double>> Gradients, List<double[]> Rates);
+
+    /// <summary>Adds a chart of your own, for example a loss landscape after training. The file is written again at once if training is over.</summary>
+    /// <param name="trainer">The trainer that ran.</param>
+    /// <param name="chart">The chart.</param>
+    public void Add(Trainer trainer, Chart chart) {
+        extra.Add(chart);
+        if (!isRunning) {
+            Write(trainer);
+        }
+    }
+
+    /// <summary>Adds a chart that is drawn anew with every update.</summary>
+    /// <param name="title">Name used if the chart cannot be drawn.</param>
+    /// <param name="make">Draws the chart, or returns null to leave it out for now.</param>
+    /// <returns>The same report, to chain calls.</returns>
+    public HtmlReport With(string title, Func<Chart?> make) {
+        lateCharts = [.. lateCharts, (title, make)];
+        return this;
+    }
+
+    /// <inheritdoc/>
+    public override void OnStart(Trainer trainer, int finishedEpochs) {
+        if (finishedEpochs is 0) {
+            rows.Clear();
+            gradients.Clear();
+            rates.Clear();
+        }
+        extra.Clear();
+        mistakes = null;
+        gradientSums.Clear();
+        isRunning = true;
+        stepsPerEpoch = Math.Max(1, trainer.TotalSteps / Math.Max(1, trainer.Options.Epochs));
+        Write(trainer);
+    }
+
+    /// <inheritdoc/>
+    public override void OnStep(Trainer trainer) {
+        int every = Math.Max(1, trainer.TotalSteps / MostRatePoints);
+        if (trainer.Step % every is 0) {
+            rates.Add((trainer.Step, trainer.Optimizer.LearningRate));
+        }
+        // About ten looks per epoch, and none in most epochs of a very long run.
+        if (trainer.Step % Math.Max(1, stepsPerEpoch / 10) is not 0 || !ShowsEpoch(1 + (trainer.Step - 1) / stepsPerEpoch, trainer.Options.Epochs)) {
+            return;
+        }
+        foreach ((string name, Parameter parameter) in trainer.Model.NamedParameters().Where(entry => entry.Value.IsTrainable && LossLandscape.IsMainWeight(entry.Name, entry.Value)).Take(MostGradientRows)) {
+            if (parameter.Grad is not null) {
+                (double sum, int count) = gradientSums.GetValueOrDefault(name);
+                gradientSums[name] = (sum + parameter.Grad.Detach().Square().Mean().Sqrt().Item(), count + 1);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void OnEpochEnd(Trainer trainer, EpochResult result) {
+        rows[result.Epoch] = new RunRow(result.Epoch, result.TrainingLoss, result.ValidationLoss, new(result.Metrics), new(result.TrainingMetrics), result.LearningRate, result.Duration.TotalSeconds);
+        if (gradientSums.Count > 0) {
+            gradients[result.Epoch] = gradientSums.ToDictionary(entry => entry.Key, entry => entry.Value.Sum / entry.Value.Count);
+            gradientSums.Clear();
+        }
+        bool isLast = result.Epoch >= trainer.Options.Epochs || trainer.StopRequested;
+        if (isLast && Examples is not null) {
+            mistakes = Mistakes(trainer);
+        }
+        if (isLast || Stopwatch.GetElapsedTime(lastWritten) >= Pause) {
+            Write(trainer);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void OnEnd(Trainer trainer) {
+        isRunning = false;
+        Write(trainer);
+    }
+
+    /// <inheritdoc/>
+    public override string SaveState() => JsonSerializer.Serialize(new State([.. rows.Values], new(gradients), [.. rates.Select(entry => (double[]) [entry.Step, entry.Rate])]), JsonOptions);
+
+    /// <inheritdoc/>
+    public override void LoadState(string state) {
+        State saved = JsonSerializer.Deserialize<State>(state, JsonOptions) ?? throw new InvalidDataException("The saved report is empty.");
+        saved.Rows.ForEach(row => rows[row.Epoch] = row);
+        foreach ((int epoch, Dictionary<string, double> sizes) in saved.Gradients) {
+            gradients[epoch] = sizes;
+        }
+        rates.AddRange(saved.Rates.Select(entry => (entry[0], entry[1])));
+    }
+
+    /// <summary>Losses may be infinite, which plain JSON does not allow.</summary>
+    internal static JsonSerializerOptions JsonOptions { get; } = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
+    /// <summary>The gradient chart has room for about 40 epochs.</summary>
+    static bool ShowsEpoch(int epoch, int epochs) => epochs <= 40 || epoch % ((epochs + 39) / 40) is 0 || epoch is 1;
+
+    private void Write(Trainer trainer) {
+        lastWritten = Stopwatch.GetTimestamp();
+        int epochs = trainer.Options.Epochs, finished = rows.Count > 0 ? rows.Keys.Last() : 0;
+        string status = isRunning ? $"Running: epoch {Math.Min(finished + 1, epochs)} of {epochs}"
+            : finished >= epochs ? $"Finished after {finished} epochs" : $"Stopped after {finished} of {epochs} epochs";
+        Dictionary<string, string> settings = AllSettings(trainer);
+        List<Chart> charts = [.. RunCharts(trainer)];
+        foreach ((_, Func<Chart?> make) in lateCharts) {
+            if (make() is Chart chart) {
+                charts.Add(chart);
+            }
+        }
+        charts.AddRange(extra);
+        StringBuilder page = new();
+        page.Append($"<p class='status'>{Chart.Escape(status)}</p><div class='tiles'>");
+        foreach ((string label, string value) in Tiles(trainer)) {
+            page.Append($"<div class='tile'><span>{Chart.Escape(label)}</span><b>{Chart.Escape(value)}</b></div>");
+        }
+        page.Append("</div><div class='charts'>");
+        foreach (Chart chart in charts) {
+            page.Append(ReportPage.Figure(chart));
+        }
+        page.Append("</div>");
+        page.Append(ReportPage.Section("Settings", [["setting", "value"], .. settings.Select(entry => (string[]) [entry.Key, entry.Value])]));
+        if (SampleInput is not null && finished > 0) {
+            ModelSummary summary = trainer.Model.Summary(SampleInput);
+            page.Append(ReportPage.Section("Layers", [["layer", "type", "output", "weights", "ms"], .. summary.Layers.Select(layer => (string[]) [
+                new string('\u2003', layer.Depth) + (layer.Name.Length is 0 ? "model" : layer.Name), layer.Type, layer.OutputShape.Length > 0 ? $"[{string.Join(", ", layer.OutputShape)}]" : "",
+                layer.Parameters.ToString("N0", CultureInfo.InvariantCulture), layer.OutputShape.Length > 0 ? layer.Time.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture) : ""])]));
+        }
+        string data = JsonSerializer.Serialize(new RunData(title, DateTime.Now, isRunning, settings, Shown()), JsonOptions);
+        ReportPage.Write(path, title, page.ToString(), refresh: isRunning, data);
+    }
+
+    /// <summary>All epochs, or about 500 of them for very long runs.</summary>
+    private List<RunRow> Shown() {
+        int every = Math.Max(1, rows.Count / 500);
+        return [.. rows.Values.Where((_, index) => every is 1 || LogEpochs && index < 500 || index % every is 0 || index == rows.Count - 1)];
+    }
+
+    private IEnumerable<(string Label, string Value)> Tiles(Trainer trainer) {
+        if (rows.Count > 0) {
+            RunRow best = rows.Values.MinBy(row => row.ValidationLoss ?? row.TrainingLoss)!, last = rows.Values.Last();
+            yield return (best.ValidationLoss is null ? "Lowest training loss" : "Lowest validation loss", $"{Chart.Number(best.ValidationLoss ?? best.TrainingLoss)} (epoch {best.Epoch})");
+            foreach ((string name, double value) in last.Metrics) {
+                yield return ($"Last {name}", Chart.Number(value));
+            }
+            TimeSpan time = TimeSpan.FromSeconds(rows.Values.Sum(row => row.Seconds));
+            yield return ("Time", time.TotalMinutes < 1 ? $"{time.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)} s" : $"{(int) time.TotalMinutes} min {time.Seconds} s");
+        }
+        yield return ("Weights", Chart.Number(trainer.Model.Parameters().Sum(parameter => parameter.Value.Shape.Aggregate(1L, (product, size) => product * size))));
+    }
+
+    private Dictionary<string, string> AllSettings(Trainer trainer) {
+        TrainingOptions options = trainer.Options;
+        Dictionary<string, string> settings = new() {
+            ["model"] = trainer.Model.GetType().Name, ["optimizer"] = trainer.Optimizer.GetType().Name, ["loss"] = trainer.LossName, ["epochs"] = $"{options.Epochs}", ["updates per epoch"] = $"{stepsPerEpoch}",
+            ["learning rate"] = options.Schedule is null ? Chart.Number(rates.Count > 0 ? rates[0].Rate : trainer.Optimizer.LearningRate) : "follows a schedule",
+            ["clip norm"] = options.ClipNorm?.ToString(CultureInfo.InvariantCulture) ?? "off", ["accumulation steps"] = $"{options.AccumulationSteps}", ["seed"] = $"{options.Seed}"
+        };
+        foreach ((string name, string value) in Settings) {
+            settings[name] = value;
+        }
+        return settings;
+    }
+
+    private IEnumerable<Chart> RunCharts(Trainer trainer) {
+        RunRow[] shown = [.. rows.Values];
+        double[] epochs = [.. shown.Select(row => (double) row.Epoch)];
+        if (shown.Length > 0) {
+            bool logLoss = shown.Max(row => row.TrainingLoss) > 100 * Math.Max(1e-12, shown.Min(row => row.TrainingLoss));
+            Series training = new("training", epochs, [.. shown.Select(row => row.TrainingLoss)]);
+            yield return Chart.Lines("Loss", "epoch", shown[0].ValidationLoss is null ? [training] : [training, new Series("validation", epochs, [.. shown.Select(row => row.ValidationLoss ?? double.NaN)])], LogEpochs, logLoss);
+            foreach (string name in shown[0].Metrics.Keys) {
+                Series own = new("training", epochs, [.. shown.Select(row => row.TrainingMetrics.GetValueOrDefault(name, double.NaN))]);
+                yield return Chart.Lines(name, "epoch", shown[0].ValidationLoss is null ? [own] : [own, new Series("validation", epochs, [.. shown.Select(row => row.Metrics.GetValueOrDefault(name, double.NaN))])], LogEpochs);
+            }
+        }
+        if (rates.Count > 1) {
+            yield return Chart.Lines("Learning rate", "update", [new Series("rate", [.. rates.Select(entry => entry.Step)], [.. rates.Select(entry => entry.Rate)])], LogEpochs);
+        }
+        if (shown.Length > 0 && trainer.Options.Metrics.OfType<ConfusionMetric>().FirstOrDefault() is ConfusionMetric confusion && confusion.Counts.GetLength(0) <= 60) {
+            yield return Confusion(confusion.Counts);
+        }
+        if (gradients.Count > 0) {
+            string[] names = [.. gradients.Values.SelectMany(sizes => sizes.Keys).Distinct()];
+            int[] columns = [.. gradients.Keys];
+            double[,] sizes = new double[names.Length, columns.Length];
+            for (int row = 0; row < names.Length; row++) {
+                for (int column = 0; column < columns.Length; column++) {
+                    sizes[row, column] = gradients[columns[column]].GetValueOrDefault(names[row], double.NaN);
+                }
+            }
+            yield return Chart.HeatMap("Gradient size per layer: near 0, a layer hardly learns", names, [.. columns.Select(epoch => $"{epoch}")], sizes, "", "epoch", logColor: true);
+        }
+        if (shown.Length > 0 && Examples is { Count: > 0 }) {
+            int[] chosen = [.. Enumerable.Range(0, Math.Min(ExampleCount, Examples.Count)).Select(i => (int) ((long) i * Examples.Count / Math.Min(ExampleCount, Examples.Count)))];
+            yield return Answers("Examples", trainer, Ask(trainer, chosen));
+        }
+        if (mistakes is not null) {
+            yield return mistakes;
+        }
+    }
+
+    private string ClassName(int index) => Classes is not null && index < Classes.Count ? Classes[index] : $"{index}";
+
+    private Chart Confusion(int[,] counts) {
+        int size = counts.GetLength(0);
+        string[] names = [.. Enumerable.Range(0, size).Select(ClassName)];
+        double[,] values = new double[size, size], shares = new double[size, size];
+        for (int truth = 0; truth < size; truth++) {
+            double total = Enumerable.Range(0, size).Sum(guess => counts[truth, guess]);
+            for (int guess = 0; guess < size; guess++) {
+                values[truth, guess] = counts[truth, guess];
+                shares[truth, guess] = total > 0 ? counts[truth, guess] / total : 0;
+            }
+        }
+        return Chart.HeatMap("Confusion matrix: color shows the share of each true class", names, names, values, "true class", "answer of the model", shares);
+    }
+
+    private readonly record struct Answer(Tensor Image, int Truth, int Guess, double Chance);
+
+    private List<Answer> Ask(Trainer trainer, IReadOnlyList<int> chosen) {
+        List<Answer> answers = [];
+        foreach (int[] group in chosen.Chunk(50)) {
+            Sample[] samples = [.. group.Select(index => Examples![index])];
+            if (samples[0].Input.Rank is not 3 || samples[0].Input.Size(0) is not (1 or 3) || samples[0].Target.Rank is not 0) {
+                throw new InvalidOperationException("Examples must be images shaped [1 or 3, height, width] with one class number each.");
+            }
+            Tensor chances = Activations.Softmax(trainer.Predict(Collate.Stack(samples).Input), 1);
+            float[] values = chances.ToArray();
+            int classes = chances.Size(1);
+            for (int i = 0; i < samples.Length; i++) {
+                ReadOnlySpan<float> own = values.AsSpan(i * classes, classes);
+                int guess = 0;
+                for (int option = 1; option < classes; option++) {
+                    guess = own[option] > own[guess] ? option : guess;
+                }
+                answers.Add(new Answer(samples[i].Input, (int) samples[i].Target.Item(), guess, own[guess]));
+            }
+        }
+        return answers;
+    }
+
+    private Chart Answers(string heading, Trainer trainer, List<Answer> answers) => Chart.Images(heading, [.. answers.Select(answer => answer.Image)],
+        [.. answers.Select(answer => answer.Guess == answer.Truth ? $"{ClassName(answer.Guess)} {answer.Chance.ToString("P0", CultureInfo.InvariantCulture)}" : $"{ClassName(answer.Guess)}\nnot {ClassName(answer.Truth)}")],
+        [.. answers.Select(answer => answer.Guess == answer.Truth)]);
+
+    private Chart? Mistakes(Trainer trainer) {
+        List<Answer> wrong = [.. Ask(trainer, [.. Enumerable.Range(0, Math.Min(MostChecked, Examples!.Count))]).Where(answer => answer.Guess != answer.Truth).OrderByDescending(answer => answer.Chance).Take(ExampleCount)];
+        return wrong.Count > 0 ? Answers("Most confident mistakes", trainer, wrong) : null;
+    }
+}

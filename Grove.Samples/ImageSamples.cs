@@ -1,3 +1,4 @@
+using System.Globalization;
 using Grove.Core;
 using Grove.Data;
 using Grove.Diagnostics;
@@ -6,6 +7,7 @@ using Grove.Metrics;
 using Grove.Models;
 using Grove.Nn;
 using Grove.Optim;
+using Grove.Reports;
 using Grove.Train;
 
 namespace Grove.Samples;
@@ -25,10 +27,23 @@ static class ImageSamples {
         Module model = Networks.LeNet(10);
         Console.WriteLine(model.Summary(Tensor.Zeros(1, 1, 28, 28)));
         DataLoader loader = new(training, 64, shuffle: true, transform: new RandomCrop(28, 28, Border: 2).OnInput(), workers: 4);
-        Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
-            Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.002, 200), Metrics = [new Accuracy()], Callbacks = [new ProgressBar()]
+        CrossEntropyLoss loss = new();
+        RateTrial trial = LearningRateFinder.Run(model, loss, () => new AdamW(), loader);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Suggested learning rate: {trial.Suggestion:G2}"));
+        HtmlReport report = new(Path.Combine(folder, "report.html"), "MNIST with LeNet") {
+            Classes = test.Classes, Examples = test, SampleInput = Tensor.Zeros(1, 1, 28, 28), Settings = new Dictionary<string, string> { ["batch size"] = "64" }
+        };
+        report.With("Learning rate trial", trial.ToChart);
+        Console.WriteLine($"Report: {Path.Combine(folder, "report.html")}");
+        Trainer trainer = new(model, loss, new AdamW(), new TrainingOptions {
+            Epochs = epochs, Schedule = Schedulers.WarmupCosine(trial.Suggestion, 200), Metrics = [new Accuracy(), ConfusionMetric.MacroF1(10)], Callbacks = [new ProgressBar(), report]
         });
         trainer.Fit(loader, new DataLoader(test, 256, workers: 4));
+
+        Sample batch = new DataLoader(test, 256, shuffle: true).First();
+        LossLandscape landscape = LossLandscape.Compute(model, loss, batch.Input, batch.Target, new Random(1), points: 21);
+        report.Add(trainer, landscape.ToSurface());
+        report.Add(trainer, landscape.ToContour());
     }
 
     /// <summary>Any folder with one subfolder of images per class.</summary>
@@ -59,9 +74,14 @@ static class ImageSamples {
         string best = Path.Combine(arguments[0], "best.safetensors");
         Module model = Networks.Cnn(images.Classes.Length);
         ConfusionMetric f1 = ConfusionMetric.MacroF1(images.Classes.Length);
+        HtmlReport report = new(Path.Combine(arguments[0], "report.html"), $"Images in {Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(arguments[0])))}") {
+            Classes = images.Classes, Examples = new MapDataset<Sample, Sample>(parts[1], sample => new Resize(size, size).OnInput()(sample, new Random(0))), SampleInput = Tensor.Zeros(1, 3, size, size),
+            Settings = new Dictionary<string, string> { ["images"] = $"{images.Count}", ["image size"] = $"{size}", ["batch size"] = "32" }
+        };
+        Console.WriteLine($"Report: {Path.Combine(arguments[0], "report.html")}");
         Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
             Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.003, training.BatchCount), Metrics = [new Accuracy(), f1],
-            Callbacks = [new ProgressBar(), new SaveBest(best, "accuracy", higherIsBetter: true)]
+            Callbacks = [new ProgressBar(), report, new SaveBest(best, "accuracy", higherIsBetter: true)]
         });
         trainer.Fit(training, validation);
         Checkpoint.Load(best, model);

@@ -1,0 +1,139 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using Grove.Data;
+using Grove.Metrics;
+using Grove.Nn;
+using Grove.Optim;
+using Grove.Train;
+
+namespace Grove.Reports.Tests;
+
+/// <summary>Tests for charts and report files.</summary>
+public sealed class ReportTests : IDisposable {
+    private readonly string folder = Directory.CreateTempSubdirectory().FullName;
+
+    /// <summary>Removes the test files.</summary>
+    public void Dispose() => Directory.Delete(folder, recursive: true);
+
+    private string At(string name) => Path.Combine(folder, name);
+
+    static XElement[] Parts(Chart chart, string name) => [.. XDocument.Parse(chart.ToString()).Descendants().Where(element => element.Name.LocalName == name)];
+
+    /// <summary>All kinds of charts are valid XML, also with odd names and undefined values, and never contain undefined positions.</summary>
+    [Fact]
+    public void ChartsAreValid() {
+        const string Odd = "<b>\"A\" & 'B'</b>";
+        double[,] grid = { { 1, 2, 3 }, { 4, double.NaN, 6 }, { 7, 8, double.PositiveInfinity } };
+        Chart[] charts = [
+            Chart.Lines(Odd, Odd, [new Series(Odd, [1, double.NaN, 3]), new Series("b", [2, 2, 2])]),
+            Chart.Lines("log", "x", [new Series("a", [0, 1, 10, 100], [0, 0.1, 10, 5000])], logX: true, logY: true, mark: 10),
+            Chart.Lines("one point", "x", [new Series("a", [5])]), Chart.Lines("nothing", "x", [new Series("a", [])]),
+            Chart.Scatter(Odd, Odd, Odd, [new Series(Odd, [1, 2], [3, double.NaN])]),
+            Chart.Bars(Odd, [Odd, "b", "c"], [1, -2, double.NaN]), Chart.Bars("zeros", ["a"], [0]),
+            Chart.Histogram(Odd, Odd, [1, 1, 1]), Chart.Histogram("h", "x", [1, 2, double.NaN, 5], 4),
+            Chart.HeatMap(Odd, [Odd, "b", "c"], ["x", "y", Odd], grid, "rows", "columns", logColor: true), Chart.HeatMap("zeros", ["a"], ["b"], new double[1, 1]),
+            Chart.Images(Odd, [Tensor.Rand(3, 4, 5), Tensor.Rand(1, 4, 5)], [Odd, "b"], [true, false]),
+            Chart.Contour(Odd, grid, logHeight: true), Chart.Surface(Odd, grid), Chart.Surface("flat", new double[3, 3])
+        ];
+        foreach (Chart chart in charts) {
+            string text = chart.ToString();
+            XDocument.Parse(text);
+            Assert.DoesNotContain("<b>", text);
+            Assert.False(Regex.IsMatch(Regex.Replace(text, "<title>.*?</title>|data-points='.*?'", ""), "NaN|∞|Infinity"), chart.Title);
+        }
+        charts[0].Save(At("chart.svg"));
+        XDocument.Load(At("chart.svg"));
+    }
+
+    /// <summary>Marks are where the values say, and the table holds the numbers.</summary>
+    [Fact]
+    public void MarksFitTheValues() {
+        Chart bars = Chart.Bars("b", ["one", "two"], [5, 10]);
+        double[] ends = [.. Parts(bars, "path").Select(path => double.Parse(Regex.Match(path.Attribute("d")!.Value, @"Q([\d.]+)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))];
+        double zero = double.Parse(Regex.Match(Parts(bars, "path")[0].Attribute("d")!.Value, @"M([\d.]+)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Check.Close(2, (ends[1] - zero) / (ends[0] - zero), 0.01);
+        Assert.Equal([["name", "value"], ["one", "5"], ["two", "10"]], bars.Table);
+
+        Chart lines = Chart.Lines("l", "epoch", [new Series("a", [1, 2, 3]), new Series("b", [2, 3], [7, 8])]);
+        Assert.Equal([["epoch", "a", "b"], ["1", "1", ""], ["2", "2", "7"], ["3", "3", "8"]], lines.Table);
+        Assert.DoesNotContain(Parts(lines, "text"), text => text.Value is "1.5");
+        Assert.Equal(["1 to 2", "2"], Chart.Histogram("h", "x", [1, 1.5, 3], 2).Table[1]);
+        Assert.InRange(Chart.Lines("long", "x", [new Series("a", new double[20_000])], logX: true).Table.Count, 50, 520);
+        Assert.Throws<ArgumentException>(() => Chart.Lines("l", "x", [.. Enumerable.Range(0, 9).Select(i => new Series($"{i}", [1]))]));
+        Assert.Throws<ArgumentException>(() => Chart.Lines("l", "x", [new Series("a", [1, 2], [1])]));
+    }
+
+    /// <summary>Numbers are short and do not depend on the language of the computer.</summary>
+    [Theory]
+    [InlineData(0, "0"), InlineData(0.98765, "0.9877"), InlineData(12.3456, "12.346"), InlineData(1234.56, "1,234.6"), InlineData(61706, "61.7K"), InlineData(-11_200_000, "-11.2M"), InlineData(0.0000123, "1.23E-5"), InlineData(double.NaN, "–")]
+    public void Numbers(double value, string expected) => Assert.Equal([["name", "value"], ["a", expected]], Chart.Bars("b", ["a"], [value]).Table);
+
+    static LabelledImages Pictures() {
+        Random random = new(1);
+        byte[] labels = [.. Enumerable.Range(0, 40).Select(i => (byte) (i % 2))];
+        return new LabelledImages([.. labels.SelectMany(label => Enumerable.Range(0, 64).Select(_ => (byte) (random.Next(100) + 100 * label)))], labels, ["dark <1>", "bright"], 1, 8, 8);
+    }
+
+    private List<EpochResult> Fit(HtmlReport report, int epochs, bool resume = false, float rate = 0.01f, params Callback[] more) {
+        LabelledImages data = Pictures();
+        Tensor.Seed(1);
+        Trainer trainer = new(new Sequential(new Flatten(), new Dense(8), new Tanh(), new Dense(2)), new CrossEntropyLoss(), new AdamW(rate), new TrainingOptions {
+            Epochs = epochs, Metrics = [new Accuracy(), ConfusionMetric.MacroF1(2)], Callbacks = [report, .. more], CheckpointPath = resume ? At("run.safetensors") : null, Resume = resume
+        });
+        return trainer.Fit(new DataLoader(data, 8, shuffle: true), new DataLoader(data, 40));
+    }
+
+    /// <summary>The page has all parts, refreshes only while training runs, and shows names as text and never as HTML.</summary>
+    [Fact]
+    public void WritesAReport() {
+        string during = "";
+        LabelledImages data = Pictures();
+        HtmlReport report = new(At("sub/run.html"), "Test <run>") {
+            Classes = data.Classes, Examples = data, SampleInput = Tensor.Zeros(1, 1, 8, 8), Pause = TimeSpan.Zero, Settings = new Dictionary<string, string> { ["images"] = "40" }
+        };
+        report.With("later", () => Chart.Bars("Drawn each time", ["a"], [1]));
+        Fit(report, 3, more: new Peek(() => during = File.ReadAllText(At("sub/run.html"))));
+        string page = File.ReadAllText(At("sub/run.html"));
+        Assert.Contains("http-equiv='refresh'", during);
+        Assert.Contains("Running: epoch", during);
+        Assert.DoesNotContain("http-equiv='refresh'", page);
+        foreach (string part in new[] { "Finished after 3 epochs", "Loss", "accuracy", "Learning rate", "Confusion matrix", "Gradient size", "Examples", "Drawn each time", "Settings", "Layers", "AdamW", "Dense", "data:image/png" }) {
+            Assert.Contains(part, page);
+        }
+        Assert.DoesNotContain("<run>", page);
+        Assert.DoesNotContain("dark <1>", page);
+        Assert.False(File.Exists(At("sub/run.html.partial")));
+    }
+
+    sealed class Peek(Action action) : Callback {
+        public override void OnEpochEnd(Trainer trainer, EpochResult result) => action();
+    }
+
+    /// <summary>A run that continues later shows its earlier epochs too, and a failed run says that it stopped.</summary>
+    [Fact]
+    public void ContinuesAndStops() {
+        Fit(new HtmlReport(At("run.html")), 2, resume: true);
+        Assert.Equal([3, 4], Fit(new HtmlReport(At("run.html")), 4, resume: true).Select(result => result.Epoch));
+        Assert.Equal([1, 2, 3, 4], ReportPageRows(At("run.html")));
+        Assert.Throws<InvalidOperationException>(() => Fit(new HtmlReport(At("bad.html")) { Pause = TimeSpan.Zero }, 5, more: new Peek(() => throw new InvalidOperationException())));
+        Assert.Contains("Stopped after 1 of 5 epochs", File.ReadAllText(At("bad.html")));
+        Assert.DoesNotContain("http-equiv='refresh'", File.ReadAllText(At("bad.html")));
+    }
+
+    static int[] ReportPageRows(string path) => [.. Regex.Matches(Regex.Match(File.ReadAllText(path), "id=\"run\">(.*?)</script>").Groups[1].Value, "\"Epoch\":(\\d+)").Select(match => int.Parse(match.Groups[1].Value))];
+
+    /// <summary>The overview sorts the runs and names only the settings that differ.</summary>
+    [Fact]
+    public void ComparesRuns() {
+        Fit(new HtmlReport(At("a.html"), "slow") { Settings = new Dictionary<string, string> { ["size"] = "8" } }, 3, rate: 0.00001f);
+        Fit(new HtmlReport(At("b.html"), "fast") { Settings = new Dictionary<string, string> { ["size"] = "8" } }, 3, rate: 0.02f);
+        File.WriteAllText(At("other.html"), "<html></html>");
+        string page = File.ReadAllText(RunOverview.Write(folder));
+        Assert.Contains("2 runs, best first", page);
+        Assert.True(page.IndexOf("<a href='b.html'>", StringComparison.Ordinal) < page.IndexOf("<a href='a.html'>", StringComparison.Ordinal));
+        Assert.Contains("<th>learning rate</th>", page);
+        Assert.DoesNotContain("<th>size</th>", page);
+        Assert.Contains("2 runs", File.ReadAllText(RunOverview.Write(folder, "accuracy", higherIsBetter: true)));       // its own page is not a run
+        Assert.Throws<ArgumentException>(() => RunOverview.Write(folder, "unknown"));
+    }
+}
