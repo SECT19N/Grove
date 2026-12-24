@@ -1,6 +1,7 @@
 using System.Globalization;
 using Grove.Core;
 using Grove.IO;
+using Grove.Nn;
 using Grove.Optim;
 using Buffer = Grove.Core.Buffer;
 
@@ -174,6 +175,38 @@ public sealed class LowerRateOnPlateau : BestValueCallback {
             }
             trainer.Optimizer.LearningRate = lower;
             badEpochs = 0;
+        }
+    }
+}
+
+/// <summary>Fine-tuning in two steps: first only the new layers learn, then the pretrained ones join with a smaller learning rate.</summary>
+public sealed class UnfreezeLater : Callback {
+    private readonly int epochs;
+    private readonly float rateScale;
+    private readonly Module[] parts;
+
+    /// <summary>Creates the callback.</summary>
+    /// <param name="epochs">Epochs during which the parts stay fixed.</param>
+    /// <param name="rateScale">Learning rate of the parts afterwards, compared to that of the new layers.</param>
+    /// <param name="parts">Pretrained parts. Leave out what should stay fixed until the end.</param>
+    public UnfreezeLater(int epochs, float rateScale, params Module[] parts) {
+        this.epochs = epochs;
+        this.rateScale = rateScale;
+        this.parts = parts;
+    }
+
+    /// <inheritdoc/>
+    public override void OnStart(Trainer trainer, int finishedEpochs) {
+        trainer.Optimizer.SetGroup(parts.SelectMany(part => part.Parameters()), rateScale);
+        Freeze(finishedEpochs);
+    }
+
+    /// <inheritdoc/>
+    public override void OnEpochEnd(Trainer trainer, EpochResult result) => Freeze(result.Epoch);
+
+    private void Freeze(int finishedEpochs) {
+        foreach (Module part in parts) {
+            part.Freeze(finishedEpochs < epochs);
         }
     }
 }

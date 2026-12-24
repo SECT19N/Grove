@@ -8,6 +8,8 @@ A machine learning library in plain C#, with no third-party packages. It covers 
 dotnet run -c Release --project Grove.Samples -- spirals
 dotnet run -c Release --project Grove.Samples -- mnist
 dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
+dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
+dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 ```
@@ -97,6 +99,22 @@ Things worth knowing:
 - Augmentation belongs on the training loader only. The validation loader should show the real images.
 - Images are `[batch, channels, height, width]` with values from 0 to 1. Class targets are plain numbers: 0, 1, 2 and so on.
 - Networks return raw scores. The losses apply softmax or sigmoid themselves.
+
+## Starting from a pretrained network
+
+With fewer than a few thousand images, start from a network that has already learned from many photos. On 278 photos of ants and bees, ResNet-18 reached 74% from nothing and 91% from pretrained weights.
+
+```csharp
+Sequential backbone = Pretrained.ResNet18(head: false, download: true);      // 512 features per image, without the last layer
+backbone.FreezeUntil("stage2");                                              // the first layers stay as they are
+Module model = new Sequential(backbone, new Dense(images.Classes.Length));
+
+Callbacks = [new UnfreezeLater(3, rateScale: 0.1f, backbone["stage3"], backbone["stage4"])]     // 3 epochs only the new layer, then these too, but slowly
+```
+
+- `backbone.Until("stage3")` keeps only the first part. Add `new GlobalAvgPool()` after it. This can work better for images that look nothing like photos.
+- Images go in with values from 0 to 1. The network shifts the colors itself.
+- Weights from other programs: `WeightMap.Load("file.safetensors", model, name => ...)` with a function that turns their names into yours.
 
 ## Watching the training
 

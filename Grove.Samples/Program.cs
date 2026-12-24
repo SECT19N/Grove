@@ -5,13 +5,15 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["spirals"] = ("                       small network on made-up points (seconds)", _ => SpiralSample.Run()),
     ["mnist"] = ("[data folder] [epochs]   CNN on handwritten digits (downloads 12 MB once)", ImageSamples.Mnist),
     ["images"] = ("<folder> [size] [epochs] [top|last|path] CNN on your own images, one folder per class", ImageSamples.OwnImages),
+    ["finetune"] = ("<folder> [epochs] [size] [top|last|path] pretrained ResNet-18 on your own images (downloads 47 MB once)", PretrainedSamples.FineTune),
+    ["recognize"] = ("<image> ...           names what is in photos (downloads 47 MB once)", PretrainedSamples.Recognize),
     ["table"] = ("<csv or tsv> <column>    predicts a category column from the numeric columns", TableSample.Run),
     ["gpt"] = ("[text file] [epochs]     small language model that writes letter by letter", GptSample.Run)
 };
 if (args.Length is 0 || !samples.TryGetValue(args[0], out (string Help, Action<string[]> Run) sample)) {
     Console.WriteLine("Samples:");
     foreach ((string name, (string help, _)) in samples) {
-        Console.WriteLine($"  {name,-8} {help}");
+        Console.WriteLine($"  {name,-9} {help}");
     }
     return 1;
 }

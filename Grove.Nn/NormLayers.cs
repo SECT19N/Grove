@@ -29,7 +29,7 @@ public sealed class BatchNorm : Module {
             runningMean = AddBuffer("runningMean", Tensor.Zeros(shape));
             runningVariance = AddBuffer("runningVariance", Tensor.Ones(shape));
         }
-        return Norms.BatchNorm(input, scale.Value, shift!.Value, ref runningMean!.Value, ref runningVariance!.Value, IsTraining,
+        return Norms.BatchNorm(input, scale.Value, shift!.Value, ref runningMean!.Value, ref runningVariance!.Value, IsTraining && !IsFrozen,
                                momentum, epsilon);
     }
 

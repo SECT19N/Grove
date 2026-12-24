@@ -132,6 +132,19 @@ public class ProgressTests {
         Assert.NotEqual(history[0].TrainingMetrics["accuracy"], history[0].Metrics["accuracy"]);
     }
 
+    /// <summary>Pretrained parts stay fixed at first and then learn with their own rate.</summary>
+    [Fact]
+    public void UnfreezesLater() {
+        Sequential model = new(new Dense(8), new Relu(), new Dense(2));
+        model.Build(Tensor.Zeros(1, 2));
+        Remember seen = new();
+        float[] before = Remember.All(model["0"]);
+        Trainer trainer = new(model, new CrossEntropyLoss(), new Sgd(0.1f), new TrainingOptions { Epochs = 3, Callbacks = [seen, new UnfreezeLater(2, 0.1f, model["0"])] });
+        trainer.Fit(new DataLoader(Data, 16));
+        Assert.Equal(before, seen.Values[1][..before.Length]);
+        Assert.NotEqual(before, seen.Values[2][..before.Length]);
+    }
+
     /// <summary>Precision and recall by hand, and a split that keeps rare classes in every part.</summary>
     [Fact]
     public void PrecisionRecallAndStratifiedSplit() {

@@ -38,12 +38,7 @@ static class ImageSamples {
             throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
         }
         int size = arguments.Length > 1 ? int.Parse(arguments[1]) : 64, epochs = arguments.Length > 2 ? int.Parse(arguments[2]) : 20;
-        ImageFolder images = new(arguments[0], classOf: (arguments.Length > 3 ? arguments[3] : "top") switch {
-            "top" => ImageFolder.TopFolder,
-            "last" => ImageFolder.LastFolder,
-            "path" => ImageFolder.FolderPath,
-            string other => throw new ArgumentException($"'{other}' is not one of: top, last, path.")
-        });
+        ImageFolder images = new(arguments[0], classOf: ClassOf(arguments.Length > 3 ? arguments[3] : "top"));
         Console.WriteLine($"{images.Count} images in {images.Classes.Length} classes: {string.Join(", ", images.Classes)}");
         if (images.Skipped.Count > 0) {
             Console.WriteLine($"Warning: {images.Skipped.Count} images are not used, because of their format or place. The first one: {images.Skipped[0]}");
@@ -75,4 +70,14 @@ static class ImageSamples {
             Console.WriteLine($"  {images.Classes[index]}: {f1.Counts[index, index]} of {total}");
         }
     }
+
+    /// <summary>Which folder names the class of an image.</summary>
+    /// <param name="choice">One of: top, last, path.</param>
+    /// <returns>The function for <see cref="ImageFolder"/>.</returns>
+    public static Func<string, string?> ClassOf(string choice) => choice switch {
+        "top" => ImageFolder.TopFolder,
+        "last" => ImageFolder.LastFolder,
+        "path" => ImageFolder.FolderPath,
+        _ => throw new ArgumentException($"'{choice}' is not one of: top, last, path.")
+    };
 }

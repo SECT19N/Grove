@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Formats.Tar;
 using System.IO.Compression;
-using System.Security.Cryptography;
 using Grove.Core;
 
 namespace Grove.Data;
@@ -82,8 +81,8 @@ public static class BuiltInDatasets {
     /// <param name="download">Fetch the file if it is missing (170 MB).</param>
     /// <returns>The dataset.</returns>
     public static LabelledImages Cifar10(string folder, bool training, bool download = false) {
-        string path = Fetch(folder, "https://www.cs.toronto.edu/~kriz/", "cifar-10-binary.tar.gz",
-                            "c4a38c50a1bc5f3a1c5537f2155ab9d68f9f25eb1ed8d9ddda3db29a59bca1dd", download);
+        string path = Download.Fetch(folder, "https://www.cs.toronto.edu/~kriz/cifar-10-binary.tar.gz",
+                                     "c4a38c50a1bc5f3a1c5537f2155ab9d68f9f25eb1ed8d9ddda3db29a59bca1dd", download);
         const int ImageSize = 3 * 32 * 32;
         SortedDictionary<string, byte[]> parts = new(StringComparer.Ordinal);
         using (GZipStream unpacked = new(File.OpenRead(path), CompressionMode.Decompress))
@@ -109,8 +108,8 @@ public static class BuiltInDatasets {
 
     static LabelledImages ReadIdx(string folder, string address, bool training, bool download, string[] classes, string[] checksums) {
         string prefix = training ? "train" : "t10k";
-        (byte[] pixels, int[] shape) = ParseIdx(Unpack(Fetch(folder, address, $"{prefix}-images-idx3-ubyte.gz", checksums[0], download)));
-        (byte[] labels, _) = ParseIdx(Unpack(Fetch(folder, address, $"{prefix}-labels-idx1-ubyte.gz", checksums[1], download)));
+        (byte[] pixels, int[] shape) = ParseIdx(Unpack(Download.Fetch(folder, address + $"{prefix}-images-idx3-ubyte.gz", checksums[0], download)));
+        (byte[] labels, _) = ParseIdx(Unpack(Download.Fetch(folder, address + $"{prefix}-labels-idx1-ubyte.gz", checksums[1], download)));
         return new LabelledImages(pixels, labels, classes, 1, shape[1], shape[2]);
     }
 
@@ -133,35 +132,6 @@ public static class BuiltInDatasets {
         using MemoryStream content = new();
         unpacked.CopyTo(content);
         return content.ToArray();
-    }
-
-    /// <summary>Returns the path of a file, downloading it first if that is allowed.</summary>
-    static string Fetch(string folder, string address, string name, string checksum, bool download) {
-        string path = Path.Combine(folder, name);
-        if (!File.Exists(path)) {
-            if (!download) {
-                throw new FileNotFoundException($"{path} is missing. Pass download: true to fetch it from {address}{name}.", path);
-            }
-            Directory.CreateDirectory(folder);
-            string partial = path + ".partial";                      // a stopped download must not look complete
-            using (HttpClient client = new() { Timeout = TimeSpan.FromMinutes(30) })
-            using (Stream source = client.GetStreamAsync(address + name).GetAwaiter().GetResult())
-            using (FileStream target = File.Create(partial)) {
-                source.CopyTo(target);
-            }
-            CheckSum(partial, checksum);
-            File.Move(partial, path, overwrite: true);
-            return path;
-        }
-        CheckSum(path, checksum);
-        return path;
-    }
-
-    static void CheckSum(string path, string expected) {
-        using FileStream file = File.OpenRead(path);
-        if (!Convert.ToHexString(SHA256.HashData(file)).Equals(expected, StringComparison.OrdinalIgnoreCase)) {
-            throw new InvalidDataException($"{path} has the wrong checksum. Delete it and download it again.");
-        }
     }
 }
 

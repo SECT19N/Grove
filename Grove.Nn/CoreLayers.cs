@@ -65,12 +65,45 @@ public sealed class Sequential : Module {
     private readonly Module[] layers;
 
     /// <summary>Creates the chain.</summary>
-    /// <param name="layers">Modules in the order they run.</param>
-    public Sequential(params Module[] layers) {
-        this.layers = layers;
-        foreach (Module layer in layers) {
-            AddChild(layer);
+    /// <param name="layers">Modules in the order they run. Their names are "0", "1" and so on.</param>
+    public Sequential(params Module[] layers) : this(layers.Index().Select(entry => (entry.Index.ToString(), entry.Item))) { }
+
+    private Sequential(IEnumerable<(string Name, Module Layer)> parts) {
+        foreach ((string name, Module layer) in parts) {
+            if (Children.Any(child => child.Name == name)) {
+                throw new ArgumentException($"Two layers have the name '{name}'.", nameof(parts));
+            }
+            AddChild(layer, name);
         }
+        layers = [.. Children.Select(child => child.Value)];
+    }
+
+    /// <summary>Creates a chain whose layers have names, such as ("body", body) and ("head", new Dense(10)).</summary>
+    /// <param name="parts">Names and modules in the order they run.</param>
+    /// <returns>The chain.</returns>
+    public static Sequential Named(params (string Name, Module Layer)[] parts) => new(parts);
+
+    /// <summary>A layer by its name.</summary>
+    /// <param name="name">Name of the layer, or its position in a chain without names.</param>
+    public Module this[string name] => layers[Position(name)];
+
+    /// <summary>The first part of the chain, up to and including a layer. It shares its weights with this chain.</summary>
+    /// <param name="name">Name of the last layer to keep.</param>
+    /// <returns>A shorter chain. The layers keep their names.</returns>
+    public Sequential Until(string name) => new(Children.Take(Position(name) + 1));
+
+    /// <summary>The chain without its last layers, for example without the head. It shares its weights with this chain.</summary>
+    /// <param name="count">Number of layers to leave out.</param>
+    /// <returns>A shorter chain. The layers keep their names.</returns>
+    public Sequential WithoutLast(int count = 1) => new(Children.Take(layers.Length - count));
+
+    /// <summary>Fixes the first layers, up to and including the named one, so that only the later ones learn.</summary>
+    /// <param name="name">Name of the last layer to fix.</param>
+    public void FreezeUntil(string name) => Until(name).Freeze();
+
+    private int Position(string name) {
+        int position = Children.Index().FirstOrDefault(entry => entry.Item.Name == name, (-1, default)).Index;
+        return position >= 0 ? position : throw new ArgumentException($"There is no layer '{name}'. Layers: {string.Join(", ", Children.Select(child => child.Name))}.", nameof(name));
     }
 
     /// <inheritdoc/>

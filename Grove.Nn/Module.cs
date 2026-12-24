@@ -23,6 +23,9 @@ public abstract class Module {
     /// <summary>True while training. Dropout and batch norm behave differently then.</summary>
     public bool IsTraining { get; private set; } = true;
 
+    /// <summary>True after <see cref="Freeze"/>. Batch norm then also keeps its saved averages while training.</summary>
+    public bool IsFrozen => isFrozen;
+
     /// <summary>The modules directly inside this one, with their names.</summary>
     public IReadOnlyList<(string Name, Module Value)> Children => children;
 

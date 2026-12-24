@@ -99,6 +99,16 @@ public sealed record Resize(int Height, int Width) : IGeometricTransform {
     public Geometry? Choose(int height, int width, Random random) => Geometry.Rectangle(0, 0, width, height, Height, Width);
 }
 
+/// <summary>Changes the size and keeps the proportions, so that the shorter side gets a fixed length.</summary>
+/// <param name="Length">New length of the shorter side.</param>
+public sealed record ResizeShortSide(int Length) : IGeometricTransform {
+    /// <inheritdoc/>
+    public Geometry? Choose(int height, int width, Random random) {
+        double scale = (double) Length / Math.Min(height, width);
+        return Geometry.Rectangle(0, 0, width, height, (int) Math.Round(height * scale), (int) Math.Round(width * scale));
+    }
+}
+
 /// <summary>Adds an empty border.</summary>
 /// <param name="Amount">Pixels on each side.</param>
 public sealed record AddBorder(int Amount) : IGeometricTransform {
