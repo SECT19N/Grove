@@ -2,19 +2,26 @@ namespace Grove.Core;
 
 /// <summary>A multi-dimensional array of numbers, the base type of the library.</summary>
 public sealed partial class Tensor {
-    private readonly float[] data;
+    private readonly Storage storage;
     private readonly int[] shape;
 
     /// <summary>Wraps values without copying them. Neither array may be changed afterwards.</summary>
     /// <param name="data">Elements in row-major order.</param>
     /// <param name="shape">Size of each dimension.</param>
-    internal Tensor(float[] data, int[] shape) {
-        this.data = data;
+    internal Tensor(float[] data, int[] shape) : this(new Storage(data), shape) { }
+
+    /// <summary>Shares numbers with another tensor, or takes over the result of a device.</summary>
+    /// <param name="storage">Elements in row-major order.</param>
+    /// <param name="shape">Size of each dimension.</param>
+    internal Tensor(Storage storage, int[] shape) {
+        this.storage = storage;
         this.shape = shape;
     }
 
-    /// <summary>The elements themselves, for reading only.</summary>
-    internal float[] Data => data;
+    /// <summary>The elements themselves, for reading only. If a device computed them, the first use copies them.</summary>
+    internal float[] Data => storage.Values;
+
+    private float[] data => storage.Values;
 
     /// <summary>Size of each dimension.</summary>
     public int[] Shape => shape;
@@ -299,7 +306,7 @@ public sealed partial class Tensor {
 
     /// <summary>Mean of elements.</summary>
     /// <returns>A one-element tensor with the overall mean.</returns>
-    public Tensor Mean() => SumAll() / data.Length;
+    public Tensor Mean() => SumAll() / storage.Length;
 
     /// <summary>Largest element.</summary>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>

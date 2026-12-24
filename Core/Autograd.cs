@@ -37,33 +37,34 @@ readonly record struct Edge(Tensor Parent, Func<Tensor, Tensor>? Compute, Action
 /// <summary>A gradient that is still being added up.</summary>
 sealed class PartialGradient {
     private readonly int[] shape;
+    private Tensor? shared;
     private float[]? total;
-    private bool ownsTotal;
 
     /// <summary>Starts with nothing.</summary>
     /// <param name="shape">Shape of the gradient.</param>
     public PartialGradient(int[] shape) => this.shape = shape;
 
     /// <summary>The sum so far.</summary>
-    public Tensor Total => new(total ?? new float[Kernels.Count(shape)], shape);
+    public Tensor Total => shared ?? new Tensor(total ?? new float[Kernels.Count(shape)], shape);
 
     /// <summary>Adds a contribution.</summary>
     /// <param name="gradient">Gradient from one use of the tensor.</param>
     public void Add(Tensor gradient) {
-        if (total is null) {
-            total = gradient.Data;        // shared until a second contribution arrives
-            return;
+        gradient = gradient.Viewed(shape);
+        if (total is null && shared is null) {
+            shared = gradient;            // not copied until a second contribution arrives
+        } else if (shared is not null && Tensor.AddOnDevice(shared, gradient) is Tensor sum) {
+            shared = sum;
+        } else {
+            Kernels.AddInto(Writable(), gradient.Data);
         }
-        Kernels.AddInto(Writable(), gradient.Data);
     }
 
     /// <summary>The sum so far as an array that may be changed.</summary>
     /// <returns>The array.</returns>
     public float[] Writable() {
-        if (!ownsTotal) {
-            total = total is null ? new float[Kernels.Count(shape)] : (float[]) total.Clone();
-            ownsTotal = true;
-        }
-        return total!;
+        total ??= shared is null ? new float[Kernels.Count(shape)] : shared.ToArray();
+        shared = null;
+        return total;
     }
 }

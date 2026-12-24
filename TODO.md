@@ -26,4 +26,4 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 ## Speed
 
 - [ ] Reuse memory between training steps, mostly for transformers.
-- [ ] Integrated GPU support.
+- [ ] Attention and other batched matrix products on the graphics chip.

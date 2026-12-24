@@ -10,8 +10,9 @@ public sealed partial class Tensor {
         if (input.Rank is 0 || input.Size(-1) != inputs) {
             throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
         }
-        float[] output = Kernels.MatMulTransposed(input.data, weights.data, input.data.Length / Math.Max(1, inputs), inputs, outputs);
-        return Record(new Tensor(output, [.. input.shape[..^1], outputs]),
+        int rows = input.storage.Length / Math.Max(1, inputs);
+        int[] result = [.. input.shape[..^1], outputs];
+        return Record(MultiplyRowsOnDevice(input, weights, rows, result) ?? new Tensor(Kernels.MatMulTransposed(input.data, weights.data, rows, inputs, outputs), result),
             new Edge(input, gradient => gradient.MatMul(weights)),
             new Edge(weights, gradient => gradient.Reshape(-1, outputs).T.MatMul(input.Reshape(-1, inputs))));
     }

@@ -12,15 +12,15 @@ public sealed partial class Tensor {
 
     /// <summary>Same values as a new starting point whose gradient is collected in <see cref="Grad"/>.</summary>
     /// <returns>The tracked tensor.</returns>
-    public Tensor TrackGradient() => new(data, shape) { RequiresGrad = true };
+    public Tensor TrackGradient() => new(storage, shape) { RequiresGrad = true };
 
     /// <summary>Same values with no gradient.</summary>
     /// <returns>The same values, cut off from gradient tracking.</returns>
-    public Tensor Detach() => new(data, shape);
+    public Tensor Detach() => new(storage, shape);
 
     /// <summary>Computes the gradient of this one-element tensor for every weight that was used. Gradients add up until they are cleared.</summary>
     public void Backward() {
-        if (data.Length is not 1) {
+        if (storage.Length is not 1) {
             throw new InvalidOperationException($"Backward needs a one-element tensor, got shape [{string.Join(", ", shape)}].");
         }
         Backward(Ones(shape));
@@ -62,7 +62,7 @@ public sealed partial class Tensor {
     /// <summary>Same values as a leaf that belongs to a weight.</summary>
     /// <param name="parameter">The weight that collects the gradient.</param>
     /// <returns>The leaf.</returns>
-    internal Tensor AsLeafOf(Parameter parameter) => new(data, shape) { owner = parameter, RequiresGrad = parameter.IsTrainable };
+    internal Tensor AsLeafOf(Parameter parameter) => new(storage, shape) { owner = parameter, RequiresGrad = parameter.IsTrainable };
 
     /// <summary>Remembers how to get from the gradient of a result to the gradients of its inputs.</summary>
     private static Tensor Record(Tensor result, params Edge[] inputs) {

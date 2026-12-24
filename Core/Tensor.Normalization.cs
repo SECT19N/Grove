@@ -11,8 +11,14 @@ public sealed partial class Tensor {
     /// <returns>The normalized tensor, and the mean and variance of each channel, shaped [1, channels, 1, ...] and without gradients.</returns>
     public static (Tensor Output, Tensor Mean, Tensor Variance) NormalizeBatch(Tensor input, Tensor scale, Tensor shift, float epsilon = 1e-5f) {
         int channels = input.Size(1), batch = input.Size(0);
-        if (scale.data.Length != channels || shift.data.Length != channels || input.data.Length is 0) {
+        if (scale.storage.Length != channels || shift.storage.Length != channels || input.storage.Length is 0) {
             throw new ArgumentException($"Batch normalization needs a batch that is not empty, and one scale and one shift for each of the {channels} channels.", nameof(scale));
+        }
+        int[] statisticsShape = new int[input.Rank];
+        Array.Fill(statisticsShape, 1);
+        statisticsShape[1] = channels;
+        if (NormalizeBatchOnDevice(input, scale, shift, epsilon, statisticsShape) is { } onDevice) {
+            return onDevice;
         }
         int run = input.data.Length / (batch * channels), count = batch * run;
         float[] values = input.data, output = new float[values.Length], means = new float[channels], variances = new float[channels], inverse = new float[channels];
@@ -34,10 +40,6 @@ public sealed partial class Tensor {
                 Rescale(values.AsSpan(start, run), mean, factor, offset, output.AsSpan(start, run));
             }
         });
-        int[] statisticsShape = new int[input.Rank];
-        Array.Fill(statisticsShape, 1);
-        statisticsShape[1] = channels;
-
         // All three gradients need the same two sums per channel, so they are kept for the last seen gradient.
         (Tensor Gradient, float[] Sums, float[] Products)? kept = null;
         Tensor result = Record(new Tensor(output, input.shape),

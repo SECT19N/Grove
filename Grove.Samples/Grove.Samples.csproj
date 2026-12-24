@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Backends.OpenCl\Grove.Backends.OpenCl.csproj" />
     <ProjectReference Include="..\Grove.Data\Grove.Data.csproj" />
     <ProjectReference Include="..\Grove.Diagnostics\Grove.Diagnostics.csproj" />
     <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />

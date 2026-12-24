@@ -603,7 +603,7 @@ static class Kernels {
     }
 
     /// <summary>Joins neighbouring dimensions that can be walked as one, which makes the inner loop longer.</summary>
-    static (int[] Sizes, int[] First, int[] Second) MergeDimensions(int[] shape, int[] first, int[] second) {
+    public static (int[] Sizes, int[] First, int[] Second) MergeDimensions(int[] shape, int[] first, int[] second) {
         List<int> sizes = [], firstStrides = [], secondStrides = [];
         for (int dim = 0; dim < shape.Length; dim++) {
             if (shape[dim] is 1) {

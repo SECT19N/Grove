@@ -1,6 +1,6 @@
 # Grove
 
-A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU.
+A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU, and larger CNNs also on the graphics chip.
 
 ## Try it
 
@@ -13,6 +13,7 @@ dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
 dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- compress
+dotnet run -c Release --project Grove.Samples -- gpu
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 ```
@@ -199,6 +200,35 @@ Measured with the sample `compress` on a laptop processor (i5-1135G7):
 
 `GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
 
+## Using the graphics chip
+
+`Grove.Backends.OpenCl` runs the large steps of CNNs on a graphics chip. It needs nothing but the normal graphics driver. Everything inside the block uses it, training and prediction alike:
+
+```csharp
+using Grove.Backends.OpenCl;
+
+using (Device.Use(OpenCl.Default)) {
+    trainer.Fit(training, validation);
+}
+```
+
+Measured on a laptop with Intel Iris Xe graphics against its own processor (i5-1135G7). Times vary by a third or so between runs:
+
+| Network | Training step | Prediction |
+|---|---|---|
+| ResNet-18, 16 photos of 224x224 | 3 to 6 times faster | 7 times faster |
+| ResNet-18, 16 photos of 128x128 | 3 to 4 times faster | 5 to 9 times faster |
+| Small CNN, 32 photos of 128x128 | 1.2 to 1.6 times faster | 3 times faster |
+| Small CNN, 64 photos of 32x32 | 1 to 1.4 times faster | 1 to 1.6 times faster |
+| LeNet, 64 digits | the same | the same |
+
+The sample `gpu` trains a small ResNet on 10,000 CIFAR-10 photos for 5 epochs: 419 s and 62.6 % on the processor, 119 s and 61.9 % on the graphics chip. Rounding differs slightly between the two, so the runs drift apart like runs with different random numbers.
+
+- On the graphics chip: convolution, matrix products, batch normalization, max pooling, ReLU, sums, basic arithmetic and the updates of the weights. Everything else, and all small tensors, stay on the CPU. Numbers are copied between the two when needed.
+- Convolution with groups and packed weights run on the CPU. Batched matrix products, as in attention, do too, so transformers gain little.
+- `OpenCl.IsAvailable` tells whether there is a usable chip. Fast convolution and matrix products need Intel graphics. Other chips have not been tested.
+- The choice belongs to one thread. Workers of a `DataLoader` stay on the CPU.
+
 ## Reports and charts
 
 `HtmlReport` writes one HTML file per run and keeps it up to date. Open it in a browser and watch the training: loss, scores, learning rate, gradient size per layer, confusion matrix, example answers, the most confident mistakes, all settings and all layers. It needs `using Grove.Reports;`.
@@ -260,6 +290,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | Project | What is inside |
 |---|---|
 | `Core` | Tensors, automatic gradients, linear algebra, signal processing |
+| `Grove.Backends.OpenCl` | Runs large operations on the graphics chip |
 | `Grove.Nn` | Layers, activations, losses |
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
@@ -274,7 +305,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 
 ## Limits
 
-- CPU only. Small CNNs train well, but large networks on large images will be slow.
+- Made for one computer: its processor and integrated graphics. NVIDIA cards are not used in a special way, so very large networks will be slow.
 - Images: JPEG, PNG and BMP. Video is not read.
 - Training uses 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 

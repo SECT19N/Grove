@@ -124,7 +124,7 @@ public sealed partial class Tensor {
         if (missing < 0 || !Broadcasting.Shape(shape, target).AsSpan().SequenceEqual(target)) {
             throw new ArgumentException($"Cannot expand [{string.Join(", ", shape)}] to [{string.Join(", ", sizes)}].", nameof(sizes));
         }
-        return Record(new Tensor(StretchTo(target).data, target), gradient => Broadcasting.SumToShape(gradient, shape));
+        return Record(new Tensor(StretchTo(target).storage, target), gradient => Broadcasting.SumToShape(gradient, shape));
     }
 
     /// <summary>Keeps the lower triangle of each matrix and zeros the rest.</summary>
@@ -189,6 +189,7 @@ public sealed partial class Tensor {
     public Tensor Prod(int dim, bool keepDim = false) {
         dim = Resolve(dim);
         (int outer, int size, int inner) = Around(dim);
+        float[] data = this.data;
         float[] output = new float[outer * inner], others = new float[data.Length];
         for (int line = 0; line < output.Length; line++) {
             int start = line / inner * size * inner + line % inner;

@@ -1,0 +1,156 @@
+namespace Grove.Core;
+
+/// <summary>The places where a tensor operation may run on a device. Each returns null to let the CPU do the work.</summary>
+public sealed partial class Tensor {
+    /// <summary>Below this many elements, element-wise work is faster on the CPU, even with the copy.</summary>
+    const int SmallestDeviceTensor = 4096;
+
+    /// <summary>Multiplications from which a device beats the CPU although everything has to be copied. Measured on an Iris Xe.</summary>
+    const long WorthCopying = 100_000_000;
+
+    /// <summary>The same for matrix products.</summary>
+    const long WorthCopyingMatrix = 16_000_000;
+
+    private static Tensor? On(DeviceArray? result, int[] shape) => result is null ? null : new Tensor(new Storage(result, Kernels.Count(shape)), shape);
+
+    /// <summary>The device, if one is in use and the numbers are already there.</summary>
+    private static Device? DeviceWith(params ReadOnlySpan<Tensor> tensors) {
+        if (Device.Current is not Device device) {
+            return null;
+        }
+        foreach (Tensor tensor in tensors) {
+            if (tensor.storage.IsOnlyOnDevice && tensor.storage.Length >= SmallestDeviceTensor) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The same numbers with another shape, without a history.</summary>
+    internal Tensor Viewed(int[] target) => new(storage, target);
+
+    /// <summary>Adds two tensors of the same shape on the device, or returns null.</summary>
+    internal static Tensor? AddOnDevice(Tensor a, Tensor b) => CombineOnDevice<AddOperation>(a, b, a.shape);
+
+    private static Tensor? CombineOnDevice<TOperation>(Tensor a, Tensor b, int[] result) where TOperation : struct, IBinaryOperation {
+        if (DeviceWith(a, b) is not Device device || Kernels.Count(result) < SmallestDeviceTensor) {
+            return null;
+        }
+        PairOperation? operation = (object) default(TOperation) switch {
+            AddOperation => PairOperation.Add, SubtractOperation => PairOperation.Subtract, MultiplyOperation => PairOperation.Multiply, DivideOperation => PairOperation.Divide,
+            LeftOperation => PairOperation.Left, MaximumOperation => PairOperation.Maximum, MinimumOperation => PairOperation.Minimum, GreaterOperation => PairOperation.Greater,
+            GreaterOrEqualOperation => PairOperation.GreaterOrEqual, EqualOperation => PairOperation.Equal, _ => null
+        };
+        (int[] sizes, int[] aStrides, int[] bStrides) = Kernels.MergeDimensions(result, Kernels.BroadcastStrides(a.shape, result), Kernels.BroadcastStrides(b.shape, result));
+        return operation is PairOperation known ? On(device.Pair(known, a.storage, b.storage, sizes, aStrides, bStrides), result) : null;
+    }
+
+    private Tensor? SqrtOnDevice() => On(DeviceWith(this)?.Pair(PairOperation.Root, storage, Scalar(0).storage, [storage.Length], [1], [0]), shape);
+
+    private static Device? DeviceForConvolution(Tensor input, int batch, WindowShape shape) {
+        long work = (long) batch * shape.Filters * shape.OutputHeight * shape.OutputWidth * shape.Terms;
+        return Device.Current is Device device && shape.Groups is 1 && work >= (input.storage.IsOnlyOnDevice ? WorthCopying / 10 : WorthCopying) ? device : null;
+    }
+
+    private static Tensor ConvolveForward(Tensor input, Tensor weights, int batch, WindowShape shape, int[] outputShape)
+        => On(DeviceForConvolution(input, batch, shape)?.Convolve(input.storage, weights.storage, batch, shape), outputShape)
+            ?? new Tensor(ConvolutionKernels.Forward(input.data, weights.data, batch, shape), outputShape);
+
+    private static Tensor ConvolveInputGradient(Tensor gradient, Tensor weights, int batch, WindowShape shape, int[] inputShape)
+        => On(DeviceForConvolution(gradient, batch, shape)?.ConvolveInputGradient(gradient.storage, weights.storage, batch, shape), inputShape)
+            ?? new Tensor(ConvolutionKernels.InputGradient(gradient.data, weights.data, batch, shape), inputShape);
+
+    private static Tensor ConvolveWeightGradient(Tensor input, Tensor gradient, int batch, WindowShape shape, int[] weightShape)
+        => On(DeviceForConvolution(input, batch, shape)?.ConvolveWeightGradient(input.storage, gradient.storage, batch, shape), weightShape)
+            ?? new Tensor(ConvolutionKernels.WeightGradient(input.data, gradient.data, batch, shape), weightShape);
+
+    private static Tensor? MatMulOnDevice(Tensor left, Tensor right, int rows, int inner, int columns, int[] result)
+        => Device.Current is Device device && (long) rows * inner * columns >= WorthCopyingMatrix && left.storage.Length == (long) rows * inner && right.storage.Length == (long) inner * columns
+            ? On(device.MatMul(left.storage, right.storage, rows, inner, columns), result) : null;
+
+    /// <summary>input.MatMul(weights.T) on the device. Turning the weights around costs little next to a product of this size.</summary>
+    private static Tensor? MultiplyRowsOnDevice(Tensor input, Tensor weights, int rows, int[] result) {
+        int outputs = weights.shape[0], inputs = weights.shape[1];
+        if (Device.Current is null || (long) rows * inputs * outputs < WorthCopyingMatrix) {
+            return null;
+        }
+        Tensor turned = new(Kernels.Permute(weights.data, weights.shape, [1, 0]), [inputs, outputs]);
+        return MatMulOnDevice(input, turned, rows, inputs, outputs, result);
+    }
+
+    private static Tensor? MaxPoolOnDevice(Tensor input, int planes, WindowShape shape, int[] outputShape) {
+        if (DeviceWith(input) is not Device device || device.MaxPool(input.storage, planes, shape) is not (DeviceArray values, DeviceArray positions)) {
+            return null;
+        }
+        return Record(On(values, outputShape)!, new Edge(input, gradient => {
+            if (Device.Current is Device current && On(current.MaxPoolGradient(gradient.storage, positions, planes, shape), input.shape) is Tensor result) {
+                return result;
+            }
+            // Without the device, the CPU finds the largest values again.
+            (_, int[] places) = ConvolutionKernels.MaxPool(input.data, planes, shape);
+            float[] total = new float[input.storage.Length], own = gradient.data;
+            for (int i = 0; i < places.Length; i++) {
+                total[places[i]] += own[i];
+            }
+            return new Tensor(total, input.shape);
+        }));
+    }
+
+    /// <summary>Batch normalization whose large steps run on the device. The few sums per channel are finished on the CPU in double precision.</summary>
+    private static (Tensor Output, Tensor Mean, Tensor Variance)? NormalizeBatchOnDevice(Tensor input, Tensor scale, Tensor shift, float epsilon, int[] statisticsShape) {
+        if (DeviceWith(input) is not Device device) {
+            return null;
+        }
+        int batch = input.Size(0), channels = input.Size(1), run = input.storage.Length / (batch * channels), count = batch * run;
+        float[] means = new float[channels], variances = new float[channels], inverse = new float[channels], none = new float[channels];
+        (float[] parts, int partLength) = device.ChannelSums(input.storage, null, none, batch, channels, run);
+        int partCount = (run + partLength - 1) / partLength;
+        for (int channel = 0; channel < channels; channel++) {
+            double sum = 0, squares = 0;
+            ForEachPart(channel, (first, _, length) => sum += (double) first * length);
+            double mean = sum / count;
+            ForEachPart(channel, (first, second, length) => squares += second + length * (first - mean) * (first - mean));
+            means[channel] = (float) mean;
+            variances[channel] = (float) (squares / count);
+            inverse[channel] = 1 / MathF.Sqrt(variances[channel] + epsilon);
+        }
+        float[] factors = [.. inverse.Select((value, channel) => scale.data[channel] * value)];
+        Tensor output = On(device.Rescale(input.storage, null, means, factors, shift.data, none, batch, channels, run), input.shape)!;
+
+        (Tensor Gradient, float[] Sums, float[] Products)? kept = null;
+        Tensor result = Record(output,
+            new Edge(input, gradient => {
+                (float[] sums, float[] products) = Statistics(gradient);
+                float[] offsets = [.. sums.Select(sum => -sum / count)], slopes = [.. products.Select((product, channel) => product / count * inverse[channel])];
+                return On(device.Rescale(input.storage, gradient.storage, means, factors, offsets, slopes, batch, channels, run), input.shape)!;
+            }),
+            new Edge(scale, gradient => new Tensor(Statistics(gradient).Products, scale.shape)),
+            new Edge(shift, gradient => new Tensor(Statistics(gradient).Sums, shift.shape)));
+        return (result, new Tensor(means, statisticsShape), new Tensor(variances, statisticsShape));
+
+        void ForEachPart(int channel, Action<float, float, int> add) {
+            for (int row = 0; row < batch; row++) {
+                for (int part = 0; part < partCount; part++) {
+                    int place = 2 * ((row * channels + channel) * partCount + part);
+                    add(parts[place], parts[place + 1], Math.Min(partLength, run - part * partLength));
+                }
+            }
+        }
+
+        (float[] Sums, float[] Products) Statistics(Tensor gradient) {
+            if (kept is { } known && ReferenceEquals(known.Gradient, gradient)) {
+                return (known.Sums, known.Products);
+            }
+            (parts, _) = device.ChannelSums(input.storage, gradient.storage, means, batch, channels, run);
+            float[] sums = new float[channels], products = new float[channels];
+            for (int channel = 0; channel < channels; channel++) {
+                double sum = 0, product = 0;
+                ForEachPart(channel, (first, second, _) => (sum, product) = (sum + first, product + second));
+                sums[channel] = (float) sum;
+                products[channel] = (float) (product * inverse[channel]);
+            }
+            kept = (gradient, sums, products);
+            return (sums, products);
+        }
+    }
+}

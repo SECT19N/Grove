@@ -4,6 +4,8 @@
   <Project Path="Grove.Backends.Cpu/Grove.Backends.Cpu.csproj" />
   <Project Path="Grove.Backends.Cuda.Tests/Grove.Backends.Cuda.Tests.csproj" />
   <Project Path="Grove.Backends.Cuda/Grove.Backends.Cuda.csproj" />
+  <Project Path="Grove.Backends.OpenCl.Tests/Grove.Backends.OpenCl.Tests.csproj" />
+  <Project Path="Grove.Backends.OpenCl/Grove.Backends.OpenCl.csproj" />
   <Project Path="Grove.Benchmarks/Grove.Benchmarks.csproj" />
   <Project Path="Grove.Core.Tests/Grove.Core.Tests.csproj" />
   <Project Path="Grove.Data.Tests/Grove.Data.Tests.csproj" />
