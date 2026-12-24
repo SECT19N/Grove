@@ -1,0 +1,130 @@
+# Grove
+
+A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU.
+
+## Try it
+
+```
+dotnet run -c Release --project Grove.Samples -- spirals
+dotnet run -c Release --project Grove.Samples -- mnist
+dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
+dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
+dotnet run -c Release --project Grove.Samples -- gpt book.txt
+```
+
+Always use `-c Release` for training. Debug builds are many times slower.
+
+## Your own images
+
+Make one folder per class, with PNG or BMP files inside. JPEG is not supported, so convert those files to PNG first.
+
+```
+images/
+  cats/  1.png  2.png  ...
+  dogs/  1.png  2.png  ...
+```
+
+```csharp
+using Grove.Core;
+using Grove.Data;
+using Grove.IO;
+using Grove.Metrics;
+using Grove.Models;
+using Grove.Nn;
+using Grove.Optim;
+using Grove.Train;
+
+Tensor.Seed(1);
+ImageFolder images = new("images");
+Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.7, 0.15, 0.15);     // training, validation, test
+
+ITransform augment = new Compose(new RandomResizedCrop(64, 64, SmallestShare: 0.5f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
+ITransform plain = new Resize(64, 64);
+DataLoader training = new(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4);
+DataLoader validation = new(parts[1], 32, transform: plain.OnInput(), workers: 4);
+DataLoader test = new(parts[2], 32, transform: plain.OnInput(), workers: 4);
+
+Module model = Networks.Cnn(images.Classes.Length);
+Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(0.003f), new TrainingOptions {
+    Epochs = 20,
+    Metrics = [new Accuracy()],
+    Callbacks = [new PrintProgress(), new SaveBest("best.safetensors", "accuracy", higherIsBetter: true)]
+});
+trainer.Fit(training, validation);
+
+// Later, or in another program: create the same network, build its layers, and load the weights.
+Module loaded = Networks.Cnn(images.Classes.Length);
+loaded.Build(Tensor.Zeros(1, 3, 64, 64));
+Checkpoint.Load("best.safetensors", loaded);
+Trainer tester = new(loaded, new CrossEntropyLoss(), new AdamW());
+Console.WriteLine($"Test loss: {tester.Evaluate(test):F3}");
+
+Tensor photo = plain.Apply(ImageFile.Read("photo.png", channels: 3), new Random());
+int best = (int) tester.Predict(photo.Unsqueeze(0)).Argmax(1).Item();
+Console.WriteLine(images.Classes[best]);
+```
+
+Things worth knowing:
+
+- Augmentation belongs on the training loader only. The validation loader should show the real images.
+- Images are `[batch, channels, height, width]` with values from 0 to 1. Class targets are plain numbers: 0, 1, 2 and so on.
+- Networks return raw scores. The losses apply softmax or sigmoid themselves.
+
+## Your own tables
+
+`table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
+
+## Your own network
+
+```csharp
+// Simple stacks need no class.
+Module small = new Sequential(new Dense(64), new Relu(), new Dropout(0.2f), new Dense(3));
+
+// Anything else is a class with a Forward method. AddChild makes the weights known to training and saving.
+sealed class TwoPaths : Module {
+    private readonly Conv2D fine, coarse;
+    private readonly Dense head;
+
+    public TwoPaths(int classes) {
+        fine = AddChild(new Conv2D(16, 3, padding: 1));
+        coarse = AddChild(new Conv2D(16, 7, padding: 3));
+        head = AddChild(new Dense(classes));
+    }
+
+    public override Tensor Forward(Tensor input) {
+        Tensor both = Activations.Relu(fine.Forward(input) + coarse.Forward(input));
+        return head.Forward(both.Mean(-1).Mean(-1));
+    }
+}
+```
+
+Layers find out their input size on the first call. Call `model.Build(sample)` when the weights must exist earlier: before `Checkpoint.Load`, and before `Optimizer.SetGroup`.
+
+## Projects
+
+| Project | What is inside |
+|---|---|
+| `Core` | Tensors, automatic gradients, linear algebra, signal processing |
+| `Grove.Nn` | Layers, activations, losses |
+| `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
+| `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
+| `Grove.Text` | Tokenizers, padding, chat template |
+| `Grove.Train` | Training loop, callbacks, LoRA, quantization-aware training |
+| `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
+| `Grove.IO` | Checkpoints in the safetensors format, `.npy` files |
+| `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
+| `Grove.Generate` | Text generation, beam search, speculative decoding |
+| `Grove.Diagnostics` | Model summary, gradient report |
+
+## Limits
+
+- CPU only. Small CNNs train well, but large networks on large images will be slow.
+- No JPEG.
+- Numbers are 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
+
+## Tests and benchmarks
+
+```
+dotnet test Grove.slnx
+dotnet run -c Release --project Grove.Benchmarks
+```
