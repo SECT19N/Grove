@@ -14,9 +14,19 @@ dotnet run -c Release --project Grove.Samples -- gpt book.txt
 
 Always use `-c Release` for training. Debug builds are many times slower.
 
+Experiments need no project. Put this in a file such as `try.cs` and start it with `dotnet run -c Release try.cs`:
+
+```csharp
+#:project C:/path/to/Grove/Grove.Models
+using Grove.Core;
+using Grove.Models;
+
+Console.WriteLine(Networks.Mlp([8], 3).Forward(Tensor.Randn(2, 4)).Argmax(1).ToArray().Length);
+```
+
 ## Your own images
 
-Make one folder per class, with PNG or BMP files inside. JPEG is not supported, so convert those files to PNG first.
+Make one folder per class, with JPEG, PNG or BMP files inside.
 
 ```
 images/
@@ -64,6 +74,24 @@ int best = (int) tester.Predict(photo.Unsqueeze(0)).Argmax(1).Item();
 Console.WriteLine(images.Classes[best]);
 ```
 
+Folders inside folders work too. Choose which one names the class:
+
+```csharp
+new ImageFolder("images");                                          // farm/cats/1.jpg is "farm"
+new ImageFolder("images", classOf: ImageFolder.LastFolder);         // farm/cats/1.jpg is "cats", together with city/cats
+new ImageFolder("images", classOf: ImageFolder.FolderPath);         // farm/cats/1.jpg is "farm/cats"
+new ImageFolder("images", classOf: path => path.Contains("cat") ? "cat" : "other");
+```
+
+If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example WebP files.
+
+Any other format, such as video frames or medical scans, needs only a function that returns a tensor. Files are then read one by one while training:
+
+```csharp
+IDataset<string> files = new ListDataset<string>(Directory.GetFiles("scans"));
+IDataset<Sample> scans = new MapDataset<string, Sample>(files, path => new Sample(ReadScan(path), Tensor.Full(ClassOf(path))));
+```
+
 Things worth knowing:
 
 - Augmentation belongs on the training loader only. The validation loader should show the real images.
@@ -72,7 +100,7 @@ Things worth knowing:
 
 ## Your own tables
 
-`table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
+`table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV or TSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
 
 ## Your own network
 
@@ -119,7 +147,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 ## Limits
 
 - CPU only. Small CNNs train well, but large networks on large images will be slow.
-- No JPEG.
+- Images: JPEG, PNG and BMP. Video is not read.
 - Numbers are 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 
 ## Tests and benchmarks
