@@ -153,6 +153,39 @@ public static class DatasetSplit {
         });
     }
 
+    /// <summary>Divides at random, but keeps the mix of classes the same in every part. Use it for few samples or rare classes.</summary>
+    /// <param name="source">Dataset to divide.</param>
+    /// <param name="labels">Class of each item, such as the Labels of an ImageFolder.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="shares">Share of each part, adding up to at most 1.</param>
+    /// <returns>One subset per share, without overlap.</returns>
+    public static Subset<T>[] Stratified<T>(IDataset<T> source, IReadOnlyList<int> labels, Random random, params double[] shares) {
+        if (labels.Count != source.Count) {
+            throw new ArgumentException($"There are {labels.Count} labels for {source.Count} items.", nameof(labels));
+        }
+        if (shares.Any(share => share < 0) || shares.Sum() > 1 + 1e-9) {
+            throw new ArgumentException("Shares must be positive and add up to at most 1.", nameof(shares));
+        }
+        List<int>[] parts = [.. shares.Select(_ => new List<int>())];
+        foreach (IGrouping<int, int> group in Enumerable.Range(0, labels.Count).GroupBy(index => labels[index]).OrderBy(group => group.Key)) {
+            int[] order = [.. group];
+            random.Shuffle(order);
+            double total = 0;
+            int start = 0;
+            for (int part = 0; part < shares.Length; part++) {
+                total += shares[part];
+                int end = (int) Math.Round(Math.Min(total, 1) * order.Length);
+                parts[part].AddRange(order[start..end]);
+                start = end;
+            }
+        }
+        return Array.ConvertAll(parts, part => {
+            int[] order = [.. part];
+            random.Shuffle(order);
+            return new Subset<T>(source, order);
+        });
+    }
+
     /// <summary>Cross-validation: every item is used for validation exactly once.</summary>
     /// <param name="source">Dataset to divide.</param>
     /// <param name="folds">Number of rounds.</param>
