@@ -4,8 +4,8 @@
 Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["spirals"] = ("                       small network on made-up points (seconds)", _ => SpiralSample.Run()),
     ["mnist"] = ("[data folder] [epochs]   CNN on handwritten digits (downloads 12 MB once)", ImageSamples.Mnist),
-    ["images"] = ("<folder> [size] [epochs] CNN on your own PNG or BMP files, one folder per class", ImageSamples.OwnImages),
-    ["table"] = ("<file.csv> <column>      predicts a category column from the numeric columns", TableSample.Run),
+    ["images"] = ("<folder> [size] [epochs] [top|last|path] CNN on your own images, one folder per class", ImageSamples.OwnImages),
+    ["table"] = ("<csv or tsv> <column>    predicts a category column from the numeric columns", TableSample.Run),
     ["gpt"] = ("[text file] [epochs]     small language model that writes letter by letter", GptSample.Run)
 };
 if (args.Length is 0 || !samples.TryGetValue(args[0], out (string Help, Action<string[]> Run) sample)) {

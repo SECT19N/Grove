@@ -32,14 +32,22 @@ static class ImageSamples {
     }
 
     /// <summary>Any folder with one subfolder of images per class.</summary>
-    /// <param name="arguments">Folder, and optionally the image size and the number of epochs.</param>
+    /// <param name="arguments">Folder, and optionally the image size, the number of epochs, and which folder names the class: top, last or path.</param>
     public static void OwnImages(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name a folder that has one subfolder of PNG or BMP files per class.");
+            throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
         }
         int size = arguments.Length > 1 ? int.Parse(arguments[1]) : 64, epochs = arguments.Length > 2 ? int.Parse(arguments[2]) : 20;
-        ImageFolder images = new(arguments[0]);
+        ImageFolder images = new(arguments[0], classOf: (arguments.Length > 3 ? arguments[3] : "top") switch {
+            "top" => ImageFolder.TopFolder,
+            "last" => ImageFolder.LastFolder,
+            "path" => ImageFolder.FolderPath,
+            string other => throw new ArgumentException($"'{other}' is not one of: top, last, path.")
+        });
         Console.WriteLine($"{images.Count} images in {images.Classes.Length} classes: {string.Join(", ", images.Classes)}");
+        if (images.Skipped.Count > 0) {
+            Console.WriteLine($"Warning: {images.Skipped.Count} images are not used, because of their format or place. The first one: {images.Skipped[0]}");
+        }
 
         // Only the training part is augmented. Validation images are just resized.
         Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.8, 0.2);

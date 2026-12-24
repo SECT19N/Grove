@@ -138,7 +138,7 @@ public class FileTests {
         Assert.Throws<InvalidDataException>(() => ImageFile.Decode(png[..^20]));
         png[45] ^= 1;
         Assert.Throws<InvalidDataException>(() => ImageFile.Decode(png));
-        Assert.Throws<NotSupportedException>(() => ImageFile.Decode([0xFF, 0xD8, 0xFF]));
+        Assert.Throws<InvalidDataException>(() => ImageFile.Decode([0xFF, 0xD8, 0xFF]));
         Assert.Throws<InvalidDataException>(() => ImageFile.Decode([1, 2, 3]));
     }
 

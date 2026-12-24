@@ -4,10 +4,10 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Reads PNG and BMP files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
+/// <summary>Reads JPEG, PNG and BMP files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
 public static class ImageFile {
     /// <summary>File endings that can be read.</summary>
-    public static readonly string[] Extensions = [".png", ".bmp"];
+    public static readonly string[] Extensions = [".jpg", ".jpeg", ".png", ".bmp"];
 
     static readonly byte[] PngSignature = [0x89, (byte) 'P', (byte) 'N', (byte) 'G', 0x0D, 0x0A, 0x1A, 0x0A];
     static readonly uint[] CrcTable = [.. Enumerable.Range(0, 256).Select(value => {
@@ -19,7 +19,7 @@ public static class ImageFile {
     })];
 
     /// <summary>Reads an image file.</summary>
-    /// <param name="path">A PNG or BMP file.</param>
+    /// <param name="path">A JPEG, PNG or BMP file. JPEG photos are turned the way the camera was held.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
     /// <returns>The image.</returns>
     public static Tensor Read(string path, int? channels = null) {
@@ -31,7 +31,7 @@ public static class ImageFile {
     }
 
     /// <summary>Reads an image from memory.</summary>
-    /// <param name="file">Contents of a PNG or BMP file.</param>
+    /// <param name="file">Contents of a JPEG, PNG or BMP file.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
     /// <returns>The image.</returns>
     public static Tensor Decode(byte[] file, int? channels = null) {
@@ -39,8 +39,8 @@ public static class ImageFile {
         try {
             pixels = file.AsSpan().StartsWith(PngSignature) ? DecodePng(file)
                    : file is [(byte) 'B', (byte) 'M', ..] ? DecodeBmp(file)
-                   : file is [0xFF, 0xD8, ..] ? throw new NotSupportedException("JPEG files are not supported. Convert the image to PNG.")
-                   : throw new InvalidDataException("This is neither a PNG nor a BMP file.");
+                   : file is [0xFF, 0xD8, ..] ? DecodeJpeg(file)
+                   : throw new InvalidDataException("This is not a JPEG, PNG or BMP file.");
         } catch (Exception error) when (error is ArgumentException or IndexOutOfRangeException or EndOfStreamException or OverflowException) {
             throw new InvalidDataException("The image file is damaged.", error);
         }
@@ -111,6 +111,11 @@ public static class ImageFile {
             }
         }
         return Tensor.FromArray(output, channels, pixels.Height, pixels.Width);
+    }
+
+    static Pixels DecodeJpeg(byte[] file) {
+        (float[] values, int channels, int height, int width) = JpegDecoder.Decode(file);
+        return new Pixels(values, channels, height, width);
     }
 
     static Pixels DecodePng(byte[] file) {
@@ -252,28 +257,51 @@ public static class ImageFile {
     }
 }
 
-/// <summary>Images sorted into one folder per class. The folder names are the class names.</summary>
+/// <summary>Images sorted into folders by class. The folder names are the class names.</summary>
 public sealed class ImageFolder : IDataset<Sample> {
+    static readonly string[] OtherFormats = [".webp", ".gif", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jfif", ".jp2", ".jxl", ".ico", ".svg"];
+
     private readonly (string Path, int Class)[] files;
     private readonly int channels;
 
     /// <summary>Finds the images. They are read when they are used.</summary>
-    /// <param name="folder">Folder that holds the class folders.</param>
+    /// <param name="folder">Folder that holds the class folders. They may have folders inside.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity.</param>
-    public ImageFolder(string folder, int channels = 3) {
+    /// <param name="classOf">Gets the path of an image inside the folder, such as "animals/cats/1.png", and returns its class, or null to leave it out.
+    /// Use <see cref="TopFolder"/>, <see cref="LastFolder"/>, <see cref="FolderPath"/> or your own function. Null means <see cref="TopFolder"/>.</param>
+    /// <param name="classes">Known class names in the wanted order, or null to collect them. Pass the classes of the training images when validation images have their own folder.</param>
+    public ImageFolder(string folder, int channels = 3, Func<string, string?>? classOf = null, IReadOnlyList<string>? classes = null) {
         this.channels = channels;
-        string[] classFolders = [.. Directory.GetDirectories(folder).Order(StringComparer.Ordinal)];
-        Classes = Array.ConvertAll(classFolders, path => Path.GetFileName(path));
-        files = [.. classFolders.SelectMany((path, index) => Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
-            .Where(file => ImageFile.Extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
-            .Order(StringComparer.Ordinal).Select(file => (file, index)))];
-        if (files.Length is 0) {
-            throw new ArgumentException($"No PNG or BMP files in the class folders of {folder}.", nameof(folder));
+        classOf ??= TopFolder;
+        List<(string Path, string Class)> found = [];
+        List<string> skipped = [];
+        foreach (string path in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)) {
+            string extension = Path.GetExtension(path);
+            bool readable = ImageFile.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+            if (!readable && !OtherFormats.Contains(extension, StringComparer.OrdinalIgnoreCase)) {
+                continue;                               // not an image at all
+            }
+            if (readable && classOf(Path.GetRelativePath(folder, path).Replace('\\', '/')) is string name) {
+                found.Add((path, name));
+            } else {
+                skipped.Add(path);
+            }
         }
+        if (found.Count is 0) {
+            throw new ArgumentException($"No JPEG, PNG or BMP files in the class folders of {folder}." + (skipped.Count > 0 ? $" {skipped.Count} other images were skipped." : ""), nameof(folder));
+        }
+        Classes = classes is null ? [.. found.Select(file => file.Class).Distinct().Order(StringComparer.Ordinal)] : [.. classes];
+        Dictionary<string, int> ids = Classes.Index().ToDictionary(entry => entry.Item, entry => entry.Index);
+        files = [.. found.Select(file => (file.Path, ids.TryGetValue(file.Class, out int id) ? id
+            : throw new ArgumentException($"{file.Path} has the class '{file.Class}', which is not one of: {string.Join(", ", Classes)}.", nameof(classes)))).OrderBy(file => file.Item2)];
+        Skipped = skipped;
     }
 
     /// <summary>Class names. A target of 2 means the third name.</summary>
     public string[] Classes { get; }
+
+    /// <summary>Images that are not used, because Grove cannot read their format or they have no class. Worth a look before training.</summary>
+    public IReadOnlyList<string> Skipped { get; }
 
     /// <summary>Class of each image, for samplers.</summary>
     public int[] Labels => Array.ConvertAll(files, file => file.Class);
@@ -283,4 +311,19 @@ public sealed class ImageFolder : IDataset<Sample> {
 
     /// <inheritdoc/>
     public Sample this[int index] => new(ImageFile.Read(files[index].Path, channels), Tensor.Full(files[index].Class));
+
+    /// <summary>Uses the outermost folder: "animals/cats/1.png" is "animals".</summary>
+    /// <param name="path">Path of an image, with / between the folders.</param>
+    /// <returns>The class, or null for images outside any folder.</returns>
+    public static string? TopFolder(string path) => path.Contains('/') ? path[..path.IndexOf('/')] : null;
+
+    /// <summary>Uses the innermost folder: "animals/cats/1.png" is "cats". Folders with the same name become one class.</summary>
+    /// <param name="path">Path of an image, with / between the folders.</param>
+    /// <returns>The class, or null for images outside any folder.</returns>
+    public static string? LastFolder(string path) => path.Split('/') is [.., string folder, _] ? folder : null;
+
+    /// <summary>Uses all folders: "animals/cats/1.png" is "animals/cats".</summary>
+    /// <param name="path">Path of an image, with / between the folders.</param>
+    /// <returns>The class, or null for images outside any folder.</returns>
+    public static string? FolderPath(string path) => path.Contains('/') ? path[..path.LastIndexOf('/')] : null;
 }
