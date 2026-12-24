@@ -31,7 +31,7 @@ static class GptSample {
         Gpt model = new(tokenizer.VocabularySize, new TransformerOptions { Features = 96, Heads = 4, Layers = 3, MaxLength = 128, Dropout = 0.1f }, modern: true);
         Console.WriteLine($"{tokens.Length} characters, {tokenizer.VocabularySize} different tokens. Pure guessing has a loss of {Math.Log(tokenizer.VocabularySize):F2}.");
         Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(0.002f), new TrainingOptions {
-            Epochs = epochs, ClipNorm = 1, Schedule = Schedulers.WarmupCosine(0.002, 50, 0.0002), Callbacks = [new PrintProgress()]
+            Epochs = epochs, ClipNorm = 1, Schedule = Schedulers.WarmupCosine(0.002, 50, 0.0002), Callbacks = [new ProgressBar()]
         });
         trainer.Fit(new DataLoader(training, 32, shuffle: true, dropLast: training.Count > 32), new DataLoader(validation, 32));
 

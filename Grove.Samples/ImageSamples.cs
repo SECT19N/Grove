@@ -23,10 +23,10 @@ static class ImageSamples {
 
         Tensor.Seed(1);
         Module model = Networks.LeNet(10);
-        Console.WriteLine(ModelSummary.Create(model, Tensor.Zeros(1, 1, 28, 28)));
+        Console.WriteLine(model.Summary(Tensor.Zeros(1, 1, 28, 28)));
         DataLoader loader = new(training, 64, shuffle: true, transform: new RandomCrop(28, 28, Border: 2).OnInput(), workers: 4);
         Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
-            Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.002, 200), Metrics = [new Accuracy()], Callbacks = [new PrintProgress()]
+            Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.002, 200), Metrics = [new Accuracy()], Callbacks = [new ProgressBar()]
         });
         trainer.Fit(loader, new DataLoader(test, 256, workers: 4));
     }
@@ -64,7 +64,7 @@ static class ImageSamples {
         ConfusionMetric f1 = ConfusionMetric.MacroF1(images.Classes.Length);
         Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(), new TrainingOptions {
             Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.003, training.BatchCount), Metrics = [new Accuracy(), f1],
-            Callbacks = [new PrintProgress(), new SaveBest(best, "accuracy", higherIsBetter: true)]
+            Callbacks = [new ProgressBar(), new SaveBest(best, "accuracy", higherIsBetter: true)]
         });
         trainer.Fit(training, validation);
         Checkpoint.Load(best, model);

@@ -24,6 +24,15 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 - [ ] Save the network structure together with the weights, so loading needs no code.
 - [ ] Fine-tuning helper: load weights, replace the last layer, freeze the rest.
 
+## Training
+
+- [ ] Learning rate finder: a short run with a rising rate that suggests a starting value.
+- [ ] Search over settings, such as rate, batch size and layer sizes.
+- [ ] Models with several inputs or outputs in `Trainer`.
+- [ ] Load published weights, such as ResNet trained on ImageNet, by mapping their names to ours.
+- [ ] Checkpoints within long epochs, and keeping the last few files.
+- [ ] Show output shapes of the inner parts in `model.Summary()`.
+
 ## Speed
 
 - [ ] Reuse memory between training steps, mostly for transformers.

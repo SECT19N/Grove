@@ -58,7 +58,7 @@ Module model = Networks.Cnn(images.Classes.Length);
 Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(0.003f), new TrainingOptions {
     Epochs = 20,
     Metrics = [new Accuracy()],
-    Callbacks = [new PrintProgress(), new SaveBest("best.safetensors", "accuracy", higherIsBetter: true)]
+    Callbacks = [new ProgressBar(), new SaveBest("best.safetensors", "accuracy", higherIsBetter: true)]
 });
 trainer.Fit(training, validation);
 
@@ -66,8 +66,8 @@ trainer.Fit(training, validation);
 Module loaded = Networks.Cnn(images.Classes.Length);
 loaded.Build(Tensor.Zeros(1, 3, 64, 64));
 Checkpoint.Load("best.safetensors", loaded);
-Trainer tester = new(loaded, new CrossEntropyLoss(), new AdamW());
-Console.WriteLine($"Test loss: {tester.Evaluate(test):F3}");
+Trainer tester = new(loaded, new CrossEntropyLoss(), new AdamW(), new TrainingOptions { Metrics = [new Accuracy()] });
+Console.WriteLine($"Test data: {tester.Test(test)}");
 
 Tensor photo = plain.Apply(ImageFile.Read("photo.png", channels: 3), new Random());
 int best = (int) tester.Predict(photo.Unsqueeze(0)).Argmax(1).Item();
@@ -97,6 +97,34 @@ Things worth knowing:
 - Augmentation belongs on the training loader only. The validation loader should show the real images.
 - Images are `[batch, channels, height, width]` with values from 0 to 1. Class targets are plain numbers: 0, 1, 2 and so on.
 - Networks return raw scores. The losses apply softmax or sigmoid themselves.
+
+## Watching the training
+
+`ProgressBar` shows a moving bar and leaves one line per epoch. Both can be changed:
+
+```csharp
+new ProgressBar {
+    Parts = [Show.Loss, Show.Score("accuracy"), Show.LearningRate, Show.TimeLeft, progress => $"step {progress.Trainer.Step}"],
+    EpochLine = result => $"{result.Epoch}: {result.Metrics["accuracy"]:P1}"
+}
+```
+
+Useful companions in `TrainingOptions`:
+
+```csharp
+ClipNorm = 1,
+Schedule = Schedulers.WithWarmup(200, (step, total) => 0.001),                  // warm up, then stay
+CheckpointPath = "run.safetensors", Resume = true,                               // continue after a stop
+Metrics = [new Accuracy(), ConfusionMetric.MacroF1(classCount), new FunctionMetric("error", (prediction, target) => (prediction - target).Abs())],
+Callbacks = [
+    new ProgressBar(),
+    new LowerRateOnPlateau(factor: 0.5f, patience: 3),
+    new EarlyStopping(patience: 8, restoreBest: true),
+    new CsvLog("history.csv")
+]
+```
+
+`Console.WriteLine(model.Summary(sample))` prints a table of all layers with shapes, weights and times. It needs `using Grove.Diagnostics;`.
 
 ## Your own tables
 
