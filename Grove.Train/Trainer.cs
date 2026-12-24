@@ -26,7 +26,7 @@ public sealed record TrainingOptions {
     /// <summary>Learning rate for each update, or null to keep the rate of the optimizer.</summary>
     public LearningRateSchedule? Schedule { get; init; }
 
-    /// <summary>Scores to report. They use the validation data if there is any, and the training data otherwise.</summary>
+    /// <summary>Scores to report, for the validation data and also for the training data as it was seen while learning.</summary>
     public IReadOnlyList<Metric> Metrics { get; init; } = [];
 
     /// <summary>Extra actions during training.</summary>
@@ -46,17 +46,29 @@ public sealed record TrainingOptions {
 /// <param name="Epoch">Number of the epoch, from 1.</param>
 /// <param name="TrainingLoss">Mean loss while training.</param>
 /// <param name="ValidationLoss">Mean loss on the validation data, or null without any.</param>
-/// <param name="Metrics">Scores by name.</param>
+/// <param name="Metrics">Scores by name, of the validation data if there is any.</param>
 /// <param name="LearningRate">Rate of the last update.</param>
 /// <param name="Duration">Time spent.</param>
 public sealed record EpochResult(int Epoch, double TrainingLoss, double? ValidationLoss, IReadOnlyDictionary<string, double> Metrics,
                                  double LearningRate, TimeSpan Duration) {
+    /// <summary>Scores of the training data by name. If they are much better than those of the validation data, the model learns by heart.</summary>
+    public IReadOnlyDictionary<string, double> TrainingMetrics { get; init; } = new Dictionary<string, double>();
+
     /// <summary>Looks up a value.</summary>
     /// <param name="metric">Name of a metric, or null for the validation loss, or the training loss without validation data.</param>
     /// <returns>The value.</returns>
     public double Value(string? metric) => metric is null ? ValidationLoss ?? TrainingLoss
         : Metrics.TryGetValue(metric, out double value) ? value
         : throw new ArgumentException($"There is no metric '{metric}'. Metrics: {string.Join(", ", Metrics.Keys)}.", nameof(metric));
+}
+
+/// <summary>How good a model is on some data.</summary>
+/// <param name="Loss">Mean loss.</param>
+/// <param name="Metrics">Scores by name.</param>
+public sealed record TestResult(double Loss, IReadOnlyDictionary<string, double> Metrics) {
+    /// <inheritdoc/>
+    public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"loss {Loss:F4}")
+        + string.Concat(Metrics.Select(entry => string.Create(CultureInfo.InvariantCulture, $"  {entry.Key} {entry.Value:F4}")));
 }
 
 /// <summary>Trains a model on batches.</summary>
@@ -90,6 +102,15 @@ public sealed class Trainer {
     /// <summary>Updates in the whole run.</summary>
     public int TotalSteps { get; private set; }
 
+    /// <summary>Joint size of all gradients at the last update, before clipping. Null without <see cref="TrainingOptions.ClipNorm"/>.</summary>
+    public float? GradientNorm { get; private set; }
+
+    /// <summary>Multiplier on top of <see cref="TrainingOptions.Schedule"/>. <see cref="LowerRateOnPlateau"/> lowers it.</summary>
+    public float RateFactor { get; set; } = 1;
+
+    /// <summary>True if a schedule sets the learning rate before each update.</summary>
+    internal bool HasSchedule => options.Schedule is not null;
+
     /// <summary>Callbacks set this to end training after the current epoch.</summary>
     public bool StopRequested { get; set; }
 
@@ -106,30 +127,40 @@ public sealed class Trainer {
         TotalSteps = options.Epochs * updatesPerEpoch;
         Step = 0;
         StopRequested = false;
+        RateFactor = 1;
+        GradientNorm = null;
         average.Clear();
         int firstEpoch = options.Resume && File.Exists(options.CheckpointPath) ? Restore(options.CheckpointPath, training) : 0;
         List<EpochResult> history = [];
         foreach (Callback callback in options.Callbacks) {
             callback.OnStart(this, firstEpoch);
         }
-        for (int epoch = firstEpoch; epoch < options.Epochs && !StopRequested; epoch++) {
-            Stopwatch clock = Stopwatch.StartNew();
-            training.Epoch = epoch;                              // the same order again after resuming
-            if (validation is not null) {
-                validation.Epoch = epoch;
-            }
-            double trainingLoss = RunEpoch(training, measure: validation is null, cancellation);
-            WithAverage(() => {
-                double? validationLoss = validation is null ? null : Evaluate(validation, cancellation);
-                Dictionary<string, double> scores = options.Metrics.ToDictionary(metric => metric.Name, metric => metric.Compute());
-                EpochResult result = new(epoch + 1, trainingLoss, validationLoss, scores, Optimizer.LearningRate, clock.Elapsed);
-                history.Add(result);
-                foreach (Callback callback in options.Callbacks) {
-                    callback.OnEpochEnd(this, result);
+        try {
+            for (int epoch = firstEpoch; epoch < options.Epochs && !StopRequested; epoch++) {
+                Stopwatch clock = Stopwatch.StartNew();
+                training.Epoch = epoch;                              // the same order again after resuming
+                if (validation is not null) {
+                    validation.Epoch = epoch;
                 }
-            });
-            if (options.CheckpointPath is not null) {
-                Store(options.CheckpointPath, epoch + 1);
+                double trainingLoss = RunEpoch(training, epoch + 1, cancellation);
+                Dictionary<string, double> trainingScores = Scores();
+                WithAverage(() => {
+                    double? validationLoss = validation is null ? null : Measure(validation, epoch + 1, cancellation);
+                    EpochResult result = new(epoch + 1, trainingLoss, validationLoss, validation is null ? trainingScores : Scores(), Optimizer.LearningRate, clock.Elapsed) {
+                        TrainingMetrics = trainingScores
+                    };
+                    history.Add(result);
+                    foreach (Callback callback in options.Callbacks) {
+                        callback.OnEpochEnd(this, result);
+                    }
+                });
+                if (options.CheckpointPath is not null) {
+                    Store(options.CheckpointPath, epoch + 1);
+                }
+            }
+        } finally {
+            foreach (Callback callback in options.Callbacks) {
+                callback.OnEnd(this);
             }
         }
         return history;
@@ -139,25 +170,53 @@ public sealed class Trainer {
     /// <param name="data">Batches to check.</param>
     /// <param name="cancellation">Stops between two batches.</param>
     /// <returns>The mean loss. Read the scores from the metrics.</returns>
-    public double Evaluate(DataLoader data, CancellationToken cancellation = default) {
+    public double Evaluate(DataLoader data, CancellationToken cancellation = default) => Measure(data, null, cancellation);
+
+    /// <summary>Measures the finished model on data that played no part in training or in any choice. Do it once, at the very end.</summary>
+    /// <param name="data">Test batches.</param>
+    /// <param name="cancellation">Stops between two batches.</param>
+    /// <returns>Loss and scores.</returns>
+    public TestResult Test(DataLoader data, CancellationToken cancellation = default) => new(Measure(data, null, cancellation), Scores());
+
+    /// <summary>Value of a metric for the batches seen since the current pass over the data began.</summary>
+    /// <param name="metric">Name of the metric.</param>
+    /// <returns>The score so far.</returns>
+    public double CurrentScore(string metric) => (options.Metrics.FirstOrDefault(entry => entry.Name == metric)
+        ?? throw new ArgumentException($"There is no metric '{metric}'. Metrics: {string.Join(", ", options.Metrics.Select(entry => entry.Name))}.", nameof(metric))).Compute();
+
+    private Dictionary<string, double> Scores() => options.Metrics.ToDictionary(metric => metric.Name, metric => metric.Compute());
+
+    /// <summary>Checks a dataset. With an epoch number, the callbacks hear about every batch.</summary>
+    private double Measure(DataLoader data, int? epoch, CancellationToken cancellation) {
         foreach (Metric metric in options.Metrics) {
             metric.Reset();
         }
         return InEvaluation(() => {
+            Stopwatch clock = Stopwatch.StartNew();
             double sum = 0;
-            int samples = 0;
+            int samples = 0, index = 0;
             foreach (Sample batch in data) {
                 cancellation.ThrowIfCancellationRequested();
                 Tensor prediction = Model.Forward(batch.Input);
                 int size = batch.Input.Size(0);
                 sum += loss.Compute(prediction, batch.Target).Item() * size;
                 samples += size;
+                index++;
                 foreach (Metric metric in options.Metrics) {
                     metric.Update(prediction, batch.Target);
+                }
+                if (epoch is int number) {
+                    Report(new BatchProgress(this, number, options.Epochs, true, index, data.BatchCount, sum / samples, clock.Elapsed));
                 }
             }
             return sum / samples;
         });
+    }
+
+    private void Report(BatchProgress progress) {
+        foreach (Callback callback in options.Callbacks) {
+            callback.OnBatch(progress);
+        }
     }
 
     /// <summary>Runs the model without learning.</summary>
@@ -177,11 +236,12 @@ public sealed class Trainer {
         }
     }
 
-    private double RunEpoch(DataLoader training, bool measure, CancellationToken cancellation) {
+    private double RunEpoch(DataLoader training, int epoch, CancellationToken cancellation) {
         foreach (Metric metric in options.Metrics) {
             metric.Reset();
         }
         Model.SetTraining(true);
+        Stopwatch clock = Stopwatch.StartNew();
         double sum = 0;
         int samples = 0, index = 0, groupSize = 1;
         foreach (Sample batch in training) {
@@ -199,15 +259,14 @@ public sealed class Trainer {
             (value / groupSize).Backward();
             sum += (double) number * batch.Input.Size(0);
             samples += batch.Input.Size(0);
-            if (measure) {
-                foreach (Metric metric in options.Metrics) {
-                    metric.Update(prediction.Detach(), batch.Target);
-                }
+            foreach (Metric metric in options.Metrics) {
+                metric.Update(prediction.Detach(), batch.Target);
             }
             index++;
             if (index % options.AccumulationSteps is 0 || index == training.BatchCount) {
                 UpdateWeights();
             }
+            Report(new BatchProgress(this, epoch, options.Epochs, false, index, training.BatchCount, sum / samples, clock.Elapsed));
         }
         Model.ZeroGrad();
         return sum / samples;
@@ -216,10 +275,10 @@ public sealed class Trainer {
     private void UpdateWeights() {
         Parameter[] parameters = [.. Model.Parameters().Where(parameter => parameter.Grad is not null)];
         if (options.ClipNorm is float limit) {
-            Gradients.ClipGradNorm(parameters, limit);
+            GradientNorm = Gradients.ClipGradNorm(parameters, limit);
         }
         if (options.Schedule is not null) {
-            Optimizer.LearningRate = (float) options.Schedule(Step, TotalSteps);
+            Optimizer.LearningRate = (float) options.Schedule(Step, TotalSteps) * RateFactor;
         }
         Optimizer.Step(parameters);
         Step++;
@@ -263,6 +322,7 @@ public sealed class Trainer {
             ["epoch"] = finishedEpochs.ToString(CultureInfo.InvariantCulture),
             ["step"] = Step.ToString(CultureInfo.InvariantCulture),
             ["learningRate"] = Optimizer.LearningRate.ToString("R", CultureInfo.InvariantCulture),
+            ["rateFactor"] = RateFactor.ToString("R", CultureInfo.InvariantCulture),
             ["stopped"] = StopRequested.ToString()
         };
         for (int i = 0; i < options.Callbacks.Count; i++) {
@@ -288,6 +348,7 @@ public sealed class Trainer {
         }
         Step = int.Parse(state["step"], CultureInfo.InvariantCulture);
         Optimizer.LearningRate = float.Parse(state["learningRate"], CultureInfo.InvariantCulture);
+        RateFactor = float.Parse(state.GetValueOrDefault("rateFactor", "1"), CultureInfo.InvariantCulture);
         StopRequested = bool.Parse(state["stopped"]);
         return int.Parse(state["epoch"], CultureInfo.InvariantCulture);
     }

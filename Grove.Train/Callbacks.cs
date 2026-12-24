@@ -2,6 +2,7 @@ using System.Globalization;
 using Grove.Core;
 using Grove.IO;
 using Grove.Optim;
+using Buffer = Grove.Core.Buffer;
 
 namespace Grove.Train;
 
@@ -15,6 +16,14 @@ public abstract class Callback {
     /// <summary>Called after each update of the weights.</summary>
     /// <param name="trainer">The running trainer.</param>
     public virtual void OnStep(Trainer trainer) { }
+
+    /// <summary>Called after each batch, also while the validation data is checked.</summary>
+    /// <param name="progress">Where the epoch stands.</param>
+    public virtual void OnBatch(BatchProgress progress) { }
+
+    /// <summary>Called once when training ends, also after an error or a cancellation.</summary>
+    /// <param name="trainer">The running trainer.</param>
+    public virtual void OnEnd(Trainer trainer) { }
 
     /// <summary>Called after each epoch. If weights are averaged, the model holds the average now.</summary>
     /// <param name="trainer">The running trainer.</param>
@@ -83,17 +92,40 @@ public abstract class BestValueCallback : Callback {
 /// <summary>Ends training when a value stops getting better.</summary>
 public sealed class EarlyStopping : BestValueCallback {
     private readonly int patience;
+    private readonly bool restoreBest;
+    private (Parameter Weight, Tensor Value)[] bestWeights = [];
+    private (Buffer Buffer, Tensor Value)[] bestBuffers = [];
 
     /// <summary>Creates the callback.</summary>
     /// <param name="patience">Epochs in a row without a better value that are tolerated.</param>
     /// <param name="metric">Name of a metric, or null for the loss.</param>
     /// <param name="higherIsBetter">True for scores such as accuracy.</param>
     /// <param name="smallestChange">Smaller changes do not count as better.</param>
-    public EarlyStopping(int patience = 5, string? metric = null, bool higherIsBetter = false, double smallestChange = 0)
-        : base(metric, higherIsBetter, smallestChange) => this.patience = patience;
+    /// <param name="restoreBest">Give the model the weights of its best epoch when training ends. They are kept in memory, so after resuming only later epochs count.</param>
+    public EarlyStopping(int patience = 5, string? metric = null, bool higherIsBetter = false, double smallestChange = 0, bool restoreBest = false)
+        : base(metric, higherIsBetter, smallestChange) {
+        this.patience = patience;
+        this.restoreBest = restoreBest;
+    }
 
     /// <inheritdoc/>
-    private protected override void OnValue(Trainer trainer, bool isBetter, ref int badEpochs) => trainer.StopRequested |= badEpochs > patience;
+    private protected override void OnValue(Trainer trainer, bool isBetter, ref int badEpochs) {
+        trainer.StopRequested |= badEpochs > patience;
+        if (isBetter && restoreBest) {
+            bestWeights = [.. trainer.Model.Parameters().Select(weight => (weight, weight.Value))];
+            bestBuffers = [.. trainer.Model.NamedBuffers().Select(entry => (entry.Value, entry.Value.Value))];
+        }
+    }
+
+    /// <inheritdoc/>
+    public override void OnEnd(Trainer trainer) {
+        foreach ((Parameter weight, Tensor value) in bestWeights) {
+            weight.Value = value;
+        }
+        foreach ((Buffer buffer, Tensor value) in bestBuffers) {
+            buffer.Value = value;
+        }
+    }
 }
 
 /// <summary>Saves the model whenever a value gets better.</summary>
@@ -114,7 +146,7 @@ public sealed class SaveBest : BestValueCallback {
     }
 }
 
-/// <summary>Lowers the learning rate when a value stops getting better. Do not combine it with a schedule.</summary>
+/// <summary>Lowers the learning rate when a value stops getting better. It also works on top of a schedule, for example after a warm-up.</summary>
 public sealed class LowerRateOnPlateau : BestValueCallback {
     private readonly float factor;
     private readonly int patience;
@@ -136,26 +168,31 @@ public sealed class LowerRateOnPlateau : BestValueCallback {
     /// <inheritdoc/>
     private protected override void OnValue(Trainer trainer, bool isBetter, ref int badEpochs) {
         if (badEpochs > patience) {
-            trainer.Optimizer.LearningRate = MathF.Max(lowestRate, trainer.Optimizer.LearningRate * factor);
+            float rate = trainer.Optimizer.LearningRate, lower = MathF.Max(MathF.Min(rate, lowestRate), rate * factor);
+            if (trainer.HasSchedule && rate > 0) {
+                trainer.RateFactor *= lower / rate;
+            }
+            trainer.Optimizer.LearningRate = lower;
             badEpochs = 0;
         }
     }
 }
 
-/// <summary>Prints one line per epoch.</summary>
+/// <summary>Prints one line per epoch. <see cref="ProgressBar"/> also shows what happens in between.</summary>
 public sealed class PrintProgress : Callback {
     private readonly TextWriter output;
+    private readonly Func<EpochResult, string> line;
 
     /// <summary>Creates the callback.</summary>
     /// <param name="output">Where to print, or null for the console.</param>
-    public PrintProgress(TextWriter? output = null) => this.output = output ?? Console.Out;
+    /// <param name="line">Turns a result into text, or null for <see cref="Show.Epoch"/>.</param>
+    public PrintProgress(TextWriter? output = null, Func<EpochResult, string>? line = null) {
+        this.output = output ?? Console.Out;
+        this.line = line ?? Show.Epoch;
+    }
 
     /// <inheritdoc/>
-    public override void OnEpochEnd(Trainer trainer, EpochResult result) {
-        string validation = result.ValidationLoss is double loss ? string.Create(CultureInfo.InvariantCulture, $"  validation {loss:F4}") : "";
-        string scores = string.Concat(result.Metrics.Select(entry => string.Create(CultureInfo.InvariantCulture, $"  {entry.Key} {entry.Value:F4}")));
-        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"epoch {result.Epoch}  loss {result.TrainingLoss:F4}{validation}{scores}  {result.Duration.TotalSeconds:F1} s"));
-    }
+    public override void OnEpochEnd(Trainer trainer, EpochResult result) => output.WriteLine(line(result));
 }
 
 /// <summary>Writes one row per epoch to a CSV file.</summary>
@@ -176,9 +213,9 @@ public sealed class CsvLog : Callback {
     /// <inheritdoc/>
     public override void OnEpochEnd(Trainer trainer, EpochResult result) {
         if (!File.Exists(path)) {
-            File.WriteAllText(path, string.Join(',', (string[]) ["epoch", "loss", "validation", "rate", "seconds", .. result.Metrics.Keys]) + "\n");
+            File.WriteAllText(path, string.Join(',', (string[]) ["epoch", "loss", "validation", "rate", "seconds", .. result.Metrics.Keys, .. result.TrainingMetrics.Keys.Select(name => "training " + name)]) + "\n");
         }
-        double[] values = [result.Epoch, result.TrainingLoss, result.ValidationLoss ?? double.NaN, result.LearningRate, result.Duration.TotalSeconds, .. result.Metrics.Values];
+        double[] values = [result.Epoch, result.TrainingLoss, result.ValidationLoss ?? double.NaN, result.LearningRate, result.Duration.TotalSeconds, .. result.Metrics.Values, .. result.TrainingMetrics.Values];
         File.AppendAllText(path, string.Join(',', values.Select(value => double.IsNaN(value) ? "" : value.ToString(CultureInfo.InvariantCulture))) + "\n");
     }
 }
