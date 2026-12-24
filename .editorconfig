@@ -1,0 +1,26 @@
+root = true
+
+[*.cs]
+# braces stay on the same line
+csharp_new_line_before_open_brace = none
+csharp_new_line_before_else = false
+csharp_new_line_before_catch = false
+csharp_new_line_before_finally = false
+
+# write types out instead of var
+csharp_style_var_for_built_in_types = false:warning
+csharp_style_var_when_type_is_apparent = false:warning
+csharp_style_var_elsewhere = false:warning
+
+# new() when the type is already written
+csharp_style_implicit_object_creation_when_type_is_apparent = true:warning
+
+# [ ] for collections
+dotnet_style_prefer_collection_expression = when_types_exactly_match:warning
+
+# braces around every if and loop body
+csharp_prefer_braces = true:warning
+
+# is / is not for comparisons with constants and null
+csharp_style_prefer_not_pattern = true:warning
+csharp_style_prefer_pattern_matching = true:suggestion
