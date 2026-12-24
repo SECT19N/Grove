@@ -20,6 +20,20 @@ public class DiagnosticsTests {
         Assert.True(model.IsTraining);
     }
 
+    /// <summary>Parts of other modules are listed below them, down to the wanted level.</summary>
+    [Fact]
+    public void SummaryOfNestedModules() {
+        Module model = new Sequential(new ResidualBlock(4), new GlobalAvgPool());
+        Tensor sample = Tensor.Randn(1, 4, 8, 8);
+        Assert.Equal(["0", "1"], model.Summary(sample, depth: 0).Layers.Select(layer => layer.Name));
+        ModelSummary summary = model.Summary(sample);
+        LayerRow[] parts = [.. summary.Layers.Where(layer => layer.Depth is 1)];
+        Assert.NotEmpty(parts);
+        Assert.All(parts, part => Assert.StartsWith("0.", part.Name));
+        Assert.Equal(summary.Layers[0].Parameters, parts.Sum(part => part.Parameters));
+        Assert.Contains("\n  0.", summary.ToString());
+    }
+
     /// <summary>The first layer that produces undefined numbers is named.</summary>
     [Fact]
     public void FindsBrokenLayer() {

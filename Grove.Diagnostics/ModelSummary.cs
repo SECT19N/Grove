@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Grove.Core;
 using Grove.Nn;
@@ -12,7 +13,10 @@ namespace Grove.Diagnostics;
 /// <param name="Parameters">Number of weights.</param>
 /// <param name="Time">Duration of the run.</param>
 /// <param name="IsFinite">False if the output holds infinite or undefined numbers.</param>
-public sealed record LayerRow(string Name, string Type, int[] OutputShape, long Parameters, TimeSpan Time, bool IsFinite);
+public sealed record LayerRow(string Name, string Type, int[] OutputShape, long Parameters, TimeSpan Time, bool IsFinite) {
+    /// <summary>0 for a layer that was run and measured. Above 0 for a part inside such a layer, for which only the weights are known.</summary>
+    public int Depth { get; init; }
+}
 
 /// <summary>Shows what is inside a model: shapes, weights and time per layer.</summary>
 public sealed class ModelSummary {
@@ -22,7 +26,7 @@ public sealed class ModelSummary {
         TrainableCount = trainable;
     }
 
-    /// <summary>All layers in order. Chains of layers are listed one by one, and other modules as one row.</summary>
+    /// <summary>All layers in order. Chains of layers are listed one by one. Other modules have one row, followed by their parts.</summary>
     public IReadOnlyList<LayerRow> Layers { get; }
 
     /// <summary>Number of all weights.</summary>
@@ -37,15 +41,16 @@ public sealed class ModelSummary {
     /// <summary>Runs a model in evaluation mode and looks at each layer.</summary>
     /// <param name="model">Model to look at.</param>
     /// <param name="sampleInput">Any input of the right shape.</param>
+    /// <param name="depth">Levels of parts to list inside modules that are not simple chains. 0 lists none.</param>
     /// <returns>The summary.</returns>
-    public static ModelSummary Create(Module model, Tensor sampleInput) {
+    public static ModelSummary Create(Module model, Tensor sampleInput, int depth = 1) {
         model.Build(sampleInput);                                // creates missing weights and warms up the code for fair times
         bool wasTraining = model.IsTraining;
         model.SetTraining(false);
         List<LayerRow> rows = [];
         try {
             using IDisposable pause = Autograd.NoGrad();
-            Visit(model, "", sampleInput, rows);
+            Visit(model, "", sampleInput, depth, rows);
         } finally {
             model.SetTraining(wasTraining);
         }
@@ -55,19 +60,20 @@ public sealed class ModelSummary {
     /// <inheritdoc/>
     public override string ToString() {
         string[][] cells = [["Layer", "Type", "Output", "Weights", "ms"], .. Layers.Select(layer => (string[]) [
-            layer.Name, layer.Type, $"[{string.Join(", ", layer.OutputShape)}]", $"{layer.Parameters:N0}", $"{layer.Time.TotalMilliseconds:F2}"])];
+            new string(' ', 2 * layer.Depth) + (layer.Name.Length is 0 ? "model" : layer.Name), layer.Type, layer.Depth is 0 ? $"[{string.Join(", ", layer.OutputShape)}]" : "",
+            layer.Parameters.ToString("N0", CultureInfo.InvariantCulture), layer.Depth is 0 ? layer.Time.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture) : ""])];
         int[] widths = [.. Enumerable.Range(0, 5).Select(column => cells.Max(row => row[column].Length))];
         StringBuilder text = new();
         foreach (string[] row in cells) {
             text.AppendLine($"{row[0].PadRight(widths[0])}  {row[1].PadRight(widths[1])}  {row[2].PadRight(widths[2])}  {row[3].PadLeft(widths[3])}  {row[4].PadLeft(widths[4])}");
         }
-        return text.Append($"{ParameterCount:N0} weights, {TrainableCount:N0} trainable, {ParameterCount * 4 / 1048576.0:F1} MB").ToString();
+        return text.Append(string.Create(CultureInfo.InvariantCulture, $"{ParameterCount:N0} weights, {TrainableCount:N0} trainable, {ParameterCount * 4 / 1048576.0:F1} MB")).ToString();
     }
 
-    private static Tensor Visit(Module module, string name, Tensor input, List<LayerRow> rows) {
+    private static Tensor Visit(Module module, string name, Tensor input, int depth, List<LayerRow> rows) {
         if (module is Sequential) {
             foreach ((string childName, Module child) in module.Children) {
-                input = Visit(child, name.Length is 0 ? childName : $"{name}.{childName}", input, rows);
+                input = Visit(child, Join(name, childName), input, depth, rows);
             }
             return input;
         }
@@ -75,10 +81,35 @@ public sealed class ModelSummary {
         Tensor output = module.Forward(input);
         clock.Stop();
         rows.Add(new LayerRow(name, module.GetType().Name, output.Shape, Count(module.Parameters()), clock.Elapsed, Numbers.AreFinite(output)));
+        ListParts(module, name, 1, depth, rows);
         return output;
     }
 
+    /// <summary>Lists what is inside a module. Its parts are not run one by one, because only the module knows how they are connected.</summary>
+    private static void ListParts(Module module, string name, int level, int depth, List<LayerRow> rows) {
+        if (level > depth) {
+            return;
+        }
+        foreach ((string childName, Module child) in module.Children) {
+            string full = Join(name, childName);
+            rows.Add(new LayerRow(full, child.GetType().Name, [], Count(child.Parameters()), TimeSpan.Zero, true) { Depth = level });
+            ListParts(child, full, level + 1, depth, rows);
+        }
+    }
+
+    private static string Join(string name, string childName) => name.Length is 0 ? childName : $"{name}.{childName}";
+
     private static long Count(IEnumerable<Parameter> parameters) => parameters.Sum(parameter => parameter.Value.Shape.Aggregate(1L, (product, size) => product * size));
+}
+
+/// <summary>Short forms on models.</summary>
+public static class ModuleReports {
+    /// <summary>Lists the layers with their shapes, weights and times. Print the result to see the table.</summary>
+    /// <param name="model">Model to look at.</param>
+    /// <param name="sampleInput">Any input of the right shape.</param>
+    /// <param name="depth">Levels of parts to list inside modules that are not simple chains.</param>
+    /// <returns>The summary.</returns>
+    public static ModelSummary Summary(this Module model, Tensor sampleInput, int depth = 1) => ModelSummary.Create(model, sampleInput, depth);
 }
 
 /// <summary>State of one weight tensor and its gradient.</summary>
