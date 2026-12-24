@@ -8,6 +8,7 @@
   <Project Path="Grove.Core.Tests/Grove.Core.Tests.csproj" />
   <Project Path="Grove.Data.Tests/Grove.Data.Tests.csproj" />
   <Project Path="Grove.Data/Grove.Data.csproj" />
+  <Project Path="Grove.Diagnostics.Tests/Grove.Diagnostics.Tests.csproj" />
   <Project Path="Grove.Diagnostics/Grove.Diagnostics.csproj" />
   <Project Path="Grove.Generate.Tests/Grove.Generate.Tests.csproj" />
   <Project Path="Grove.Generate/Grove.Generate.csproj" />
