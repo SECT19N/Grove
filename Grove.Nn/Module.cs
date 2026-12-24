@@ -47,7 +47,7 @@ public abstract class Module {
     protected Tensor Observe(Tensor input, Func<Tensor> run) {
         foreach ((_, Parameter target, WeightAdapter adapter) in adapters) {
             Func<Tensor> inner = run;
-            run = () => target.With(adapter.Apply(target.Value), inner);
+            run = () => adapter.Run(target, inner);
         }
         if (watchers.Count is 0) {
             return run();

@@ -33,7 +33,7 @@ static class AdapterSample {
             Tensor.Seed(2);
             Checkpoint.Load(original, model);
             Adapters.Add(model, weight => weight.Contains("attention.") || weight.Contains("feedForward."), rank: 4, learnLength: learnLength);
-            long trained = model.Parameters().Where(parameter => parameter.IsTrainable).Sum(parameter => (long) parameter.Value.ToArray().Length), all = model.Parameters().Sum(parameter => (long) parameter.Value.ToArray().Length);
+            long trained = model.Parameters().Where(parameter => parameter.IsTrainable).Sum(parameter => parameter.Shape.Aggregate(1L, (product, size) => product * size)), all = model.Parameters().Sum(parameter => parameter.Shape.Aggregate(1L, (product, size) => product * size));
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"\n{name} on 12,000 digits on their side, training {trained:N0} of {all:N0} weights:"));
             Fit(model, turnedTraining, turnedTest, epochs: 3, rate: 0.005);
             Adapters.Save(path, model);

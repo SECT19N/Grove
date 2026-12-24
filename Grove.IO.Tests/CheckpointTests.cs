@@ -136,4 +136,65 @@ public sealed class CheckpointTests : IDisposable {
         Check.Close(0.1, optimizer.LearningRate);
         Assert.Throws<NotSupportedException>(() => new Adagrad(0.1f).SetGroup([usual], weightDecay: 1));
     }
+
+    /// <summary>Writes a small GGUF file by hand and reads all supported types back.</summary>
+    [Fact]
+    public void ReadsGguf() {
+        string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "model.gguf");
+        byte[] half = BitConverter.GetBytes((Half) 0.5f), quarter = BitConverter.GetBytes((Half) 0.25f);
+        byte[] small = new byte[12];
+        small[1] = 40 | 2 << 6;                                      // group 1: scale 40. The upper two bits belong to group 5
+        small[9] = 3 | 5 << 4;                                       // group 5: scale 3 + 2 * 16, lowest 5 + 1 * 16
+        small[5] = 7 | 1 << 6;                                       // group 1: lowest 7
+        byte[] codes = new byte[128];
+        codes[0] = 9 << 4;                                           // first number of group 1
+        codes[64 + 3] = 6 << 4;                                      // fourth number of group 5
+        (string Name, ulong[] Sizes, uint Type, byte[] Bytes)[] tensors = [
+            ("plain", [3, 2], 0, [.. new[] { 1f, 2, 3, 4, 5, 6 }.SelectMany(BitConverter.GetBytes)]),
+            ("half", [2], 1, [.. half, .. quarter]),
+            ("bytes", [32, 1], 8, [.. half, .. Enumerable.Range(0, 32).Select(i => (byte) (sbyte) (i - 16))]),
+            ("bits", [32], 2, [.. quarter, .. Enumerable.Range(0, 16).Select(i => (byte) (i | (15 - i) << 4))]),
+            ("groups", [256], 12, [.. half, .. quarter, .. small, .. codes]),
+            ("other", [32], 7, new byte[24])
+        ];
+        using (BinaryWriter writer = new(File.Create(path))) {
+            void Text(string text) { writer.Write((ulong) text.Length); writer.Write(System.Text.Encoding.UTF8.GetBytes(text)); }
+            writer.Write("GGUF"u8);
+            writer.Write(3u);
+            writer.Write((ulong) tensors.Length);
+            writer.Write(3ul);
+            Text("general.name"); writer.Write(8u); Text("tiny");
+            Text("general.alignment"); writer.Write(4u); writer.Write(64u);
+            Text("tokens"); writer.Write(9u); writer.Write(8u); writer.Write(2ul); Text("a"); Text("bc");
+            ulong offset = 0;
+            foreach ((string name, ulong[] sizes, uint type, byte[] bytes) in tensors) {
+                Text(name); writer.Write((uint) sizes.Length); Array.ForEach(sizes, writer.Write); writer.Write(type); writer.Write(offset);
+                offset += (ulong) (bytes.Length + 63) / 64 * 64;
+            }
+            foreach ((_, _, _, byte[] bytes) in tensors) {
+                writer.Write(new byte[(64 - writer.BaseStream.Position % 64) % 64]);
+                writer.Write(bytes);
+            }
+        }
+        using (GgufFile file = new(path)) {
+            Assert.Equal("tiny", file.Metadata["general.name"]);
+            Assert.Equal(["a", "bc"], (object[]) file.Metadata["tokens"]);
+            Check.Close([2, 3], [1, 2, 3, 4, 5, 6], file.Load("plain"));
+            Assert.Equal([0.5f, 0.25f], file.Load("half").ToArray());
+            Assert.Equal([.. Enumerable.Range(0, 32).Select(i => 0.5f * (i - 16))], file.Load("bytes").ToArray());
+            Assert.Equal([.. Enumerable.Range(0, 16).Select(i => 0.25f * (i - 8)), .. Enumerable.Range(0, 16).Select(i => 0.25f * (7 - i))], file.Load("bits").ToArray());
+            float[] groups = file.Load("groups").ToArray();
+            Assert.Equal(0, groups[0]);
+            Assert.Equal(0.5f * 40 * 9 - 0.25f * 7, groups[32]);
+            Assert.Equal(-0.25f * 7, groups[33]);
+            Assert.Equal(0.5f * 35 * 6 - 0.25f * 21, groups[5 * 32 + 3]);
+            Assert.Contains("Q5_1", Assert.Throws<NotSupportedException>(() => file.Load("other")).Message);
+            Assert.Throws<ArgumentException>(() => file.Load("nothing"));
+        }
+        byte[] all = File.ReadAllBytes(path);
+        foreach (int length in new[] { 3, 20, 60, 200, 700 }) {
+            File.WriteAllBytes(path, all[..length]);
+            Assert.Throws<InvalidDataException>(() => new GgufFile(path));
+        }
+    }
 }

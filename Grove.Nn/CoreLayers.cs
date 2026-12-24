@@ -28,7 +28,8 @@ public sealed class Dense : Module {
                 bias = AddParameter("bias", Tensor.Zeros(units));
             }
         }
-        Tensor output = bias is null ? input.MatMul(weights.Value.T) : Layers.Dense(input, weights.Value, bias.Value);
+        Tensor output = weights.Multiply(input);
+        output = bias is null ? output : output + bias.Value;
         return activation is null ? output : activation(output);
     }
 }
@@ -50,7 +51,7 @@ public sealed class Embedding : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         weights ??= AddParameter("weights", Tensor.Randn(count, size));
-        return Layers.Embedding(input, weights.Value);
+        return weights.Lookup(input);
     }
 }
 

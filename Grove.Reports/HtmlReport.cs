@@ -208,7 +208,7 @@ public sealed class HtmlReport : Callback {
             TimeSpan time = TimeSpan.FromSeconds(rows.Values.Sum(row => row.Seconds));
             yield return ("Time", time.TotalMinutes < 1 ? $"{time.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)} s" : $"{(int) time.TotalMinutes} min {time.Seconds} s");
         }
-        yield return ("Weights", Chart.Number(trainer.Model.Parameters().Sum(parameter => parameter.Value.Shape.Aggregate(1L, (product, size) => product * size))));
+        yield return ("Weights", Chart.Number(trainer.Model.Parameters().Sum(parameter => parameter.Shape.Aggregate(1L, (product, size) => product * size))));
     }
 
     private Dictionary<string, string> AllSettings(Trainer trainer) {

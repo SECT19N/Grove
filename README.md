@@ -12,6 +12,7 @@ dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
 dotnet run -c Release --project Grove.Samples -- lora
+dotnet run -c Release --project Grove.Samples -- compress
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 ```
@@ -170,6 +171,34 @@ Adapters.Merge(original);                                            // optional
 
 This works for every layer, including your own. `model.Summary(...)` and the error message list the weight names. A new head that you unfreeze is saved in the same file.
 
+## Smaller models
+
+After training, store the weights in a smaller number type, the same one everywhere or a different one per layer:
+
+```csharp
+model.Quantize(NumberType.Int8);
+model.Quantize(name => name.StartsWith("vision") ? NumberType.Float16 : NumberType.Int8);
+Checkpoint.Save("small.safetensors", model);                         // loading it brings the types back
+```
+
+Measured with the sample `compress` on a laptop processor (i5-1135G7):
+
+| Type | ResNet-18 | One photo | Same answer as 32 bits | LeNet on MNIST |
+|---|---|---|---|---|
+| `Float32` | 44.6 MB | 37 ms | | 99.29 % |
+| `Float16`, `BFloat16` | 22.4 MB | 41 ms | 100 % | 99.29 % |
+| `Int8` | 11.3 MB | 21 ms | 96 % | 99.30 % |
+| `Int4` | 7.0 MB | 45 ms | 81 % | 99.21 % |
+| `Nf4` | 6.3 MB | 44 ms | 71 % | 99.18 % |
+| `Ternary` | | | | 90.35 %, or 98.95 % when trained for it |
+
+- `Int8` is the only type that also saves time, and only for larger layers. LeNet gets a little slower. It needs a processor with the VNNI instructions. The others are unpacked while the model runs, so they save memory, not time.
+- `Int4` and `Nf4` suit large language models better than CNNs.
+- For `Ternary`, wrap the layers while training: `new QuantizationAware(new Dense(128), NumberType.Ternary)`.
+- Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
+
+`GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
+
 ## Reports and charts
 
 `HtmlReport` writes one HTML file per run and keeps it up to date. Open it in a browser and watch the training: loss, scores, learning rate, gradient size per layer, confusion matrix, example answers, the most confident mistakes, all settings and all layers. It needs `using Grove.Reports;`.
@@ -238,7 +267,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
-| `Grove.IO` | Checkpoints in the safetensors format, `.npy` files |
+| `Grove.IO` | Checkpoints in the safetensors format, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
 | `Grove.Generate` | Text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |
@@ -247,7 +276,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 
 - CPU only. Small CNNs train well, but large networks on large images will be slow.
 - Images: JPEG, PNG and BMP. Video is not read.
-- Numbers are 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
+- Training uses 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 
 ## Tests and benchmarks
 

@@ -69,9 +69,9 @@ public sealed class MultiHeadAttention : Module {
             valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
             outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]), outputsLast: true);
         }
-        Tensor queries = Attention.SplitHeads(input.MatMul(queryWeights.Value), heads);
-        Tensor keys = Attention.SplitHeads(source.MatMul(keyWeights!.Value), keyValueHeads);
-        Tensor values = Attention.SplitHeads(source.MatMul(valueWeights!.Value), keyValueHeads);
+        Tensor queries = Attention.SplitHeads(queryWeights.Multiply(input), heads);
+        Tensor keys = Attention.SplitHeads(keyWeights!.Multiply(source), keyValueHeads);
+        Tensor values = Attention.SplitHeads(valueWeights!.Multiply(source), keyValueHeads);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
             queries = Positions.Rope(queries, offset: past);
@@ -87,7 +87,7 @@ public sealed class MultiHeadAttention : Module {
         keys = keys.RepeatInterleave(heads / keyValueHeads, 1);
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
         Tensor attended = Attention.ScaledDotProduct(queries, keys, values, mask);
-        return Attention.JoinHeads(attended).MatMul(outputWeights!.Value);
+        return outputWeights!.Multiply(Attention.JoinHeads(attended));
     }
 }
 
@@ -129,7 +129,7 @@ public sealed class SwiGlu : Module {
             gateWeights = AddParameter("gateWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]), outputsLast: true);
             outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([hiddenSize, features]), outputsLast: true);
         }
-        return Blocks.SwiGlu(input, inputWeights.Value, gateWeights!.Value, outputWeights!.Value);
+        return outputWeights!.Multiply(Activations.Silu(inputWeights.Multiply(input)) * gateWeights!.Multiply(input));
     }
 }
 

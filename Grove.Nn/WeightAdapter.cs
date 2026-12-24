@@ -11,6 +11,12 @@ public abstract class WeightAdapter {
     /// <param name="weights">The stored weight.</param>
     /// <returns>A tensor of the same shape.</returns>
     public abstract Tensor Apply(Tensor weights);
+
+    /// <summary>Runs a module while it sees the changed weight. Override it if there is a faster way than building the whole weight.</summary>
+    /// <param name="target">The weight.</param>
+    /// <param name="run">Runs the module.</param>
+    /// <returns>What the function returned.</returns>
+    public virtual Tensor Run(Parameter target, Func<Tensor> run) => target.With(Apply(target.Value), run);
 }
 
 /// <summary>Adds the product of two thin matrices to a weight (LoRA). With a learned length per output, it is DoRA.</summary>
@@ -25,7 +31,7 @@ public sealed class LowRankAdapter : WeightAdapter {
     /// <param name="learnLength">Also learn the length of each output's weights (DoRA). Often a little better, and slower.</param>
     public LowRankAdapter(Parameter target, int rank = 8, float alpha = 16, bool learnLength = false) {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rank);
-        shape = target.Value.Shape;
+        shape = target.Shape;
         if (shape.Length < 2) {
             throw new ArgumentException("Only weights with at least two dimensions can be adapted.", nameof(target));
         }
@@ -64,6 +70,10 @@ public sealed class LowRankAdapter : WeightAdapter {
         Tensor scaled = Norms.WeightNorm(ByOutput(changed), Length.Value);
         return outputsLast ? scaled.T.Reshape(shape) : scaled.Reshape(shape);
     }
+
+    /// <inheritdoc/>
+    public override Tensor Run(Parameter target, Func<Tensor> run)
+        => Length is null ? target.WithAddition(Alpha / Rank * Up.Value, Down.Value, run) : base.Run(target, run);
 
     /// <summary>The weight as a matrix with one row per output.</summary>
     private Tensor ByOutput(Tensor weights) => outputsLast ? weights.Reshape(-1, shape[^1]).T : weights.Reshape(shape[0], -1);

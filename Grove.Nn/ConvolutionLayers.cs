@@ -55,6 +55,9 @@ public abstract class ConvolutionLayer : Module {
                 bias = AddParameter("bias", Tensor.Zeros(filters));
             }
         }
+        if (weights.Packed is not null && !transposed && weights.Convolve(input, stride, padding, dilation, groups) is Tensor output) {
+            return bias is null ? output : output + bias.Value.Reshape(-1, 1, 1);
+        }
         return transposed
             ? Convolution.ConvTranspose(input, weights.Value, bias?.Value, stride, padding, dilation, groups)
             : Convolution.Conv(input, weights.Value, bias?.Value, stride, padding, dilation, groups);

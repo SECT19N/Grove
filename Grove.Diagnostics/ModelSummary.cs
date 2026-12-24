@@ -32,6 +32,9 @@ public sealed class ModelSummary {
     /// <summary>Number of all weights.</summary>
     public long ParameterCount { get; }
 
+    /// <summary>Memory used by the weights, in bytes. Packed weights need less.</summary>
+    public long ByteCount { get; private init; }
+
     /// <summary>Number of weights that training may change.</summary>
     public long TrainableCount { get; }
 
@@ -66,7 +69,7 @@ public sealed class ModelSummary {
         List<LayerRow> rows = [];
         List(model, "", 0);
         LayerRow? firstBroken = broken.Select(name => rows.Find(row => row.Name == name)).FirstOrDefault(row => row is not null);
-        return new ModelSummary([.. rows], firstBroken, Count(model.Parameters()), Count(model.Parameters().Where(parameter => parameter.IsTrainable)));
+        return new ModelSummary([.. rows], firstBroken, Count(model.Parameters()), Count(model.Parameters().Where(parameter => parameter.IsTrainable))) { ByteCount = model.Parameters().Sum(parameter => parameter.ByteCount) };
 
         void List(Module module, string name, int level) {
             bool isChain = module is Sequential && level is 0;
@@ -92,10 +95,10 @@ public sealed class ModelSummary {
         foreach (string[] row in cells) {
             text.AppendLine($"{row[0].PadRight(widths[0])}  {row[1].PadRight(widths[1])}  {row[2].PadRight(widths[2])}  {row[3].PadLeft(widths[3])}  {row[4].PadLeft(widths[4])}");
         }
-        return text.Append(string.Create(CultureInfo.InvariantCulture, $"{ParameterCount:N0} weights, {TrainableCount:N0} trainable, {ParameterCount * 4 / 1048576.0:F1} MB")).ToString();
+        return text.Append(string.Create(CultureInfo.InvariantCulture, $"{ParameterCount:N0} weights, {TrainableCount:N0} trainable, {ByteCount / 1048576.0:F1} MB")).ToString();
     }
 
-    private static long Count(IEnumerable<Parameter> parameters) => parameters.Sum(parameter => parameter.Value.Shape.Aggregate(1L, (product, size) => product * size));
+    private static long Count(IEnumerable<Parameter> parameters) => parameters.Sum(parameter => parameter.Shape.Aggregate(1L, (product, size) => product * size));
 }
 
 /// <summary>Short forms on models.</summary>

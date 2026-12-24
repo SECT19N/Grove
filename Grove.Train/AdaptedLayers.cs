@@ -51,7 +51,7 @@ public sealed class LoraLayer : Module {
 /// <summary>Rounds the weights of a layer to a few bits while training, so the model learns to live with it.</summary>
 public sealed class QuantizationAware : Module {
     private readonly Module layer;
-    private readonly int bits;
+    private readonly Func<Tensor, bool, Tensor> round;
     private Parameter? target;
 
     /// <summary>Wraps a layer.</summary>
@@ -59,7 +59,15 @@ public sealed class QuantizationAware : Module {
     /// <param name="bits">Bits per weight.</param>
     public QuantizationAware(Module layer, int bits = 8) {
         this.layer = AddChild(layer, "layer");
-        this.bits = bits;
+        round = (values, _) => Round(values, bits);
+    }
+
+    /// <summary>Wraps a layer that will be stored in one of the packed types later. Ternary weights work only when they are trained like this.</summary>
+    /// <param name="layer">Layer with a weight called "weights", such as Dense or Conv2D.</param>
+    /// <param name="type">The type that <see cref="Compression"/> will use after training.</param>
+    public QuantizationAware(Module layer, NumberType type) {
+        this.layer = AddChild(layer, "layer");
+        round = (values, outputsLast) => type is NumberType.Float32 ? values : values + (PackedWeights.Pack(values.Detach(), type, outputsLast).Unpack() - values.Detach());
     }
 
     /// <summary>Rounds values to the grid of a symmetric code. The gradient passes as if nothing had been rounded.</summary>
@@ -75,6 +83,6 @@ public sealed class QuantizationAware : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         target ??= WeightNorm.MainWeights(layer, input);
-        return target.With(Round(target.Value, bits), () => layer.Forward(input));
+        return target.With(target.Packed is null ? round(target.Value, target.OutputsLast) : target.Value, () => layer.Forward(input));
     }
 }

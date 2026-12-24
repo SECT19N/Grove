@@ -20,9 +20,9 @@ public static class Adapters {
     /// <param name="learnLength">Use DoRA, which also learns the length of each output's weights.</param>
     /// <returns>Names of the adapted weights.</returns>
     public static IReadOnlyList<string> Add(Module model, Func<string, bool> choose, int rank = 8, float alpha = 16, bool learnLength = false) {
-        (string Name, Parameter Value)[] chosen = [.. model.NamedParameters().Where(entry => entry.Value.Value.Rank >= 2 && !IsPartOfAdapter(model, entry.Name) && choose(entry.Name))];
+        (string Name, Parameter Value)[] chosen = [.. model.NamedParameters().Where(entry => entry.Value.Shape.Length >= 2 && !IsPartOfAdapter(model, entry.Name) && choose(entry.Name))];
         if (chosen.Length is 0) {
-            throw new ArgumentException(model.Parameters().Any() ? $"No weight was chosen. The model has: {string.Join(", ", model.NamedParameters().Where(entry => entry.Value.Value.Rank >= 2).Take(12).Select(entry => entry.Name))}"
+            throw new ArgumentException(model.Parameters().Any() ? $"No weight was chosen. The model has: {string.Join(", ", model.NamedParameters().Where(entry => entry.Value.Shape.Length >= 2).Take(12).Select(entry => entry.Name))}"
                 : "The model has no weights yet. Call model.Build(sampleInput) first.", nameof(choose));
         }
         model.Freeze();
@@ -62,8 +62,8 @@ public static class Adapters {
                 problems.Add($"missing in the file: {name}");
             } else if (target is null) {
                 problems.Add($"not in the model: {name}");
-            } else if (!value.Shape.AsSpan().SequenceEqual(target.Value.Shape)) {
-                problems.Add($"wrong shape: {name} is [{string.Join(", ", value.Shape)}] in the file and [{string.Join(", ", target.Value.Shape)}] in the model");
+            } else if (!value.Shape.AsSpan().SequenceEqual(target.Shape)) {
+                problems.Add($"wrong shape: {name} is [{string.Join(", ", value.Shape)}] in the file and [{string.Join(", ", target.Shape)}] in the model");
             } else {
                 changes.Add((target, value));
             }

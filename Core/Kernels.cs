@@ -444,6 +444,85 @@ static class Kernels {
         return output;
     }
 
+    /// <summary>Multiplies a matrix with the transposed right matrix, without building it: every result is the product of two rows.</summary>
+    /// <param name="left">Values shaped [rows, inner].</param>
+    /// <param name="right">Values shaped [outputs, inner].</param>
+    /// <param name="rows">Rows of the left matrix.</param>
+    /// <param name="inner">Length of all rows.</param>
+    /// <param name="outputs">Rows of the right matrix.</param>
+    /// <returns>Values shaped [rows, outputs].</returns>
+    public static float[] MatMulTransposed(float[] left, float[] right, int rows, int inner, int outputs) {
+        float[] output = new float[checked(rows * outputs)];
+        if (output.Length is 0 || inner is 0) {
+            return output;
+        }
+        const int Together = 8;
+        int blocks = (outputs + Together - 1) / Together;
+        long work = (long) rows * inner * outputs / 4;
+        if (rows >= blocks) {
+            Split(rows, work, (start, end) => Multiply(start, end, 0, blocks));
+        } else {
+            Split(blocks, work, (start, end) => Multiply(0, rows, start, end));
+        }
+        return output;
+
+        void Multiply(int firstRow, int lastRow, int firstBlock, int lastBlock) {
+            for (int block = firstBlock; block < lastBlock; block++) {
+                int first = block * Together, count = Math.Min(Together, outputs - first);
+                for (int row = firstRow; row < lastRow; row++) {
+                    ReadOnlySpan<float> own = left.AsSpan(row * inner, inner);
+                    if (count is Together) {
+                        EightDots(own, right.AsSpan(first * inner, Together * inner), output.AsSpan(row * outputs + first, Together));
+                        continue;
+                    }
+                    for (int i = 0; i < count; i++) {
+                        output[row * outputs + first + i] = Dot(own, right.AsSpan((first + i) * inner, inner));
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Products of one row with eight rows that follow each other.</summary>
+    static void EightDots(ReadOnlySpan<float> own, ReadOnlySpan<float> others, Span<float> output) {
+        int length = own.Length, width = Vector<float>.Count, i = 0;
+        ref float left = ref MemoryMarshal.GetReference(own);
+        ref float r0 = ref MemoryMarshal.GetReference(others);
+        ref float r1 = ref Unsafe.Add(ref r0, length);
+        ref float r2 = ref Unsafe.Add(ref r1, length);
+        ref float r3 = ref Unsafe.Add(ref r2, length);
+        ref float r4 = ref Unsafe.Add(ref r3, length);
+        ref float r5 = ref Unsafe.Add(ref r4, length);
+        ref float r6 = ref Unsafe.Add(ref r5, length);
+        ref float r7 = ref Unsafe.Add(ref r6, length);
+        Vector<float> s0 = default, s1 = default, s2 = default, s3 = default, s4 = default, s5 = default, s6 = default, s7 = default;
+        for (; i <= length - width; i += width) {
+            Vector<float> value = Vector.LoadUnsafe(ref left, (nuint) i);
+            s0 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r0, (nuint) i), s0);
+            s1 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r1, (nuint) i), s1);
+            s2 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r2, (nuint) i), s2);
+            s3 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r3, (nuint) i), s3);
+            s4 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r4, (nuint) i), s4);
+            s5 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r5, (nuint) i), s5);
+            s6 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r6, (nuint) i), s6);
+            s7 = Vector.FusedMultiplyAdd(value, Vector.LoadUnsafe(ref r7, (nuint) i), s7);
+        }
+        output[0] = Vector.Sum(s0);
+        output[1] = Vector.Sum(s1);
+        output[2] = Vector.Sum(s2);
+        output[3] = Vector.Sum(s3);
+        output[4] = Vector.Sum(s4);
+        output[5] = Vector.Sum(s5);
+        output[6] = Vector.Sum(s6);
+        output[7] = Vector.Sum(s7);
+        for (; i < length; i++) {
+            float value = own[i];
+            for (int row = 0; row < 8; row++) {
+                output[row] += value * others[row * length + i];
+            }
+        }
+    }
+
     /// <summary>Adds weighted rows of the right matrix onto one output row, four at a time.</summary>
     static void AddRows(float[] left, int leftOffset, float[] right, int rightOffset, int first, int last, int columns, float[] output, int outputOffset) {
         ref float target = ref output[outputOffset];

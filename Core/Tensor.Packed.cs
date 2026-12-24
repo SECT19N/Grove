@@ -1,0 +1,56 @@
+namespace Grove.Core;
+
+public sealed partial class Tensor {
+    /// <summary>The same as input.MatMul(weights.T), but without the cost of turning the weights around.</summary>
+    /// <param name="input">Tensor shaped [..., inputs].</param>
+    /// <param name="weights">Tensor shaped [outputs, inputs].</param>
+    /// <returns>Tensor shaped [..., outputs].</returns>
+    internal static Tensor MultiplyRows(Tensor input, Tensor weights) {
+        int inputs = weights.Size(1), outputs = weights.Size(0);
+        if (input.Rank is 0 || input.Size(-1) != inputs) {
+            throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
+        }
+        float[] output = Kernels.MatMulTransposed(input.data, weights.data, input.data.Length / Math.Max(1, inputs), inputs, outputs);
+        return Record(new Tensor(output, [.. input.shape[..^1], outputs]),
+            new Edge(input, gradient => gradient.MatMul(weights)),
+            new Edge(weights, gradient => gradient.Reshape(-1, outputs).T.MatMul(input.Reshape(-1, inputs))));
+    }
+
+    /// <summary>Multiplies with packed weights. The gradient passes as if nothing had been rounded, and unpacks the weights again, so nothing large is kept in between.</summary>
+    /// <param name="input">Tensor shaped [..., inputs].</param>
+    /// <param name="weights">Packed matrix.</param>
+    /// <returns>Tensor shaped [..., outputs].</returns>
+    internal static Tensor MultiplyPacked(Tensor input, PackedWeights weights) {
+        int inputs = weights.OutputsLast ? weights.Shape[0] : weights.Shape[1], outputs = weights.OutputsLast ? weights.Shape[1] : weights.Shape[0];
+        if (input.Rank is 0 || input.Size(-1) != inputs) {
+            throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
+        }
+        float[] output;
+        if (weights.Matrix is { CanMultiply: true } matrix) {
+            output = matrix.Multiply(input.data, input.data.Length / Math.Max(1, inputs), weights.Scales);
+        } else {
+            using IDisposable pause = Autograd.NoGrad();
+            output = weights.OutputsLast ? input.Reshape(-1, inputs).MatMul(weights.Unpack()).data : MultiplyRows(input, weights.Unpack()).data;
+        }
+        return Record(new Tensor(output, [.. input.shape[..^1], outputs]),
+            new Edge(input, gradient => gradient.MatMul(weights.OutputsLast ? weights.Unpack().T : weights.Unpack())));
+    }
+
+    /// <summary>Convolution with 8-bit filters, or null if it cannot run directly. Gradients need the normal way.</summary>
+    /// <param name="input">Tensor shaped [batch, channels, height, width].</param>
+    /// <param name="weights">Packed filters.</param>
+    /// <param name="stride">How far the filters move each step.</param>
+    /// <param name="padding">Zeros added on each side.</param>
+    /// <param name="dilation">Distance between kernel elements.</param>
+    /// <param name="groups">Number of channel groups.</param>
+    /// <returns>Tensor shaped [batch, filters, height, width], or null.</returns>
+    internal static Tensor? ConvolvePacked(Tensor input, PackedWeights weights, int stride, int padding, int dilation, int groups) {
+        int[] shape = weights.Shape;
+        if (weights.Matrix is not { CanMultiply: true } matrix || groups is not 1 || shape.Length is not 4 || input.Rank is not 4 || input.Size(1) != shape[1] || (input.RequiresGrad && Autograd.IsRecording)) {
+            return null;
+        }
+        WindowShape window = new(shape[1], input.Size(2), input.Size(3), shape[0], OutputLength(input.Size(2), shape[2], stride, padding, dilation),
+                                 OutputLength(input.Size(3), shape[3], stride, padding, dilation), shape[2], shape[3], padding, padding, stride, dilation, 1, 1);
+        return new Tensor(matrix.Convolve(input.data, input.Size(0), window, weights.Scales), [input.Size(0), shape[0], window.OutputHeight, window.OutputWidth]);
+    }
+}

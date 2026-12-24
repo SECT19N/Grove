@@ -1,0 +1,218 @@
+using System.Buffers.Binary;
+using System.Text;
+using Grove.Core;
+
+namespace Grove.IO;
+
+/// <summary>A weight in a GGUF file.</summary>
+/// <param name="Name">Name in the file, such as "blk.0.attn_q.weight".</param>
+/// <param name="Shape">Size of each dimension, in the usual order: rows before columns.</param>
+/// <param name="Type">Number type in the file, such as "Q4_K".</param>
+public sealed record GgufTensor(string Name, int[] Shape, string Type) {
+    /// <summary>Where the numbers start in the file.</summary>
+    internal long Start { get; init; }
+
+    /// <summary>Length of the numbers in bytes.</summary>
+    internal long Size { get; init; }
+}
+
+/// <summary>Reads GGUF files, the format of llama.cpp for language models. Weights are converted to 32-bit floats one at a time, so large files do not have to fit into memory twice.</summary>
+public sealed class GgufFile : IDisposable {
+    const uint Magic = 0x46554747;
+    const int LongestText = 1 << 26;
+
+    private readonly FileStream file;
+    private readonly Dictionary<string, GgufTensor> tensors = [];
+    private readonly Dictionary<string, object> metadata = [];
+
+    /// <summary>Opens a file and reads its list of contents.</summary>
+    /// <param name="path">File to read.</param>
+    public GgufFile(string path) {
+        file = File.OpenRead(path);
+        try {
+            using BinaryReader reader = new(file, Encoding.UTF8, leaveOpen: true);
+            ReadHeader(reader);
+        } catch (Exception error) when (error is EndOfStreamException or FormatException or OverflowException or ArgumentException) {
+            file.Dispose();
+            throw new InvalidDataException($"{path} is not a valid GGUF file: {error.Message}", error);
+        } catch {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Settings of the model and its tokenizer. Values are numbers, true or false, text, or arrays of these.</summary>
+    public IReadOnlyDictionary<string, object> Metadata => metadata;
+
+    /// <summary>The weights by name.</summary>
+    public IReadOnlyDictionary<string, GgufTensor> Tensors => tensors;
+
+    /// <inheritdoc/>
+    public void Dispose() => file.Dispose();
+
+    /// <summary>Reads one weight.</summary>
+    /// <param name="name">Name in the file.</param>
+    /// <returns>The weight as 32-bit floats.</returns>
+    public Tensor Load(string name) {
+        if (!tensors.TryGetValue(name, out GgufTensor? tensor)) {
+            throw new ArgumentException($"The file has no weight called '{name}'.", nameof(name));
+        }
+        Format format = Format.Of(tensor);
+        byte[] bytes = new byte[tensor.Size];
+        file.Position = tensor.Start;
+        file.ReadExactly(bytes);
+        if (format.BlockLength is 1) {
+            return Tensor.FromArray(NumberFormat.ToFloats(bytes, tensor.Type), tensor.Shape);
+        }
+        float[] values = new float[tensor.Size / format.BlockBytes * format.BlockLength];
+        Parallel.For(0, values.Length / format.BlockLength, block => {
+            ReadOnlySpan<byte> source = bytes.AsSpan(block * format.BlockBytes, format.BlockBytes);
+            Span<float> target = values.AsSpan(block * format.BlockLength, format.BlockLength);
+            switch (tensor.Type) {
+                case "Q8_0": ReadQ8(source, target); break;
+                case "Q4_0": ReadQ4(source, target); break;
+                default: ReadQ4K(source, target); break;
+            }
+        });
+        return Tensor.FromArray(values, tensor.Shape);
+    }
+
+    /// <summary>Reads all weights at once, for example for <see cref="WeightMap"/>.</summary>
+    /// <returns>Weights by name.</returns>
+    public Dictionary<string, Tensor> LoadAll() => tensors.Keys.ToDictionary(name => name, Load);
+
+    /// <summary>How numbers of a type lie in the file.</summary>
+    readonly record struct Format(int BlockLength, int BlockBytes) {
+        public static Format Of(GgufTensor tensor) => tensor.Type switch {
+            "Q4_0" => new Format(32, 18),
+            "Q8_0" => new Format(32, 34),
+            "Q4_K" => new Format(256, 144),
+            "F32" or "F16" or "BF16" or "F64" or "I8" or "I16" or "I32" or "I64" => new Format(1, NumberFormat.SizeOf(tensor.Type)),
+            _ => throw new NotSupportedException($"'{tensor.Name}' has the type {tensor.Type}, which is not supported. Use a file with F32, F16, BF16, Q8_0, Q4_0 or Q4_K, such as one ending in Q4_K_M.")
+        };
+    }
+
+    static string TypeName(uint type) => type switch {
+        0 => "F32", 1 => "F16", 2 => "Q4_0", 3 => "Q4_1", 6 => "Q5_0", 7 => "Q5_1", 8 => "Q8_0", 10 => "Q2_K", 11 => "Q3_K", 12 => "Q4_K", 13 => "Q5_K", 14 => "Q6_K",
+        24 => "I8", 25 => "I16", 26 => "I32", 27 => "I64", 28 => "F64", 30 => "BF16", _ => $"number {type}"
+    };
+
+    private void ReadHeader(BinaryReader reader) {
+        if (reader.ReadUInt32() is not Magic) {
+            throw new FormatException("It does not start with GGUF.");
+        }
+        uint version = reader.ReadUInt32();
+        if (version is not (2 or 3)) {
+            throw new FormatException($"Version {version} is not supported.");
+        }
+        ulong tensorCount = reader.ReadUInt64(), entryCount = reader.ReadUInt64();
+        for (ulong i = 0; i < entryCount; i++) {
+            string key = ReadText(reader);
+            metadata[key] = ReadValue(reader, reader.ReadUInt32());
+        }
+        List<(string Name, int[] Shape, string Type, long Offset)> found = [];
+        for (ulong i = 0; i < tensorCount; i++) {
+            string name = ReadText(reader);
+            uint rank = reader.ReadUInt32();
+            if (rank > 8) {
+                throw new FormatException($"'{name}' has {rank} dimensions.");
+            }
+            int[] shape = new int[rank];
+            for (int dimension = shape.Length - 1; dimension >= 0; dimension--) {
+                shape[dimension] = checked((int) reader.ReadUInt64());                 // the file lists columns before rows
+            }
+            found.Add((name, shape, TypeName(reader.ReadUInt32()), checked((long) reader.ReadUInt64())));
+        }
+        long alignment = metadata.TryGetValue("general.alignment", out object? own) ? Convert.ToInt64(own) : 32;
+        if (alignment < 1) {
+            throw new FormatException("The alignment is wrong.");
+        }
+        long start = (file.Position + alignment - 1) / alignment * alignment;
+        foreach ((string name, int[] shape, string type, long offset) in found) {
+            GgufTensor tensor = new(name, shape, type) { Start = checked(start + offset) };
+            // Types that cannot be read stay in the list. Only loading them fails.
+            if (type is "F32" or "F16" or "BF16" or "F64" or "I8" or "I16" or "I32" or "I64" or "Q4_0" or "Q8_0" or "Q4_K") {
+                Format format = Format.Of(tensor);
+                long count = shape.Aggregate(1L, (product, length) => checked(product * length));
+                if (shape.Length > 0 && shape[^1] % format.BlockLength is not 0) {
+                    throw new FormatException($"The size of '{name}' does not fit its type {type}.");
+                }
+                tensor = tensor with { Size = count / format.BlockLength * format.BlockBytes };
+                if (tensor.Start < 0 || tensor.Start + tensor.Size > file.Length) {
+                    throw new FormatException($"'{name}' is cut off.");
+                }
+            }
+            tensors[name] = tensor;
+        }
+    }
+
+    private string ReadText(BinaryReader reader) {
+        ulong length = reader.ReadUInt64();
+        if (length > LongestText || (long) length > file.Length - file.Position) {
+            throw new FormatException("A text is too long.");
+        }
+        return Encoding.UTF8.GetString(reader.ReadBytes((int) length));
+    }
+
+    private object ReadValue(BinaryReader reader, uint type) {
+        switch (type) {
+            case 0: return reader.ReadByte();
+            case 1: return reader.ReadSByte();
+            case 2: return reader.ReadUInt16();
+            case 3: return reader.ReadInt16();
+            case 4: return reader.ReadUInt32();
+            case 5: return reader.ReadInt32();
+            case 6: return reader.ReadSingle();
+            case 7: return reader.ReadByte() is not 0;
+            case 8: return ReadText(reader);
+            case 10: return reader.ReadUInt64();
+            case 11: return reader.ReadInt64();
+            case 12: return reader.ReadDouble();
+            case 9:
+                uint inner = reader.ReadUInt32();
+                ulong count = reader.ReadUInt64();
+                if (count > (ulong) (file.Length - file.Position)) {
+                    throw new FormatException("A list is too long.");
+                }
+                object[] values = new object[count];
+                for (int i = 0; i < values.Length; i++) {
+                    values[i] = ReadValue(reader, inner);
+                }
+                return values;
+            default: throw new FormatException($"Unknown kind of setting: {type}.");
+        }
+    }
+
+    static float Half(ReadOnlySpan<byte> bytes) => (float) BinaryPrimitives.ReadHalfLittleEndian(bytes);
+
+    /// <summary>A scale and 32 signed bytes.</summary>
+    static void ReadQ8(ReadOnlySpan<byte> source, Span<float> target) {
+        float scale = Half(source);
+        for (int i = 0; i < 32; i++) {
+            target[i] = scale * (sbyte) source[2 + i];
+        }
+    }
+
+    /// <summary>A scale and 32 numbers of 4 bits. The lower halves of the bytes hold the first 16.</summary>
+    static void ReadQ4(ReadOnlySpan<byte> source, Span<float> target) {
+        float scale = Half(source);
+        for (int i = 0; i < 16; i++) {
+            target[i] = scale * ((source[2 + i] & 15) - 8);
+            target[16 + i] = scale * ((source[2 + i] >> 4) - 8);
+        }
+    }
+
+    /// <summary>Eight groups of 32 numbers of 4 bits. Each group has a scale and a lowest value of 6 bits, and these share two larger scales.</summary>
+    static void ReadQ4K(ReadOnlySpan<byte> source, Span<float> target) {
+        float scale = Half(source), lowestScale = Half(source[2..]);
+        ReadOnlySpan<byte> small = source.Slice(4, 12), codes = source[16..];
+        for (int group = 0; group < 8; group++) {
+            int own = group < 4 ? small[group] & 63 : small[group + 4] & 15 | small[group - 4] >> 6 << 4;
+            int lowest = group < 4 ? small[group + 4] & 63 : small[group + 4] >> 4 | small[group] >> 6 << 4;
+            for (int i = 0; i < 32; i++) {
+                int code = codes[group / 2 * 32 + i] >> 4 * (group % 2) & 15;
+                target[group * 32 + i] = scale * own * code - lowestScale * lowest;
+            }
+        }
+    }
+}

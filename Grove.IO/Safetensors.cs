@@ -6,6 +6,21 @@ using Grove.Core;
 
 namespace Grove.IO;
 
+/// <summary>Numbers as they lie in a file.</summary>
+/// <param name="Type">Name of the number type, such as "F32", "F16" or "I8".</param>
+/// <param name="Shape">Size of each dimension.</param>
+/// <param name="Bytes">The numbers, lowest byte first.</param>
+public sealed record StoredArray(string Type, int[] Shape, byte[] Bytes) {
+    /// <summary>Stores a tensor as 32-bit floats.</summary>
+    /// <param name="tensor">The tensor.</param>
+    /// <returns>The stored numbers.</returns>
+    public static StoredArray Of(Tensor tensor) => new("F32", tensor.Shape, MemoryMarshal.AsBytes(tensor.ToArray().AsSpan()).ToArray());
+
+    /// <summary>Converts the numbers to 32-bit floats.</summary>
+    /// <returns>The tensor.</returns>
+    public Tensor ToTensor() => Tensor.FromArray(NumberFormat.ToFloats(Bytes, Type), Shape);
+}
+
 /// <summary>Reads and writes safetensors files, the format most Python tools use for weights.</summary>
 public static class Safetensors {
     const string MetadataKey = "__metadata__";
@@ -15,7 +30,14 @@ public static class Safetensors {
     /// <param name="path">File to create or replace.</param>
     /// <param name="tensors">Tensors by name.</param>
     /// <param name="metadata">Extra text to store, or null.</param>
-    public static void Save(string path, IReadOnlyDictionary<string, Tensor> tensors, IReadOnlyDictionary<string, string>? metadata = null) {
+    public static void Save(string path, IReadOnlyDictionary<string, Tensor> tensors, IReadOnlyDictionary<string, string>? metadata = null)
+        => SaveStored(path, tensors.ToDictionary(entry => entry.Key, entry => StoredArray.Of(entry.Value)), metadata);
+
+    /// <summary>Writes numbers of any type as they are. An existing file is replaced only once the new one is complete.</summary>
+    /// <param name="path">File to create or replace.</param>
+    /// <param name="tensors">Numbers by name.</param>
+    /// <param name="metadata">Extra text to store, or null.</param>
+    public static void SaveStored(string path, IReadOnlyDictionary<string, StoredArray> tensors, IReadOnlyDictionary<string, string>? metadata = null) {
         using MemoryStream json = new();
         long offset = 0;
         using (Utf8JsonWriter writer = new(json)) {
@@ -27,13 +49,16 @@ public static class Safetensors {
                 }
                 writer.WriteEndObject();
             }
-            foreach ((string name, Tensor tensor) in tensors) {
+            foreach ((string name, StoredArray tensor) in tensors) {
                 if (name is MetadataKey) {
                     throw new ArgumentException($"A tensor cannot be called {MetadataKey}.", nameof(tensors));
                 }
-                long size = 4 * tensor.Shape.Aggregate(1L, (product, length) => product * length);
+                long size = tensor.Bytes.Length;
+                if (size != NumberFormat.SizeOf(tensor.Type) * tensor.Shape.Aggregate(1L, (product, length) => product * length)) {
+                    throw new ArgumentException($"The bytes of '{name}' do not fit its shape.", nameof(tensors));
+                }
                 writer.WriteStartObject(name);
-                writer.WriteString("dtype", "F32");
+                writer.WriteString("dtype", tensor.Type);
                 writer.WriteStartArray("shape");
                 foreach (int length in tensor.Shape) {
                     writer.WriteNumberValue(length);
@@ -57,8 +82,8 @@ public static class Safetensors {
             file.Write(length);
             json.Position = 0;
             json.CopyTo(file);
-            foreach (Tensor tensor in tensors.Values) {
-                file.Write(MemoryMarshal.AsBytes(tensor.ToArray().AsSpan()));
+            foreach (StoredArray tensor in tensors.Values) {
+                file.Write(tensor.Bytes);
             }
         });
     }
@@ -67,6 +92,14 @@ public static class Safetensors {
     /// <param name="path">File to read.</param>
     /// <returns>Tensors by name, and the extra text.</returns>
     public static (Dictionary<string, Tensor> Tensors, Dictionary<string, string> Metadata) Load(string path) {
+        (Dictionary<string, StoredArray> tensors, Dictionary<string, string> metadata) = LoadStored(path);
+        return (tensors.ToDictionary(entry => entry.Key, entry => entry.Value.ToTensor()), metadata);
+    }
+
+    /// <summary>Reads all numbers in the types of the file.</summary>
+    /// <param name="path">File to read.</param>
+    /// <returns>Numbers by name, and the extra text.</returns>
+    public static (Dictionary<string, StoredArray> Tensors, Dictionary<string, string> Metadata) LoadStored(string path) {
         using FileStream file = File.OpenRead(path);
         try {
             return Read(file);
@@ -75,7 +108,7 @@ public static class Safetensors {
         }
     }
 
-    static (Dictionary<string, Tensor>, Dictionary<string, string>) Read(FileStream file) {
+    static (Dictionary<string, StoredArray>, Dictionary<string, string>) Read(FileStream file) {
         byte[] lengthBytes = new byte[8];
         file.ReadExactly(lengthBytes);
         long headerLength = BinaryPrimitives.ReadInt64LittleEndian(lengthBytes), dataStart = 8 + headerLength;
@@ -85,7 +118,7 @@ public static class Safetensors {
         byte[] header = new byte[headerLength];
         file.ReadExactly(header);
         using JsonDocument json = JsonDocument.Parse(Encoding.UTF8.GetString(header));
-        Dictionary<string, Tensor> tensors = [];
+        Dictionary<string, StoredArray> tensors = [];
         Dictionary<string, string> metadata = [];
         foreach (JsonProperty entry in json.RootElement.EnumerateObject()) {
             if (entry.Name is MetadataKey) {
@@ -105,7 +138,7 @@ public static class Safetensors {
             byte[] bytes = new byte[end - start];
             file.Position = dataStart + start;
             file.ReadExactly(bytes);
-            tensors[entry.Name] = Tensor.FromArray(NumberFormat.ToFloats(bytes, type), shape);
+            tensors[entry.Name] = new StoredArray(type, shape, bytes);
         }
         return (tensors, metadata);
     }

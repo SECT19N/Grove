@@ -9,6 +9,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["recognize"] = ("<image> ...           names what is in photos (downloads 47 MB once)", PretrainedSamples.Recognize),
     ["table"] = ("<csv or tsv> <column>    predicts a category column from the numeric columns", TableSample.Run),
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
+    ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
     ["grokking"] = ("[epochs] [report file]  small network that learns by heart first and understands later", GrokkingSample.Run),
     ["gpt"] = ("[text file] [epochs]     small language model that writes letter by letter", GptSample.Run)
 };

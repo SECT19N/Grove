@@ -76,12 +76,12 @@ public sealed class Gpt : Module {
         }
         int past = caches is { Count: > 0 } ? caches[0].Length : 0;
         TransformerParts.CheckLength(past + input.Size(1), MaxLength);
-        Tensor hidden = Layers.Embedding(input, table.Value);
+        Tensor hidden = table.Lookup(input);
         hidden = dropout.Forward(positions?.Forward(hidden, past) ?? hidden);
         for (int i = 0; i < layers.Length; i++) {
             hidden = layers[i].Forward(hidden, null, caches?[i]);
         }
-        return norm.Forward(hidden).MatMul(table.Value.T);         // the same table reads and writes tokens
+        return table.Multiply(norm.Forward(hidden));         // the same table reads and writes tokens
     }
 }
 
@@ -115,7 +115,7 @@ public sealed class Bert : Module {
     /// <summary>Scores for every token at every position. Train them with TokenTransforms.MaskForTraining and <see cref="CrossEntropyLoss"/>.</summary>
     /// <param name="input">Token ids, [batch, time].</param>
     /// <returns>Scores shaped [batch, time, vocabulary].</returns>
-    protected override Tensor Run(Tensor input) => Encode(input).MatMul(table.Value.T);
+    protected override Tensor Run(Tensor input) => table.Multiply(Encode(input));
 
     /// <summary>Finds a vector for each token that depends on the whole text.</summary>
     /// <param name="input">Token ids, [batch, time].</param>
@@ -123,7 +123,7 @@ public sealed class Bert : Module {
     /// <returns>Vectors shaped [batch, time, features].</returns>
     public Tensor Encode(Tensor input, Tensor? segments = null) {
         TransformerParts.CheckLength(input.Size(1), maxLength);
-        Tensor hidden = Layers.Embedding(input, table.Value) + Layers.Embedding(segments ?? Tensor.Zeros(input.Shape), segmentTable.Value);
+        Tensor hidden = table.Lookup(input) + segmentTable.Lookup(segments ?? Tensor.Zeros(input.Shape));
         hidden = dropout.Forward(positions.Forward(hidden));
         Tensor mask = Attention.PaddingMask(Keep(input));
         foreach (TransformerEncoderLayer layer in layers) {
@@ -237,7 +237,7 @@ public sealed class Seq2Seq : Module {
     /// <param name="source">Token ids, [batch, sourceTime].</param>
     /// <returns>Vectors shaped [batch, sourceTime, features].</returns>
     public Tensor Encode(Tensor source) {
-        Tensor hidden = dropout.Forward(sourcePositions.Forward(Layers.Embedding(source, table.Value)));
+        Tensor hidden = dropout.Forward(sourcePositions.Forward(table.Lookup(source)));
         foreach (TransformerEncoderLayer layer in encoder) {
             hidden = layer.Forward(hidden, SourceMask(source));
         }
@@ -250,11 +250,11 @@ public sealed class Seq2Seq : Module {
     /// <param name="source">Source ids, to skip their padding.</param>
     /// <returns>Scores shaped [batch, targetTime, vocabulary].</returns>
     public Tensor Decode(Tensor target, Tensor encoded, Tensor source) {
-        Tensor hidden = dropout.Forward(targetPositions.Forward(Layers.Embedding(target, table.Value)));
+        Tensor hidden = dropout.Forward(targetPositions.Forward(table.Lookup(target)));
         foreach (TransformerDecoderLayer layer in decoder) {
             hidden = layer.Forward(hidden, encoded, SourceMask(source));
         }
-        return decoderNorm.Forward(hidden).MatMul(table.Value.T);
+        return table.Multiply(decoderNorm.Forward(hidden));
     }
 
     /// <summary>Makes input and target for one pair of sequences.</summary>

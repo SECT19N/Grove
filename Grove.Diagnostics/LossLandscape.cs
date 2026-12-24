@@ -54,7 +54,7 @@ public sealed record LossLandscape(double[,] Losses, double Reach) {
     /// <param name="name">Full name of the weight.</param>
     /// <param name="parameter">The weight.</param>
     /// <returns>Whether it is a main weight.</returns>
-    public static bool IsMainWeight(string name, Parameter parameter) => parameter.Value.Rank > 1 && name.Split('.')[^1] is not ("scale" or "shift" or "bias");
+    public static bool IsMainWeight(string name, Parameter parameter) => parameter.Shape.Length > 1 && name.Split('.')[^1] is not ("scale" or "shift" or "bias");
 
     /// <summary>A random step in which each filter is as long as the filter it is added to. Without this, networks with large weights would look flatter than they are.</summary>
     static Tensor Direction(Tensor weights, Random random) {

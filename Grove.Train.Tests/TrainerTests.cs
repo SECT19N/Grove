@@ -217,6 +217,62 @@ public sealed class TrainerTests : IDisposable {
         Assert.Equal(original.Length, Weights(model).Length);
     }
 
+    /// <summary>Packed layers give almost the same results, need less memory, survive saving, and can still be adapted (QLoRA).</summary>
+    [Theory]
+    [InlineData(NumberType.Float16, 0.002), InlineData(NumberType.BFloat16, 0.02), InlineData(NumberType.Int8, 0.03), InlineData(NumberType.Int4, 0.35), InlineData(NumberType.Nf4, 0.35), InlineData(NumberType.Ternary, 3)]
+    public void PackedLayers(NumberType type, double error) {
+        string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "packed.safetensors");
+        foreach (string layer in new[] { "attention", "feedForward", "swiGlu", "conv", "embedding" }) {
+            Tensor.Seed(4);
+            (Module model, Tensor input) = CreateAdaptable(layer);
+            Tensor before = model.Forward(input);
+            model.Quantize(type);
+            Tensor packed = model.Forward(input);
+            Assert.True((packed - before).Abs().Mean().Item() <= error * before.Abs().Mean().Item(), $"{layer}: {(packed - before).Abs().Mean().Item()}");
+
+            Checkpoint.Save(path, model);
+            (Module other, _) = CreateAdaptable(layer);
+            other.Build(input);
+            Checkpoint.Load(path, other);
+            Assert.All(other.NamedParameters().Where(entry => entry.Value.Shape.Length > 1), entry => Assert.Equal(type, entry.Value.Packed?.Type));
+            Assert.Equal(packed.ToArray(), other.Forward(input).ToArray());
+
+            float[] stored = Weights(model);
+            Adapters.Add(model, _ => true, rank: 2);
+            Check.Close(packed.ToArray(), model.Forward(input), 1e-5);
+            Tensor wanted = Tensor.Randn(packed.Shape);
+            Adam optimizer = new(0.05f);
+            Tensor Loss() => (model.Forward(input) - wanted).Square().Mean();
+            double first = Loss().Item();
+            for (int step = 0; step < 20; step++) {
+                model.ZeroGrad();
+                Loss().Backward();
+                optimizer.Step([.. model.Parameters().Where(parameter => parameter.Grad is not null)]);
+            }
+            Assert.True(Loss().Item() < 0.98 * first);
+            Adapters.Remove(model);
+            Assert.Equal(stored, Weights(model));
+
+            model.Quantize(NumberType.Float32);
+            model.Freeze(false);
+            Assert.All(model.Parameters(), parameter => Assert.True(parameter.IsTrainable && parameter.Packed is null));
+        }
+    }
+
+    /// <summary>Different types in one model, and ternary weights that were trained as such.</summary>
+    [Fact]
+    public void MixedTypesAndTernaryTraining() {
+        Tensor.Seed(1);
+        Module model = new Sequential(new Dense(32, Activations.Relu), new QuantizationAware(new Dense(32, Activations.Relu), NumberType.Ternary), new Dense(2));
+        Trainer trainer = new(model, new CrossEntropyLoss(), new Adam(0.02f), new TrainingOptions { Epochs = 30, Metrics = [new Accuracy()] });
+        double accuracy = trainer.Fit(Load())[^1].Metrics["accuracy"];
+        Assert.True(accuracy > 0.85, $"{accuracy}");
+        model.Quantize(name => name.StartsWith("1.") ? NumberType.Ternary : name.StartsWith("0.") ? NumberType.Float16 : NumberType.Int8);
+        Assert.Equal([NumberType.Float16, null, NumberType.Ternary, null, NumberType.Int8, null], model.Parameters().Select(parameter => parameter.Packed?.Type));
+        Assert.InRange(trainer.Test(Load()).Metrics["accuracy"], accuracy - 0.02, 1);
+        Assert.Throws<InvalidOperationException>(() => new Dense(2).Quantize(NumberType.Int8));
+    }
+
     /// <summary>A new head is saved together with the adapters, normal checkpoints hold everything, and files that do not fit change nothing.</summary>
     [Fact]
     public void AdapterFiles() {
