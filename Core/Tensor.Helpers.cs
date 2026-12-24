@@ -1,0 +1,444 @@
+namespace Grove.Core;
+
+public sealed partial class Tensor {
+    [ThreadStatic] private static Random? random;
+
+    /// <summary>Restarts the random numbers behind <see cref="Rand"/> and <see cref="Randn"/> on this thread, so a run can be repeated.</summary>
+    /// <param name="seed">Any number. The same number gives the same values.</param>
+    public static void Seed(int seed) => random = new Random(seed);
+
+    private static Tensor FromRandom(int[] shape, Func<Random, float> next) {
+        random ??= new Random();
+        float[] values = new float[Kernels.Count(shape)];
+        for (int i = 0; i < values.Length; i++) {
+            values[i] = next(random);
+        }
+        return new Tensor(values, [.. shape]);
+    }
+
+    /// <summary>Wraps a number so it can broadcast against any tensor.</summary>
+    private static Tensor Scalar(float value) => new([value], []);
+
+    private static Tensor Filled(float value, int[] shape) {
+        float[] values = new float[Kernels.Count(shape)];
+        if (value is not 0) {
+            Array.Fill(values, value);
+        }
+        return new Tensor(values, [.. shape]);
+    }
+
+    /// <summary>Turns a dimension that counts from the end into one that counts from the start.</summary>
+    private int Resolve(int dim) => Resolve(dim, shape.Length);
+
+    private static int Resolve(int dim, int rank) {
+        int resolved = dim < 0 ? dim + rank : dim;
+        return resolved >= 0 && resolved < rank ? resolved
+            : throw new ArgumentOutOfRangeException(nameof(dim), dim, $"The tensor has {rank} dimensions.");
+    }
+
+    /// <summary>Views the tensor as [outer, size, inner] around one dimension.</summary>
+    private (int Outer, int Size, int Inner) Around(int dim)
+        => (Kernels.Count(shape.AsSpan(0, dim)), shape[dim], Kernels.Count(shape.AsSpan(dim + 1)));
+
+    private int[] ShapeWith(int dim, int size) {
+        int[] result = [.. shape];
+        result[dim] = size;
+        return result;
+    }
+
+    private int[] ReducedShape(int dim, bool keepDim) => keepDim ? ShapeWith(dim, 1) : [.. shape[..dim], .. shape[(dim + 1)..]];
+
+    /// <summary>Applies an operation to two tensors without recording it.</summary>
+    private static Tensor Combine<TOperation>(Tensor a, Tensor b) where TOperation : struct, IBinaryOperation {
+        int[] result = a.shape.AsSpan().SequenceEqual(b.shape) ? a.shape : Broadcasting.Shape(a.shape, b.shape);
+        return new Tensor(Kernels.Binary<TOperation>(a.data, a.shape, b.data, b.shape, result), result);
+    }
+
+    /// <summary>Applies a function to every element and records its slope.</summary>
+    private Tensor Map(Func<float, float> function, Func<Tensor, Tensor> backward)
+        => Record(new Tensor(Kernels.Map(data, function), shape), backward);
+
+    /// <summary>Applies a function whose slope is zero everywhere.</summary>
+    private Tensor MapFlat(Func<float, float> function) => new(Kernels.Map(data, function), shape);
+
+    private static Tensor Add(Tensor a, Tensor b) => Record(Combine<AddOperation>(a, b),
+        new Edge(a, gradient => Broadcasting.SumToShape(gradient, a.shape)),
+        new Edge(b, gradient => Broadcasting.SumToShape(gradient, b.shape)));
+
+    private static Tensor Subtract(Tensor a, Tensor b) => Record(Combine<SubtractOperation>(a, b),
+        new Edge(a, gradient => Broadcasting.SumToShape(gradient, a.shape)),
+        new Edge(b, gradient => -Broadcasting.SumToShape(gradient, b.shape)));
+
+    private static Tensor Multiply(Tensor a, Tensor b) => Record(Combine<MultiplyOperation>(a, b),
+        new Edge(a, gradient => Broadcasting.SumToShape(gradient * b, a.shape)),
+        new Edge(b, gradient => Broadcasting.SumToShape(gradient * a, b.shape)));
+
+    private static Tensor Divide(Tensor a, Tensor b) {
+        Tensor result = Combine<DivideOperation>(a, b);
+        return Record(result, new Edge(a, gradient => Broadcasting.SumToShape(gradient / b, a.shape)),
+                              new Edge(b, gradient => Broadcasting.SumToShape(-(gradient * result) / b, b.shape)));
+    }
+
+    private static Tensor Larger(Tensor a, Tensor b) => Record(Combine<MaximumOperation>(a, b),
+        new Edge(a, gradient => Broadcasting.SumToShape(gradient * a.Ge(b), a.shape)),
+        new Edge(b, gradient => Broadcasting.SumToShape(gradient * b.Gt(a), b.shape)));
+
+    private static Tensor Smaller(Tensor a, Tensor b) => Record(Combine<MinimumOperation>(a, b),
+        new Edge(a, gradient => Broadcasting.SumToShape(gradient * a.Le(b), a.shape)),
+        new Edge(b, gradient => Broadcasting.SumToShape(gradient * b.Lt(a), b.shape)));
+
+    private Tensor ExpOf() {
+        Tensor result = new(Kernels.Unary<ExpOperation>(data), shape);
+        return Record(result, gradient => gradient * result);
+    }
+
+    private Tensor LogOf() => Record(new Tensor(Kernels.Unary<LogOperation>(data), shape), gradient => gradient / this);
+
+    // The slope of a root is infinite at 0. Using 0 there keeps norms of zero vectors trainable.
+    private Tensor SqrtOf() {
+        Tensor result = new(Kernels.Unary<SqrtOperation>(data), shape);
+        return Record(result, gradient => gradient * result.MapFlat(root => root is 0 ? 0 : 0.5f / root));
+    }
+
+    private Tensor PowOf(float power) => Map(value => MathF.Pow(value, power),
+        gradient => gradient * MapFlat(value => value is 0 && power < 1 ? 0 : power * MathF.Pow(value, power - 1)));
+
+    private Tensor TanhOf() {
+        Tensor result = MapFlat(MathF.Tanh);
+        return Record(result, gradient => gradient * (1f - result * result));
+    }
+
+    private Tensor SigmoidOf() {
+        Tensor result = new(Kernels.Unary<SigmoidOperation>(data), shape);
+        return Record(result, gradient => gradient * result * (1f - result));
+    }
+
+    /// <summary>Error function, by the Abramowitz and Stegun formula 7.1.26 (error below 2e-7).</summary>
+    private static float Erf(float value) {
+        double x = Math.Abs(value), t = 1 / (1 + 0.3275911 * x);
+        double tail = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        return (float) (Math.Sign(value) * (1 - tail * Math.Exp(-x * x)));
+    }
+
+    private Tensor ClampTo(float min, float max) => Record(new Tensor(Kernels.Clamp(data, min, max), shape),
+        new Edge(this, gradient => new Tensor(Kernels.KeepInside(gradient.data, data, min, max), shape)));
+
+    private static Tensor Choose(Tensor condition, Tensor a, Tensor b) {
+        int[] result = Broadcasting.Shape(condition.shape, Broadcasting.Shape(a.shape, b.shape));
+        float[] picks = condition.StretchTo(result).data, left = a.StretchTo(result).data, right = b.StretchTo(result).data;
+        float[] output = new float[picks.Length];
+        Kernels.Split(output.Length, output.Length, (start, end) => {
+            for (int i = start; i < end; i++) {
+                output[i] = picks[i] is not 0 ? left[i] : right[i];
+            }
+        });
+        return Record(new Tensor(output, result),
+            new Edge(a, gradient => Broadcasting.SumToShape(Choose(condition, gradient, Scalar(0)), a.shape)),
+            new Edge(b, gradient => Broadcasting.SumToShape(Choose(condition, Scalar(0), gradient), b.shape)));
+    }
+
+    /// <summary>Copies the tensor out to a larger broadcast shape without recording it.</summary>
+    private Tensor StretchTo(int[] target) => target.AsSpan().SequenceEqual(shape) ? this
+        : new Tensor(Kernels.Binary<LeftOperation>(data, shape, [0], [], target), target);
+
+    private Tensor SumAlong(int dim, bool keepDim) {
+        dim = Resolve(dim);
+        (int outer, int size, int inner) = Around(dim);
+        int[] kept = ShapeWith(dim, 1);
+        return Record(new Tensor(Kernels.SumMiddle(data, outer, size, inner), ReducedShape(dim, keepDim)),
+                      gradient => gradient.Reshape(kept).StretchTo(shape));
+    }
+
+    private Tensor SumAll() => Record(Scalar((float) Kernels.Sum(data)), gradient => Filled(gradient.data[0], shape));
+
+    /// <summary>Largest or smallest value along a dimension. The gradient goes to the element that was picked.</summary>
+    private Tensor Extreme(int dim, bool keepDim, bool largest) {
+        dim = Resolve(dim);
+        Tensor picked = Gather(dim, ExtremeIndex(dim, true, largest));
+        return keepDim ? picked : picked.Squeeze(dim);
+    }
+
+    private Tensor ExtremeIndex(int dim, bool keepDim, bool largest) {
+        dim = Resolve(dim);
+        (int outer, int size, int inner) = Around(dim);
+        if (size is 0) {
+            throw new InvalidOperationException("An empty dimension has no largest or smallest element.");
+        }
+        float[] indices = new float[outer * inner];
+        Kernels.Split(outer, data.Length, (start, end) => {
+            for (int block = start; block < end; block++) {
+                for (int column = 0; column < inner; column++) {
+                    int offset = block * size * inner + column, best = 0;
+                    float bestValue = data[offset];
+                    for (int i = 1; i < size && !float.IsNaN(bestValue); i++) {
+                        float value = data[offset + i * inner];
+                        if ((largest ? value > bestValue : value < bestValue) || float.IsNaN(value)) {
+                            best = i;
+                            bestValue = value;
+                        }
+                    }
+                    indices[block * inner + column] = best;
+                }
+            }
+        });
+        return new Tensor(indices, ReducedShape(dim, keepDim));
+    }
+
+    /// <summary>Order that sorts each line along a dimension. Equal values keep their order.</summary>
+    private Tensor SortOrder(int dim, bool descending) {
+        dim = Resolve(dim);
+        (int outer, int size, int inner) = Around(dim);
+        float[] order = new float[data.Length];
+        Kernels.Split(outer, data.Length * 16L, (start, end) => {
+            int[] line = new int[size];
+            for (int block = start; block < end; block++) {
+                for (int column = 0; column < inner; column++) {
+                    int offset = block * size * inner + column;
+                    for (int i = 0; i < size; i++) {
+                        line[i] = i;
+                    }
+                    Array.Sort(line, (first, second) => {
+                        int comparison = data[offset + first * inner].CompareTo(data[offset + second * inner]);
+                        return comparison is 0 ? first - second : descending ? -comparison : comparison;
+                    });
+                    for (int i = 0; i < size; i++) {
+                        order[offset + i * inner] = line[i];
+                    }
+                }
+            }
+        });
+        return new Tensor(order, shape);
+    }
+
+    private (Tensor Values, Tensor Indices) Largest(int count, int dim) {
+        Tensor indices = SortOrder(dim, descending: true).Slice(dim, 0, count);
+        return (Gather(dim, indices), indices);
+    }
+
+    private (Tensor Values, Tensor Indices) Sorted(int dim, bool descending) {
+        Tensor indices = SortOrder(dim, descending);
+        return (Gather(dim, indices), indices);
+    }
+
+    private Tensor ReshapeTo(int[] sizes) {
+        int[] result = [.. sizes];
+        int unknown = Array.IndexOf(result, -1);
+        if (unknown >= 0) {
+            result[unknown] = 1;
+            int known = Kernels.Count(result);
+            result[unknown] = known is 0 ? 0 : data.Length / known;
+        }
+        if (Kernels.Count(result) != data.Length) {
+            throw new ArgumentException($"Cannot reshape [{string.Join(", ", shape)}] to [{string.Join(", ", sizes)}].");
+        }
+        return Record(new Tensor(data, result), gradient => gradient.Reshape(shape));
+    }
+
+    private Tensor Reorder(int[] dims) {
+        int[] order = Array.ConvertAll(dims, Resolve);
+        if (order.Length != shape.Length || order.Distinct().Count() != order.Length) {
+            throw new ArgumentException("Every dimension must appear exactly once.", nameof(dims));
+        }
+        int[] inverse = new int[order.Length];
+        for (int position = 0; position < order.Length; position++) {
+            inverse[order[position]] = position;
+        }
+        return Record(new Tensor(Kernels.Permute(data, shape, order), Array.ConvertAll(order, dim => shape[dim])),
+                      gradient => gradient.Permute(inverse));
+    }
+
+    private Tensor Swap(int first, int second) {
+        int[] order = [.. Enumerable.Range(0, shape.Length)];
+        first = Resolve(first);
+        second = Resolve(second);
+        (order[first], order[second]) = (order[second], order[first]);
+        return Reorder(order);
+    }
+
+    private Tensor AddDimension(int dim) {
+        dim = Resolve(dim, shape.Length + 1);
+        return ReshapeTo([.. shape[..dim], 1, .. shape[dim..]]);
+    }
+
+    private Tensor RemoveDimension(int dim) {
+        dim = Resolve(dim);
+        return shape[dim] is 1 ? ReshapeTo([.. shape[..dim], .. shape[(dim + 1)..]])
+            : throw new ArgumentException($"Dimension {dim} has size {shape[dim]}, not 1.", nameof(dim));
+    }
+
+    private Tensor Range(int dim, int start, int end) {
+        dim = Resolve(dim);
+        (int outer, int size, int inner) = Around(dim);
+        if (start < 0 || end > size || start > end) {
+            throw new ArgumentOutOfRangeException(nameof(start), $"Range {start}..{end} does not fit a dimension of size {size}.");
+        }
+        int run = (end - start) * inner;
+        float[] output = new float[outer * run];
+        for (int block = 0; block < outer; block++) {
+            data.AsSpan((block * size + start) * inner, run).CopyTo(output.AsSpan(block * run));
+        }
+        return Record(new Tensor(output, ShapeWith(dim, end - start)), new Edge(this, null, (gradient, target) => {
+            for (int block = 0; block < outer; block++) {
+                Kernels.AddInto(target.AsSpan((block * size + start) * inner, run), gradient.data.AsSpan(block * run, run));
+            }
+        }));
+    }
+
+    private Tensor PickElements(int dim, Tensor index) {
+        dim = Resolve(dim);
+        if (index.shape.Length != shape.Length) {
+            throw new ArgumentException("The index needs as many dimensions as the tensor.", nameof(index));
+        }
+        int[] strides = Strides.Contiguous(shape), indexShape = index.shape;
+        for (int axis = 0; axis < shape.Length; axis++) {
+            if (axis != dim && indexShape[axis] > shape[axis]) {
+                throw new ArgumentException("The index is larger than the tensor.", nameof(index));
+            }
+        }
+        int[] sources = new int[index.data.Length];
+        Kernels.Split(sources.Length, sources.Length * 4L, (start, end) => {
+            for (int i = start; i < end; i++) {
+                int offset = CheckedIndex(index.data[i], shape[dim]) * strides[dim];
+                for (int axis = shape.Length - 1, rest = i; axis >= 0; axis--) {
+                    if (axis != dim) {
+                        offset += rest % indexShape[axis] * strides[axis];
+                    }
+                    rest /= indexShape[axis];
+                }
+                sources[i] = offset;
+            }
+        });
+        float[] output = Array.ConvertAll(sources, source => data[source]);
+        return Record(new Tensor(output, indexShape), new Edge(this, null, (gradient, target) => {
+            for (int i = 0; i < sources.Length; i++) {
+                target[sources[i]] += gradient.data[i];
+            }
+        }));
+    }
+
+    private Tensor PickSlices(int dim, int[] index) {
+        dim = Resolve(dim);
+        (int outer, int size, int inner) = Around(dim);
+        int count = index.Length;
+        float[] output = new float[checked(outer * count * inner)];
+        Kernels.Split(outer, output.Length, (start, end) => {
+            for (int block = start; block < end; block++) {
+                int from = block * size * inner, to = block * count * inner;
+                if (inner is 1) {
+                    for (int i = 0; i < count; i++) {
+                        output[to + i] = data[from + index[i]];
+                    }
+                } else {
+                    for (int i = 0; i < count; i++) {
+                        data.AsSpan(from + index[i] * inner, inner).CopyTo(output.AsSpan(to + i * inner));
+                    }
+                }
+            }
+        });
+        return Record(new Tensor(output, ShapeWith(dim, count)), new Edge(this, null, (gradient, target) =>
+            Kernels.Split(outer, gradient.data.Length, (start, end) => {
+                for (int block = start; block < end; block++) {
+                    int from = block * size * inner, to = block * count * inner;
+                    for (int i = 0; i < count; i++) {
+                        if (inner is 1) {
+                            target[from + index[i]] += gradient.data[to + i];
+                        } else {
+                            Kernels.AddInto(target.AsSpan(from + index[i] * inner, inner), gradient.data.AsSpan(to + i * inner, inner));
+                        }
+                    }
+                }
+            })));
+    }
+
+    private static int CheckedIndex(float value, int size) {
+        int index = (int) value;
+        return index >= 0 && index < size && index == value ? index
+            : throw new ArgumentOutOfRangeException(nameof(value), value, $"Index does not fit a dimension of size {size}.");
+    }
+
+    private int[] AsIndices(int size) => Array.ConvertAll(data, value => CheckedIndex(value, size));
+
+    private Tensor RepeatEach(int repeats, int dim) {
+        if (repeats is 1) {
+            return this;
+        }
+        dim = Resolve(dim);
+        int[] index = new int[shape[dim] * repeats];
+        for (int i = 0; i < index.Length; i++) {
+            index[i] = i / repeats;
+        }
+        return PickSlices(dim, index);
+    }
+
+    private static Tensor Join(int dim, Tensor[] parts) {
+        if (parts.Length is 0) {
+            throw new ArgumentException("Nothing to join.", nameof(parts));
+        }
+        dim = parts[0].Resolve(dim);
+        int[] result = [.. parts[0].shape];
+        result[dim] = 0;
+        foreach (Tensor part in parts) {
+            bool fits = part.shape.Length == result.Length;
+            for (int axis = 0; fits && axis < result.Length; axis++) {
+                fits = axis == dim || part.shape[axis] == result[axis];
+            }
+            if (!fits) {
+                throw new ArgumentException("Joined tensors may differ only in the joined dimension.", nameof(parts));
+            }
+            result[dim] += part.shape[dim];
+        }
+        float[] output = new float[Kernels.Count(result)];
+        Edge[] inputs = new Edge[parts.Length];
+        int outer = Kernels.Count(result.AsSpan(0, dim)), row = Kernels.Count(result.AsSpan(dim)), offset = 0, start = 0;
+        for (int i = 0; i < parts.Length; i++) {
+            float[] values = parts[i].data;
+            int run = outer is 0 ? 0 : values.Length / outer;
+            for (int block = 0; block < outer; block++) {
+                values.AsSpan(block * run, run).CopyTo(output.AsSpan(block * row + offset));
+            }
+            int from = start, to = start + parts[i].shape[dim];
+            inputs[i] = new Edge(parts[i], gradient => gradient.Slice(dim, from, to));
+            start = to;
+            offset += run;
+        }
+        return Record(new Tensor(output, result), inputs);
+    }
+
+    private Tensor Product(Tensor other) {
+        if (shape.Length is 0 || other.shape.Length is 0) {
+            throw new ArgumentException("MatMul needs at least one dimension on both sides.", nameof(other));
+        }
+        if (shape.Length is 1) {
+            return Unsqueeze(0).Product(other).Squeeze(other.shape.Length is 1 ? 0 : -2);
+        }
+        if (other.shape.Length is 1) {
+            return Product(other.Unsqueeze(1)).Squeeze(-1);
+        }
+        int rows = shape[^2], inner = shape[^1], columns = other.shape[^1];
+        if (other.shape[^2] != inner) {
+            throw new ArgumentException($"Cannot multiply [{string.Join(", ", shape)}] by [{string.Join(", ", other.shape)}].", nameof(other));
+        }
+        if (other.shape.Length is 2 && shape.Length > 2) {
+            return Reshape(-1, inner).Product(other).Reshape([.. shape[..^1], columns]);       // one large multiply is faster
+        }
+        int[] batchShape = Broadcasting.Shape(shape[..^2], other.shape[..^2]);
+        float[] output = Kernels.MatMul(data, MatrixOffsets(shape, batchShape), other.data, MatrixOffsets(other.shape, batchShape), rows, inner, columns);
+        return Record(new Tensor(output, [.. batchShape, rows, columns]),
+            new Edge(this, gradient => Broadcasting.SumToShape(gradient.MatMul(other.T), shape)),
+            new Edge(other, gradient => Broadcasting.SumToShape(T.MatMul(gradient), other.shape)));
+    }
+
+    /// <summary>Where the matrix for each batch entry starts, with batches of size 1 repeated.</summary>
+    private static int[] MatrixOffsets(int[] shape, int[] batchShape) {
+        int[] strides = Kernels.BroadcastStrides(shape[..^2], batchShape);
+        int matrixSize = shape[^1] * shape[^2];
+        int[] offsets = new int[Kernels.Count(batchShape)];
+        for (int i = 0; i < offsets.Length; i++) {
+            for (int dim = batchShape.Length - 1, rest = i; dim >= 0; dim--) {
+                offsets[i] += rest % batchShape[dim] * strides[dim] * matrixSize;
+                rest /= batchShape[dim];
+            }
+        }
+        return offsets;
+    }
+}
