@@ -9,41 +9,52 @@ using Grove.Train;
 
 namespace Grove.Samples;
 
-/// <summary>Compares a neural network with boosted trees on a CSV file.</summary>
+/// <summary>Goes from a raw table to predictions, and compares a neural network with boosted trees.</summary>
 static class TableSample {
     /// <summary>Runs the sample.</summary>
-    /// <param name="arguments">CSV file with a header, and the name of the column to predict.</param>
+    /// <param name="arguments">CSV or TSV file with a header, and the name of the column to predict. Without them, it makes up a table of house sales.</param>
     public static void Run(string[] arguments) {
-        if (arguments.Length < 2) {
-            throw new ArgumentException("Name a CSV file and the column to predict.");
+        if (arguments.Length is 1) {
+            throw new ArgumentException("Name also the column to predict.");
         }
-        CsvTable table = CsvTable.Load(arguments[0]);
-        string[] columns = [.. table.Columns.Where(column => column != arguments[1]
-            && table.Column(column).All(text => string.IsNullOrWhiteSpace(text) || float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _)))];
-        if (columns.Length is 0) {
-            throw new ArgumentException("The file has no numeric columns.");
-        }
-        string[] answers = table.Column(arguments[1]);
-        CategoryEncoder classes = new(answers);
-        Console.WriteLine($"{table.RowCount} rows, {columns.Length} numeric columns, classes: {string.Join(", ", classes.Categories)}");
+        (CsvTable table, string target) = arguments.Length is 0 ? (MadeUpHouses(), "price") : (CsvTable.Load(arguments[0]), arguments[1]);
+        CsvTable[] parts = table.Split(new Random(1), 0.8, 0.2);
+        TablePreparation preparation = TablePreparation.Fit(parts[0], target);           // learns from the training rows only
+        Console.WriteLine($"{table.RowCount} rows\n{preparation}\n{preparation.FeatureNames.Length} inputs for the model\n");
 
-        // Everything learned from data, such as means, must come from the training rows only.
-        int[] order = [.. Enumerable.Range(0, table.RowCount)];
-        new Random(1).Shuffle(order);
-        int trainingCount = table.RowCount * 4 / 5;
-        Tensor Rows(Tensor values, Range range) => values.IndexSelect(0, Tensor.FromArray(Array.ConvertAll(order[range], row => (float) row), order[range].Length));
-        Tensor all = table.ToTensor(columns), labels = classes.ToIds(answers);
-        Tensor training = Rows(all, ..trainingCount), test = Rows(all, trainingCount..), medians = Tables.MedianWithoutMissing(training);
-        training = Tables.FillMissing(training, medians);
-        test = Tables.FillMissing(test, medians);
-        ColumnScaler scaler = ColumnScaler.Standard(training);
-        Tensor trainingLabels = Rows(labels, ..trainingCount), testLabels = Rows(labels, trainingCount..);
-
-        BoostedTrees trees = BoostedTrees.FitClasses(training, trainingLabels, classes.Categories.Length);
-        Console.WriteLine($"Boosted trees:  accuracy {ClassificationMetrics.Accuracy(trees.Predict(test), testLabels):F3}");
         Tensor.Seed(1);
-        Trainer trainer = new(Networks.Mlp([64, 32], classes.Categories.Length, dropout: 0.1f), new CrossEntropyLoss(), new AdamW(0.003f), new TrainingOptions { Epochs = 60 });
-        trainer.Fit(new DataLoader(new TensorDataset(scaler.Apply(training), trainingLabels), 32, shuffle: true));
-        Console.WriteLine($"Neural network: accuracy {ClassificationMetrics.Accuracy(trainer.Predict(scaler.Apply(test)), testLabels):F3}");
+        TableModel model = new(Networks.Mlp([64, 32], preparation.OutputCount, dropout: 0.1f), preparation);
+        model.Fit(parts[0], epochs: 60, optimizer: new AdamW(0.003f), quiet: true);
+        TensorDataset training = preparation.Samples(parts[0]), test = preparation.Samples(parts[1]);
+        BoostedTrees trees = preparation.Classes is null ? BoostedTrees.FitValues(training.Inputs, training.Targets) : BoostedTrees.FitClasses(training.Inputs, training.Targets, preparation.OutputCount);
+        Tensor guesses = trees.Predict(test.Inputs);
+        double treeScore = preparation.Classes is null ? 1 - (guesses.Reshape(-1) - test.Targets.Reshape(-1)).Square().Mean().Item() / MathOps.Var(test.Targets.Reshape(-1), 0, unbiased: false).Item()
+            : ClassificationMetrics.Accuracy(guesses, test.Targets);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Neural network: {model.ScoreName} {model.Score(parts[1]):F3}\nBoosted trees:  {model.ScoreName} {treeScore:F3}\n\nWorth of each column for the network:"));
+        foreach ((string column, double worth) in model.ColumnWorth(parts[1], new Random(1))) {
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {column,-14} {worth,7:F3}"));
+        }
+
+        string path = Path.Combine(Path.GetTempPath(), "table.safetensors");
+        model.Save(path);
+        CsvTable fresh = parts[1].Rows([0, 1, 2]);
+        Console.WriteLine($"\nLoaded from {path}:");
+        foreach ((string guess, string truth) in TableModel.Load(path).Predict(fresh).Zip(fresh.Column(target))) {
+            Console.WriteLine($"  guess {guess}, truth {truth}");
+        }
+    }
+
+    /// <summary>House sales with gaps, dates and texts. Prices rise over time and are higher in spring.</summary>
+    static CsvTable MadeUpHouses() {
+        Random random = new(5);
+        string[] towns = ["Oakfield", "Riverside", "Hilltop", "Lakeview"], heating = ["gas", "heat pump", "oil"];
+        return CsvTable.FromRows(["area", "town", "heating", "sold", "garden", "remark", "price"], Enumerable.Range(0, 3000).Select(number => {
+            int area = random.Next(40, 220), town = random.Next(towns.Length), heat = random.Next(heating.Length);
+            DateTime sold = new DateTime(2020, 1, 1).AddDays(random.Next(5 * 365));
+            bool hasGarden = random.Next(3) > 0;
+            double price = area * (2200 + 500 * town) + (hasGarden ? 40000 : 0) + heat * -8000 + (sold - new DateTime(2020, 1, 1)).TotalDays * 40 + (sold.Month is 4 or 5 or 6 ? 30000 : 0) + random.Next(-15000, 15000);
+            return (string[]) [random.Next(12) is 0 ? "NA" : $"{area}", random.Next(300) is 0 ? $"Village {number}" : towns[town], random.Next(8) is 0 ? "" : heating[heat], $"{sold:yyyy-MM-dd}",
+                hasGarden ? "yes" : "no", $"sale {number}", $"{Math.Round(price / 100) * 100}"];
+        }));
     }
 }

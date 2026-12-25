@@ -55,6 +55,39 @@ public sealed class CsvTable {
         return new CsvTable(columns, hasHeader ? rows[1..] : rows);
     }
 
+    /// <summary>Makes a table from texts in memory.</summary>
+    /// <param name="columns">Column names.</param>
+    /// <param name="rows">One text per column for each row.</param>
+    /// <returns>The table.</returns>
+    public static CsvTable FromRows(IReadOnlyList<string> columns, IEnumerable<IReadOnlyList<string>> rows) {
+        List<string[]> own = [.. rows.Select(row => row.Count == columns.Count ? (string[]) [.. row] : throw new ArgumentException($"A row has {row.Count} fields instead of {columns.Count}.", nameof(rows)))];
+        return new CsvTable([.. columns], own);
+    }
+
+    /// <summary>Some of the rows as a table of its own.</summary>
+    /// <param name="indices">Row numbers from 0, in the wanted order.</param>
+    /// <returns>The smaller table.</returns>
+    public CsvTable Rows(IEnumerable<int> indices) => new(Columns, [.. indices.Select(index => rows[index])]);
+
+    /// <summary>Divides the rows at random, for example into training and test data.</summary>
+    /// <param name="random">Random number source.</param>
+    /// <param name="shares">Size of each part. They add up to 1.</param>
+    /// <returns>One table per share.</returns>
+    public CsvTable[] Split(Random random, params double[] shares)
+        => [.. DatasetSplit.Random(new ListDataset<int>([.. Enumerable.Range(0, RowCount)]), random, shares).Select(part => Rows(Enumerable.Range(0, part.Count).Select(i => part[i])))];
+
+    /// <summary>The same table with the values of one column replaced.</summary>
+    /// <param name="column">Column name.</param>
+    /// <param name="values">One value per row.</param>
+    /// <returns>A new table.</returns>
+    public CsvTable WithColumn(string column, IReadOnlyList<string> values) {
+        int index = Find(column);
+        if (values.Count != rows.Count) {
+            throw new ArgumentException($"The table has {rows.Count} rows, not {values.Count}.", nameof(values));
+        }
+        return new CsvTable(Columns, [.. rows.Select((row, number) => (string[]) [.. row[..index], values[number], .. row[(index + 1)..]])]);
+    }
+
     /// <summary>All values of one column as text.</summary>
     /// <param name="column">Column name.</param>
     /// <returns>One value per row.</returns>

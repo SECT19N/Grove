@@ -11,7 +11,7 @@ dotnet run -c Release --project Grove.Samples -- short
 dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
-dotnet run -c Release --project Grove.Samples -- table flowers.csv kind
+dotnet run -c Release --project Grove.Samples -- table houses.csv price
 dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- compress
 dotnet run -c Release --project Grove.Samples -- order
@@ -364,7 +364,25 @@ report.Add(trainer, landscape.ToSurface());
 
 ## Your own tables
 
-`table` in `Grove.Samples/TableSample.cs` shows the full way for a CSV or TSV file: fill gaps, scale columns, split, then compare boosted trees with a neural network. Fit the scaler on the training rows only. For small tables, the trees are usually the better first try.
+```csharp
+CsvTable[] parts = CsvTable.Load("houses.csv").Split(new Random(1), 0.8, 0.2);
+TablePreparation preparation = TablePreparation.Fit(parts[0], target: "price");    // from the training rows only
+Console.WriteLine(preparation);                                                    // what it decided about each column
+
+TableModel model = new(Networks.Mlp([64, 32], preparation.OutputCount), preparation);
+model.Fit(parts[0], epochs: 60, validation: parts[1]);
+Console.WriteLine($"{model.ScoreName} {model.Score(parts[1]):F3}");
+model.Save("houses.safetensors");
+
+string[] prices = TableModel.Load("houses.safetensors").Predict(CsvTable.Load("new.csv"));
+```
+
+- **Gaps:** numbers and dates get the median, and an extra input tells the model where a value was missing. Texts get a category of their own. Empty fields, `NA`, `N/A`, `NaN`, `null`, `?` and `-` count as missing.
+- **Dates** become days, year, month, day and weekday. December is next to January. For dates such as 03/04/2024, name the format in `TableOptions.DateFormats`.
+- **Texts** with few different values become categories. Rare ones are joined, and new ones do no harm later. Columns with too many different texts are left out.
+- **The target** can be a class or a number. `TableOptions` overrides every automatic choice.
+- `model.ColumnWorth(parts[1], new Random(1))` tells which columns matter.
+- For small tables, `BoostedTrees` are often the better first try. They take the same `preparation.Samples(table)`. The sample `table` compares both.
 
 For tables that do not fit into memory, `new CsvFile("large.csv").ToSamples(["size", "age"], "price")` reads rows only when they are used. `TextFile` does the same for lines of text.
 
