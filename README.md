@@ -319,8 +319,19 @@ Measured with the sample `compress` on a laptop processor (i5-1135G7):
 | `Nf4` | 6.3 MB | 44 ms | 71 % | 99.18 % |
 | `Ternary` | | | | 90.35 %, or 98.95 % when trained for it |
 
-- `Int8` is the only type that also saves time, and only for larger layers. LeNet gets a little slower. It needs a processor with the VNNI instructions. The others are unpacked while the model runs, so they save memory, not time.
-- `Int4` and `Nf4` suit large language models better than CNNs.
+Language models gain more. This is SmolLM2-135M on the same laptop, writing one token at a time and reading a prompt of 256 tokens:
+
+| Type | Memory | Writes, tokens per second | Reads, tokens per second |
+|---|---|---|---|
+| `Float32` | 538 MB | 44 | 677 |
+| `Float16` | 269 MB | 25 | 535 |
+| `BFloat16` | 269 MB | 31 | 562 |
+| `Int8` | 136 MB | 81 | 847 |
+| `Int4` | 85 MB | 75 | 536 |
+| `Nf4` | 77 MB | 82 | 655 |
+
+- `Int8` saves time in dense layers and convolutions, `Int4` and `Nf4` only in dense layers. Both need a processor with the VNNI instructions, and layers as small as those of LeNet gain nothing.
+- `Int4` and `Nf4` suit large language models better than CNNs. In this small model, the texts of `Int4` are already visibly worse than those of `Int8`.
 - For `Ternary`, wrap the layers while training: `new QuantizationAware(new Dense(128), NumberType.Ternary)`.
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
@@ -341,7 +352,7 @@ Tensor photo = new Compose(new Resize(224, 224)).Apply(ImageFile.Read("dog.jpg",
 Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens)).Sigmoid();
 ```
 
-- With this mix of types the model needs 471 MB instead of 1501 MB. On an i5-1135G7 a text takes 51 ms instead of 100 ms, and a photo 371 ms instead of 308 ms.
+- With this mix of types the model needs 471 MB instead of 1501 MB. `Float16` is about as fast as `Float32` for a network of this size, and `Int8` about twice as fast.
 - Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
 - To train your own, use `PairLoss`. The sample `match` does this with a small model.
 

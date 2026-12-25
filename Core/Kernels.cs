@@ -427,6 +427,17 @@ static class Kernels {
             });
             return output;
         }
+        if (batch * rows < Environment.ProcessorCount) {
+            // Few rows, as when a model writes text: each thread takes some of the columns.
+            const int Together = 16;
+            Split((columns + Together - 1) / Together, work, (start, end) => {
+                int from = start * Together, count = Math.Min(end * Together, columns) - from;
+                for (int flatRow = 0; flatRow < batch * rows; flatRow++) {
+                    AddRows(left, leftOffsets[flatRow / rows] + flatRow % rows * inner, right, rightOffsets[flatRow / rows] + from, 0, inner, count, output, flatRow * columns + from, columns);
+                }
+            });
+            return output;
+        }
         Split(batch * rows, work, (start, end) => {
             int flatRow = start;
             while (flatRow < end) {
@@ -435,7 +446,7 @@ static class Kernels {
                 for (int block = 0; block < inner; block += MatMulBlock) {
                     int blockEnd = Math.Min(block + MatMulBlock, inner);
                     for (int row = flatRow; row < stop; row++) {
-                        AddRows(left, leftOffsets[matrix] + row % rows * inner, right, rightOffsets[matrix], block, blockEnd, columns, output, row * columns);
+                        AddRows(left, leftOffsets[matrix] + row % rows * inner, right, rightOffsets[matrix], block, blockEnd, columns, output, row * columns, columns);
                     }
                 }
                 flatRow = stop;
@@ -484,7 +495,7 @@ static class Kernels {
     }
 
     /// <summary>Products of one row with eight rows that follow each other.</summary>
-    static void EightDots(ReadOnlySpan<float> own, ReadOnlySpan<float> others, Span<float> output) {
+    internal static void EightDots(ReadOnlySpan<float> own, ReadOnlySpan<float> others, Span<float> output) {
         int length = own.Length, width = Vector<float>.Count, i = 0;
         ref float left = ref MemoryMarshal.GetReference(own);
         ref float r0 = ref MemoryMarshal.GetReference(others);
@@ -523,17 +534,17 @@ static class Kernels {
         }
     }
 
-    /// <summary>Adds weighted rows of the right matrix onto one output row, four at a time.</summary>
-    static void AddRows(float[] left, int leftOffset, float[] right, int rightOffset, int first, int last, int columns, float[] output, int outputOffset) {
+    /// <summary>Adds weighted rows of the right matrix onto one output row, four at a time. Rows of the right matrix are "stride" apart.</summary>
+    internal static void AddRows(float[] left, int leftOffset, float[] right, int rightOffset, int first, int last, int columns, float[] output, int outputOffset, int stride) {
         ref float target = ref output[outputOffset];
         int width = Vector<float>.Count, k = first;
         for (; k <= last - 4; k += 4) {
             float w0 = left[leftOffset + k], w1 = left[leftOffset + k + 1], w2 = left[leftOffset + k + 2], w3 = left[leftOffset + k + 3];
             Vector<float> v0 = new(w0), v1 = new(w1), v2 = new(w2), v3 = new(w3);
-            ref float r0 = ref right[rightOffset + k * columns];
-            ref float r1 = ref right[rightOffset + (k + 1) * columns];
-            ref float r2 = ref right[rightOffset + (k + 2) * columns];
-            ref float r3 = ref right[rightOffset + (k + 3) * columns];
+            ref float r0 = ref right[rightOffset + k * stride];
+            ref float r1 = ref right[rightOffset + (k + 1) * stride];
+            ref float r2 = ref right[rightOffset + (k + 2) * stride];
+            ref float r3 = ref right[rightOffset + (k + 3) * stride];
             int j = 0;
             for (; j <= columns - width; j += width) {
                 Vector<float> sum = Vector.LoadUnsafe(ref target, (nuint) j);
@@ -551,7 +562,7 @@ static class Kernels {
         for (; k < last; k++) {
             float weight = left[leftOffset + k];
             Vector<float> repeated = new(weight);
-            ref float source = ref right[rightOffset + k * columns];
+            ref float source = ref right[rightOffset + k * stride];
             int j = 0;
             for (; j <= columns - width; j += width) {
                 Vector<float> sum = Vector.LoadUnsafe(ref target, (nuint) j);
@@ -564,7 +575,7 @@ static class Kernels {
     }
 
     /// <summary>Sum of the products of two runs of numbers.</summary>
-    static float Dot(ReadOnlySpan<float> left, ReadOnlySpan<float> right) {
+    internal static float Dot(ReadOnlySpan<float> left, ReadOnlySpan<float> right) {
         ReadOnlySpan<Vector<float>> leftBlocks = MemoryMarshal.Cast<float, Vector<float>>(left);
         ReadOnlySpan<Vector<float>> rightBlocks = MemoryMarshal.Cast<float, Vector<float>>(right);
         Vector<float> lanes = Vector<float>.Zero;

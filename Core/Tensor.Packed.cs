@@ -26,15 +26,13 @@ public sealed partial class Tensor {
         if (input.Rank is 0 || input.Size(-1) != inputs) {
             throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
         }
-        float[] output;
-        if (weights.Matrix is { CanMultiply: true } matrix) {
-            output = matrix.Multiply(input.data, input.data.Length / Math.Max(1, inputs), weights.Scales);
-        } else {
+        float[]? output = weights.Multiply(input.data, input.data.Length / Math.Max(1, inputs));
+        if (output is null) {
             using IDisposable pause = Autograd.NoGrad();
             output = weights.OutputsLast ? input.Reshape(-1, inputs).MatMul(weights.Unpack()).data : MultiplyRows(input, weights.Unpack()).data;
         }
         return Record(new Tensor(output, [.. input.shape[..^1], outputs]),
-            new Edge(input, gradient => gradient.MatMul(weights.OutputsLast ? weights.Unpack().T : weights.Unpack())));
+            new Edge(input, gradient => weights.OutputsLast ? MultiplyRows(gradient, weights.Unpack()) : gradient.MatMul(weights.Unpack())));
     }
 
     /// <summary>Convolution with 8-bit filters, or null if it cannot run directly. Gradients need the normal way.</summary>

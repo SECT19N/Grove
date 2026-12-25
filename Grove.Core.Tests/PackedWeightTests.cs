@@ -43,7 +43,7 @@ public class PackedWeightTests {
     [Fact]
     public void Sizes() {
         Tensor values = Tensor.FromArray(Random(64 * 256, 2), 64, 256);
-        Dictionary<NumberType, double> bytes = new() { [NumberType.Float16] = 2, [NumberType.BFloat16] = 2, [NumberType.Int8] = 1.04, [NumberType.Int4] = 0.63, [NumberType.Nf4] = 0.57, [NumberType.Ternary] = 0.27 };
+        Dictionary<NumberType, double> bytes = new() { [NumberType.Float16] = 2, [NumberType.BFloat16] = 2, [NumberType.Int8] = 1.04, [NumberType.Int4] = 0.65, [NumberType.Nf4] = 0.58, [NumberType.Ternary] = 0.27 };
         foreach ((NumberType type, double each) in bytes) {
             Assert.InRange(PackedWeights.Pack(values, type).ByteCount / (64 * 256.0), 0.9 * each, each);
         }
@@ -99,6 +99,40 @@ public class PackedWeightTests {
                 Assert.Equal(expected.Shape, output.Shape);
                 Assert.Equal(expected.ToArray(), output.ToArray());
             }
+        }
+    }
+
+    /// <summary>Multiplying with packed weights gives the same as unpacking them first, up to the rounding of the inputs. Sizes are random, so that all remainders occur.</summary>
+    [Theory]
+    [InlineData(NumberType.Float16, 1e-5), InlineData(NumberType.BFloat16, 1e-5), InlineData(NumberType.Int4, 0.012), InlineData(NumberType.Nf4, 0.02), InlineData(NumberType.Ternary, 1e-5)]
+    public void MultipliesLikeUnpacked(NumberType type, double error) {
+        Random random = new(8);
+        for (int round = 0; round < 80; round++) {
+            int rows = round % 4 is 0 ? random.Next(1, 90) : random.Next(1, 9), inputs = random.Next(1, 200), outputs = random.Next(1, 150);
+            bool outputsLast = random.Next(2) is 0;
+            Tensor weights = Tensor.FromArray(Random(inputs * outputs, round), outputsLast ? [inputs, outputs] : [outputs, inputs]), input = Tensor.FromArray(Random(rows * inputs, 100 + round), rows, inputs);
+            Parameter parameter = new() { OutputsLast = outputsLast, Value = weights };
+            parameter.Packed = PackedWeights.Pack(weights, type, outputsLast);
+            Tensor unpacked = parameter.Value;
+            // Errors add up like random steps, so they grow with the root of the number of inputs.
+            Check.Close(input.MatMul(outputsLast ? unpacked : unpacked.T).ToArray(), parameter.Multiply(input), error * Math.Sqrt(inputs));
+        }
+    }
+
+    /// <summary>Whole inputs and whole 4-bit weights with scales of 1 leave nothing to round.</summary>
+    [Fact]
+    public void WholeFourBitNumbersMultiplyExactly() {
+        Random random = new(9);
+        for (int round = 0; round < 60; round++) {
+            int rows = random.Next(1, 40), inputs = random.Next(2, 150), outputs = random.Next(1, 100), low = random.Next(0, 256);
+            bool outputsLast = random.Next(2) is 0;
+            float[] input = [.. Enumerable.Range(0, rows * inputs).Select(i => (float) (i % inputs is 0 ? -low : i % inputs is 1 ? 255 - low : random.Next(256) - low))];
+            // A block that contains -8 has the scale 1.
+            float[] weights = [.. Enumerable.Range(0, inputs * outputs).Select(i => (float) (i % (outputsLast ? outputs : inputs) % 32 is 0 ? -8 : random.Next(-8, 8)))];
+            Parameter parameter = new() { OutputsLast = outputsLast, Value = Tensor.FromArray(weights, outputsLast ? [inputs, outputs] : [outputs, inputs]) };
+            Tensor expected = Tensor.FromArray(input, rows, inputs).MatMul(outputsLast ? parameter.Value : parameter.Value.T);
+            parameter.Packed = PackedWeights.Pack(parameter.Value, NumberType.Int4, outputsLast);
+            Assert.Equal(expected.ToArray(), parameter.Multiply(Tensor.FromArray(input, rows, inputs)).ToArray());
         }
     }
 

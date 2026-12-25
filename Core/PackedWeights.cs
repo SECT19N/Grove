@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -37,11 +38,19 @@ public sealed class PackedWeights {
     static readonly float[] Nf4Codes = [-1f, -0.6961928f, -0.5250730f, -0.3949175f, -0.2844414f, -0.1847734f, -0.0911704f, 0f,
                                         0.0795803f, 0.1609302f, 0.2461123f, 0.3379152f, 0.4407098f, 0.5626170f, 0.7229568f, 1f];
 
+    static readonly float[] Int4Codes = [.. Enumerable.Range(-8, 16)];
+
     private readonly int[] shape;
     private readonly byte[]? data;
     private readonly float[] scales;
+    private readonly Int4Matrix? small;
 
     private PackedWeights(NumberType type, int[] shape, bool outputsLast, byte[]? data, float[] scales, Int8Matrix? matrix = null) {
+        if (type is NumberType.Int4 or NumberType.Nf4 && shape.Length is 2 && Int4Matrix.CanMultiply(outputsLast ? shape[0] : shape[1])) {
+            // Only the fast order is kept.
+            small = new Int4Matrix(data, scales, BlockOf(type), CodesOf(type), shape[0], shape[1], outputsLast);
+            (data, scales) = (null, []);
+        }
         Type = type;
         this.shape = shape;
         OutputsLast = outputsLast;
@@ -60,10 +69,18 @@ public sealed class PackedWeights {
     public bool OutputsLast { get; }
 
     /// <summary>The scales. One per output or per block, and none for the float types.</summary>
-    public float[] Scales => scales;
+    public float[] Scales {
+        get {
+            if (small is null) {
+                return scales;
+            }
+            int blocks = small.ScaleCount / Math.Max(1, Rows);
+            return [.. Enumerable.Range(0, small.ScaleCount).Select(i => small.ScaleAt(i / blocks, i % blocks))];
+        }
+    }
 
     /// <summary>Memory used, in bytes.</summary>
-    public long ByteCount => (data?.Length ?? Matrix!.ByteCount) + 4L * scales.Length;
+    public long ByteCount => (data?.Length ?? small?.ByteCount ?? Matrix!.ByteCount) + 4L * scales.Length;
 
     /// <summary>The numbers ready for fast multiplication. Only for <see cref="NumberType.Int8"/>.</summary>
     internal Int8Matrix? Matrix { get; }
@@ -173,6 +190,16 @@ public sealed class PackedWeights {
         if (data is not null) {
             return [.. data];
         }
+        if (small is not null) {
+            int rowBytes = (RowLength + 1) / 2;
+            byte[] pairs = new byte[Rows * rowBytes];
+            for (int row = 0; row < Rows; row++) {
+                for (int i = 0; i < RowLength; i++) {
+                    pairs[row * rowBytes + i / 2] |= (byte) (small.CodeAt(row, i) << 4 * (i % 2));
+                }
+            }
+            return pairs;
+        }
         byte[] bytes = new byte[Kernels.Count(shape)];
         for (int i = 0; i < bytes.Length; i++) {
             bytes[i] = (byte) Matrix!.CodeAt(i);
@@ -193,6 +220,79 @@ public sealed class PackedWeights {
         return new Tensor(values, shape);
     }
 
+    /// <summary>Multiplies rows with the matrix without unpacking all of it, or returns null if this type cannot do that here.</summary>
+    /// <param name="input">Values shaped [rows, inputs].</param>
+    /// <param name="rows">Number of rows.</param>
+    /// <returns>Values shaped [rows, outputs], or null.</returns>
+    internal float[]? Multiply(float[] input, int rows) => Matrix is { CanMultiply: true } ? Matrix.Multiply(input, rows, scales) : small is not null ? small.Multiply(input, rows)
+        : Type is NumberType.Float16 or NumberType.BFloat16 ? OutputsLast ? MultiplyColumns(input, rows) : MultiplyRows(input, rows) : null;
+
+    /// <summary>For 16-bit floats with the outputs in the columns: each thread unpacks a small part of its own columns at a time, so it stays in the cache.</summary>
+    private float[] MultiplyColumns(float[] input, int rows) {
+        const int Together = 16, Block = 32;
+        int inputs = shape[0], outputs = shape[1];
+        float[] output = new float[checked(rows * outputs)];
+        Kernels.Split((outputs + Together - 1) / Together, (long) rows * inputs * outputs / 4, (start, end) => {
+            int from = start * Together, count = Math.Min(end * Together, outputs) - from;
+            float[] part = ArrayPool<float>.Shared.Rent(Block * count);
+            for (int first = 0; first < inputs; first += Block) {
+                int height = Math.Min(Block, inputs - first);
+                for (int i = 0; i < height; i++) {
+                    ToFloats((first + i) * outputs + from, part.AsSpan(i * count, count));
+                }
+                for (int row = 0; row < rows; row++) {
+                    Kernels.AddRows(input, row * inputs + first, part, 0, 0, height, count, output, row * outputs + from, count);
+                }
+            }
+            ArrayPool<float>.Shared.Return(part);
+        });
+        return output;
+    }
+
+    /// <summary>The same with the outputs in the rows. Eight of them are unpacked at a time.</summary>
+    private float[] MultiplyRows(float[] input, int rows) {
+        const int Together = 8;
+        int inputs = shape[1], outputs = shape[0];
+        float[] output = new float[checked(rows * outputs)];
+        Kernels.Split((outputs + Together - 1) / Together, (long) rows * inputs * outputs / 4, (start, end) => {
+            float[] part = ArrayPool<float>.Shared.Rent(Together * inputs);
+            for (int first = start * Together; first < Math.Min(end * Together, outputs); first += Together) {
+                int height = Math.Min(Together, outputs - first);
+                ToFloats(first * inputs, part.AsSpan(0, height * inputs));
+                for (int row = 0; row < rows; row++) {
+                    ReadOnlySpan<float> own = input.AsSpan(row * inputs, inputs);
+                    if (height is Together) {
+                        Kernels.EightDots(own, part.AsSpan(0, Together * inputs), output.AsSpan(row * outputs + first, Together));
+                        continue;
+                    }
+                    for (int i = 0; i < height; i++) {
+                        output[row * outputs + first + i] = Kernels.Dot(own, part.AsSpan(i * inputs, inputs));
+                    }
+                }
+            }
+            ArrayPool<float>.Shared.Return(part);
+        });
+        return output;
+    }
+
+    /// <summary>Unpacks 16-bit floats from any place.</summary>
+    private void ToFloats(int start, Span<float> target) {
+        ReadOnlySpan<ushort> source = MemoryMarshal.Cast<byte, ushort>(data.AsSpan(2 * start, 2 * target.Length));
+        if (Type is NumberType.Float16) {
+            HalfToFloat(source, target);
+            return;
+        }
+        int i = 0, width = Vector<ushort>.Count;
+        for (; i <= source.Length - width; i += width) {
+            Vector.Widen(new Vector<ushort>(source[i..]), out Vector<uint> low, out Vector<uint> high);
+            Vector.AsVectorSingle(Vector.ShiftLeft(low, 16)).CopyTo(target[i..]);
+            Vector.AsVectorSingle(Vector.ShiftLeft(high, 16)).CopyTo(target[(i + width / 2)..]);
+        }
+        for (; i < source.Length; i++) {
+            target[i] = BitConverter.UInt32BitsToSingle((uint) source[i] << 16);
+        }
+    }
+
     /// <summary>Unpacks one entry of the first dimension, such as one token of an embedding table.</summary>
     /// <param name="row">Index in the first dimension.</param>
     /// <param name="target">Receives the values.</param>
@@ -204,13 +304,8 @@ public sealed class PackedWeights {
         }
         switch (Type) {
             case NumberType.Float16:
-                HalfToFloat(MemoryMarshal.Cast<byte, ushort>(data.AsSpan(2 * row * length, 2 * length)), target);
-                break;
             case NumberType.BFloat16:
-                ReadOnlySpan<ushort> upper = MemoryMarshal.Cast<byte, ushort>(data.AsSpan(2 * row * length, 2 * length));
-                for (int i = 0; i < length; i++) {
-                    target[i] = BitConverter.UInt32BitsToSingle((uint) upper[i] << 16);
-                }
+                ToFloats(row * length, target);
                 break;
             case NumberType.Int8:
                 Matrix!.UnpackRow(row, scales, target);
@@ -219,6 +314,13 @@ public sealed class PackedWeights {
                 ReadOnlySpan<byte> own = data.AsSpan(row * ((length + 3) / 4), (length + 3) / 4);
                 for (int i = 0; i < length; i++) {
                     target[i] = ((own[i / 4] >> 2 * (i % 4) & 3) - 1) * scales[OutputsLast ? i % shape[^1] : row];
+                }
+                break;
+            }
+            case NumberType.Int4 or NumberType.Nf4 when small is not null: {
+                float[] codes = CodesOf(Type);
+                for (int i = 0, block = BlockOf(Type); i < length; i++) {
+                    target[i] = codes[small.CodeAt(row, i)] * small.ScaleAt(row, i / block);
                 }
                 break;
             }
@@ -245,6 +347,8 @@ public sealed class PackedWeights {
             }
         }
     }
+
+    static float[] CodesOf(NumberType type) => type is NumberType.Int4 ? Int4Codes : Nf4Codes;
 
     static int BlockOf(NumberType type) => type is NumberType.Int4 ? Int4Block : Nf4Block;
 

@@ -98,8 +98,17 @@ sealed class Int8Matrix {
         if (output.Length is 0 || Inputs is 0) {
             return output;
         }
-        int width = quads * Quad;
-        Kernels.Split((rows + Quad - 1) / Quad, (long) rows * Inputs * Outputs / 16, (start, end) => {
+        int width = quads * Quad, fours = (rows + Quad - 1) / Quad, blocks = (Outputs + BlockOutputs - 1) / BlockOutputs;
+        long work = (long) rows * Inputs * Outputs / 16;
+        // Many rows: each thread takes some of them. Few rows, as when writing text: each thread takes some of the outputs.
+        if (fours >= Environment.ProcessorCount) {
+            Kernels.Split(fours, work, (start, end) => Run(start, end, 0, blocks));
+        } else {
+            Kernels.Split(blocks, work, (start, end) => Run(0, fours, start, end));
+        }
+        return output;
+
+        void Run(int start, int end, int firstBlock, int lastBlock) {
             byte[] rounded = ArrayPool<byte>.Shared.Rent(Quad * width);
             Array.Clear(rounded);
             Span<Range> ranges = stackalloc Range[Quad];
@@ -110,11 +119,10 @@ sealed class Int8Matrix {
                     ranges[row] = Range.Of(own);
                     Round(own, rounded.AsSpan(row * width, Inputs), ranges[row]);
                 }
-                MultiplyRows(ref MemoryMarshal.GetArrayDataReference(rounded), width, count, ranges, scales, output.AsSpan(first * Outputs, count * Outputs));
+                MultiplyRows(ref MemoryMarshal.GetArrayDataReference(rounded), width, count, ranges, scales, output.AsSpan(first * Outputs, count * Outputs), firstBlock, lastBlock);
             }
             ArrayPool<byte>.Shared.Return(rounded);
-        });
-        return output;
+        }
     }
 
     /// <summary>Slides the filters over images. Each image is rounded to 8 bits over its own range.</summary>
@@ -192,7 +200,7 @@ sealed class Int8Matrix {
                             }
                         }
                     }
-                    MultiplyRows(ref MemoryMarshal.GetArrayDataReference(windows), width, count, ranges, scales, results.AsSpan(0, count * Outputs));
+                    MultiplyRows(ref MemoryMarshal.GetArrayDataReference(windows), width, count, ranges, scales, results.AsSpan(0, count * Outputs), 0, (Outputs + BlockOutputs - 1) / BlockOutputs);
                     for (int filter = 0; filter < Outputs; filter++) {
                         int target = outputStart + filter * positions + first;
                         for (int i = 0; i < count; i++) {
@@ -208,7 +216,7 @@ sealed class Int8Matrix {
     }
 
     /// <summary>How floats are rounded to 0..255. Zero is always exact.</summary>
-    readonly record struct Range(float Scale, int Zero) {
+    internal readonly record struct Range(float Scale, int Zero) {
         /// <summary>Finds the range of some numbers.</summary>
         public static Range Of(ReadOnlySpan<float> values) {
             Vector256<float> low = Vector256<float>.Zero, high = Vector256<float>.Zero;
@@ -233,7 +241,8 @@ sealed class Int8Matrix {
         }
     }
 
-    static void Round(ReadOnlySpan<float> values, Span<byte> target, Range range) {
+    /// <summary>Rounds numbers to whole ones within a range.</summary>
+    internal static void Round(ReadOnlySpan<float> values, Span<byte> target, Range range) {
         float factor = 1 / range.Scale;
         Vector256<float> factors = Vector256.Create(factor);
         Vector256<int> zero = Vector256.Create(range.Zero);
@@ -249,10 +258,11 @@ sealed class Int8Matrix {
         Vector256<int> Codes(ReadOnlySpan<float> source) => Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Create(source) * factors) + zero, Vector256<int>.Zero);
     }
 
-    /// <summary>Multiplies up to four rounded rows with all outputs.</summary>
-    private void MultiplyRows(ref byte rows, int width, int count, ReadOnlySpan<Range> ranges, ReadOnlySpan<float> scales, Span<float> output) {
+    /// <summary>Multiplies up to four rounded rows with some blocks of outputs.</summary>
+    private void MultiplyRows(ref byte rows, int width, int count, ReadOnlySpan<Range> ranges, ReadOnlySpan<float> scales, Span<float> output, int firstBlock, int lastBlock) {
         Span<int> totals = stackalloc int[Quad * BlockOutputs];
-        for (int first = 0, block = 0; first < Outputs; first += BlockOutputs, block++) {
+        for (int block = firstBlock; block < lastBlock; block++) {
+            int first = block * BlockOutputs;
             ref sbyte weights = ref codes[block * quads * Quad * BlockOutputs];
             if (count is Quad) {
                 AddFourRows(ref rows, width, ref weights, quads, totals);
@@ -307,8 +317,21 @@ sealed class Int8Matrix {
     }
 
     static void AddRow(ref byte row, ref sbyte weights, int quads, Span<int> totals) {
-        Vector256<int> low = default, high = default;
-        for (int quad = 0; quad < quads; quad++) {
+        // Three sums take turns, so that the processor need not wait for the last result.
+        Vector256<int> low = default, high = default, low1 = default, high1 = default, low2 = default, high2 = default;
+        int quad = 0;
+        for (; quad + 2 < quads; quad += 3) {
+            Vector256<byte> own = Repeat(ref row, quad * Quad), own1 = Repeat(ref row, (quad + 1) * Quad), own2 = Repeat(ref row, (quad + 2) * Quad);
+            low = AvxVnni.MultiplyWideningAndAdd(low, own, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64)));
+            high = AvxVnni.MultiplyWideningAndAdd(high, own, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 32)));
+            low1 = AvxVnni.MultiplyWideningAndAdd(low1, own1, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 64)));
+            high1 = AvxVnni.MultiplyWideningAndAdd(high1, own1, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 96)));
+            low2 = AvxVnni.MultiplyWideningAndAdd(low2, own2, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 128)));
+            high2 = AvxVnni.MultiplyWideningAndAdd(high2, own2, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 160)));
+        }
+        low += low1 + low2;
+        high += high1 + high2;
+        for (; quad < quads; quad++) {
             Vector256<byte> own = Repeat(ref row, quad * Quad);
             low = AvxVnni.MultiplyWideningAndAdd(low, own, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64)));
             high = AvxVnni.MultiplyWideningAndAdd(high, own, Vector256.LoadUnsafe(ref weights, (nuint) (quad * 64 + 32)));
