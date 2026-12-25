@@ -25,7 +25,7 @@ public class BroadcastingTests {
     /// <summary>A gradient is summed back to the input shape.</summary>
     [Fact]
     public void SumToShapeReducesBroadcastDims()
-        => Check.Close([3, 1], [6, 6, 6], Broadcasting.SumToShape(Tensor.Ones(2, 3, 2), [3, 1]));
+        => Check.Close([3, 1], [4, 4, 4], Broadcasting.SumToShape(Tensor.Ones(2, 3, 2), [3, 1]));
 }
 
 /// <summary>Tests for the numeric gradient check.</summary>
