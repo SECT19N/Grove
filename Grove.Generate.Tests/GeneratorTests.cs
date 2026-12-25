@@ -6,9 +6,9 @@ namespace Grove.Generate.Tests;
 public class GeneratorTests {
     static readonly int[] Prompt = [3, 1, 4, 1, 5];
 
-    static Gpt Model(int seed, bool modern = false, int maxLength = 64, int layers = 2, int? keyValueHeads = null) {
+    static Gpt Model(int seed, bool modern = false, int maxLength = 64, int layers = 2, int? keyValueHeads = null, int? distinctLayers = null) {
         Tensor.Seed(seed);
-        Gpt model = new(11, new TransformerOptions { Features = 16, Heads = 4, Layers = layers, MaxLength = maxLength, Dropout = 0.3f }, modern, keyValueHeads);
+        Gpt model = new(11, new TransformerOptions { Features = 16, Heads = 4, Layers = layers, MaxLength = maxLength, Dropout = 0.3f, DistinctLayers = distinctLayers }, modern, keyValueHeads);
         model.Build(Tensor.Zeros(1, 4));
         foreach (Parameter parameter in model.Parameters()) {
             parameter.Value = parameter.Value * 3f;           // larger scores, so that the tokens differ in probability
@@ -18,9 +18,9 @@ public class GeneratorTests {
 
     /// <summary>The cache never changes the text, also when the text outgrows the model.</summary>
     [Theory]
-    [InlineData(false, 64, null), InlineData(true, 64, null), InlineData(true, 64, 2), InlineData(false, 8, null), InlineData(true, 7, 1)]
-    public void CacheGivesTheSameText(bool modern, int maxLength, int? keyValueHeads) {
-        Gpt model = Model(1, modern, maxLength, keyValueHeads: keyValueHeads);
+    [InlineData(false, 64, null), InlineData(true, 64, null), InlineData(true, 64, 2), InlineData(false, 8, null), InlineData(true, 7, 1), InlineData(true, 64, null, 1)]
+    public void CacheGivesTheSameText(bool modern, int maxLength, int? keyValueHeads, int? distinctLayers = null) {
+        Gpt model = Model(1, modern, maxLength, keyValueHeads: keyValueHeads, distinctLayers: distinctLayers);
         GenerationOptions options = new() { MaxTokens = 40, Temperature = 0.8f, TopK = 8, RepetitionPenalty = 1.1f };
         int[] cached = Generator.Generate(model, Prompt, new Random(5), options);
         Assert.Equal(40, cached.Length);

@@ -22,6 +22,55 @@ public class TransformerModelTests {
     static Tensor RandomIds(Random random, int low, int high, params int[] shape)
         => Tensor.FromArray([.. Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(_ => (float) random.Next(low, high))], shape);
 
+    /// <summary>Layers with shared weights calculate the same as separate layers with equal weights, and each shared weight collects the gradients of all its uses.</summary>
+    /// <param name="distinct">Layers with weights of their own.</param>
+    /// <param name="order">Which of them runs at each place.</param>
+    [Theory]
+    [InlineData(1, new[] { 0, 0, 0, 0 }), InlineData(2, new[] { 0, 0, 1, 1 }), InlineData(3, new[] { 0, 0, 1, 2 })]
+    public void SharedLayersMatchEqualSeparateLayers(int distinct, int[] order) {
+        Tensor ids = Check.Of([1, 2, 3, 4, 5, 6], 2, 3);
+        Tensor.Seed(3);
+        Gpt shared = new(10, Small with { Layers = 4, DistinctLayers = distinct }, modern: true), separate = new(10, Small with { Layers = 4 }, modern: true);
+        shared.Build(ids);
+        separate.Build(ids);
+        Dictionary<string, Parameter> own = shared.NamedParameters().ToDictionary(entry => entry.Name, entry => entry.Value);
+        string Source(string name) => name.StartsWith("layer") ? $"layer{order[name[5] - '0']}{name[6..]}" : name;
+        foreach ((string name, Parameter value) in separate.NamedParameters()) {
+            value.Value = own[Source(name)].Value.Detach();
+        }
+        Assert.Equal(4, shared.LayerCount);
+        Assert.Equal(distinct, shared.NamedParameters().Where(entry => entry.Name.StartsWith("layer")).Select(entry => entry.Name.Split('.')[0]).Distinct().Count());
+        Tensor output = shared.Forward(ids), expected = separate.Forward(ids);
+        Check.Close(expected.ToArray(), output);
+        output.Square().Mean().Backward();
+        expected.Square().Mean().Backward();
+        foreach (IGrouping<string, (string Name, Parameter Value)> uses in separate.NamedParameters().GroupBy(entry => Source(entry.Name))) {
+            Check.Close(uses.Select(entry => entry.Value.Grad).Aggregate((sum, next) => sum + next).ToArray(), own[uses.Key].Grad);
+        }
+    }
+
+    /// <summary>Every transformer can share its layers, and learns with them.</summary>
+    [Fact]
+    public void AllTransformersCanShareLayers() {
+        TransformerOptions options = Small with { Layers = 3, DistinctLayers = 1 };
+        Tensor ids = Check.Of([1, 2, 3, 4, 5, 6], 2, 3);
+        int Count(Module model, Tensor sample) {
+            model.Build(sample);
+            return model.Parameters().Sum(parameter => parameter.Shape.Aggregate(1, (product, size) => product * size));
+        }
+        Assert.Equal(Count(new Bert(10, Small with { Layers = 1 }), ids), Count(new Bert(10, options), ids));
+        Assert.Equal(Count(new Seq2Seq(10, 2, Small with { Layers = 1 }), ids), Count(new Seq2Seq(10, 2, options), ids));
+        Tensor images = Tensor.Randn(2, 3, 8, 8);
+        Assert.Equal(Count(new VisionTransformer(3, 4, Small with { Layers = 1 }), images), Count(new VisionTransformer(3, 4, options), images));
+        foreach (int wrong in new[] { 0, 4, -1 }) {
+            Assert.Throws<ArgumentException>(() => new Gpt(10, options with { DistinctLayers = wrong }));
+        }
+        Gpt model = new(10, options, modern: true);
+        Tensor wanted = Check.Of([2, 3, 4, 5, 6, 7], 2, 3);
+        float loss = Train(model, new AdamW(0.003f), 60, () => Losses.MaskedCrossEntropy(model.Forward(ids), wanted));
+        Assert.True(loss < 0.1, $"loss {loss}");
+    }
+
     /// <summary>A GPT learns to count upward, and later tokens never change earlier scores.</summary>
     [Theory]
     [InlineData(false), InlineData(true)]

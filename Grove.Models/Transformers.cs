@@ -34,6 +34,10 @@ public sealed record TransformerOptions {
 
     /// <summary>Give a <see cref="Gpt"/> a table of its own for writing tokens, instead of using the one for reading.</summary>
     public bool SeparateOutput { get; init; }
+
+    /// <summary>How many layers have weights of their own, or null for all of them. With fewer, neighbouring layers use the same weights: 1 runs a single layer again and again.
+    /// This saves memory and shrinks the file, but not the time for a step.</summary>
+    public int? DistinctLayers { get; init; }
 }
 
 /// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
@@ -59,12 +63,9 @@ public sealed class Gpt : Module {
         output = options.SeparateOutput ? AddParameter("output", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f)) : table;
         positions = modern ? null : AddChild(new PositionalEmbedding(MaxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
-        layers = new TransformerEncoderLayer[options.Layers];
-        for (int i = 0; i < layers.Length; i++) {
-            layers[i] = AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
-                                                             gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
-                                                             skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}");
-        }
+        layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
+                                                                                            gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
+                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}"));
         norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
     }
 
@@ -246,10 +247,7 @@ public sealed class Seq2Seq : Module {
         targetPositions = AddChild(new PositionalEmbedding(options.MaxLength), "targetPositions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         encoder = TransformerParts.Encoder(options, AddChild);
-        decoder = new TransformerDecoderLayer[options.Layers];
-        for (int i = 0; i < decoder.Length; i++) {
-            decoder[i] = AddChild(new TransformerDecoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"decoder{i}");
-        }
+        decoder = TransformerParts.Layers(options, i => AddChild(new TransformerDecoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"decoder{i}"));
         encoderNorm = AddChild(new LayerNorm(), "encoderNorm");
         decoderNorm = AddChild(new LayerNorm(), "decoderNorm");
     }
@@ -317,12 +315,23 @@ static class TransformerParts {
     /// <param name="options">Sizes.</param>
     /// <param name="register">Adds each layer to the model.</param>
     /// <returns>The layers.</returns>
-    public static TransformerEncoderLayer[] Encoder(TransformerOptions options, Func<TransformerEncoderLayer, string?, TransformerEncoderLayer> register) {
-        TransformerEncoderLayer[] layers = new TransformerEncoderLayer[options.Layers];
-        for (int i = 0; i < layers.Length; i++) {
-            layers[i] = register(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"layer{i}");
+    public static TransformerEncoderLayer[] Encoder(TransformerOptions options, Func<TransformerEncoderLayer, string?, TransformerEncoderLayer> register)
+        => Layers(options, i => register(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"layer{i}"));
+
+    /// <summary>Creates a stack of layers in the order in which they run. Layers that share their weights are the same object.</summary>
+    /// <param name="options">Sizes.</param>
+    /// <param name="create">Creates a layer with weights of its own and adds it to the model.</param>
+    /// <returns>As many entries as the stack has layers.</returns>
+    public static TLayer[] Layers<TLayer>(TransformerOptions options, Func<int, TLayer> create) {
+        int count = options.Layers, distinct = options.DistinctLayers ?? count;
+        if (distinct > count || distinct < 1 && count > 0) {
+            throw new ArgumentException($"{nameof(TransformerOptions.DistinctLayers)} must be between 1 and the number of layers ({count}), not {distinct}.", nameof(options));
         }
-        return layers;
+        TLayer[] own = new TLayer[distinct];
+        for (int i = 0; i < distinct; i++) {
+            own[i] = create(i);
+        }
+        return [.. Enumerable.Range(0, count).Select(i => own[(int) ((long) i * distinct / count)])];
     }
 
     /// <summary>Explains when a sequence is too long.</summary>

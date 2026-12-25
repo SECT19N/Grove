@@ -356,6 +356,26 @@ Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens
 - Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
 - To train your own, use `PairLoss`. The sample `match` does this with a small model.
 
+## Using a layer more than once
+
+Use the same object at several places. Its weights exist once, collect the gradients of all uses, and are stored once by `ModelFile`:
+
+```csharp
+Sequential block = new(new Dense(64), new LayerNorm(), new Gelu());
+Sequential network = new(new Dense(64), block, block, block, new Dense(10));
+```
+
+All transformers have a setting for this. Here, six layers run, but only one has to be stored:
+
+```csharp
+Gpt small = new(vocabularySize: 1000, new TransformerOptions { Layers = 6, DistinctLayers = 1 }, modern: true);
+```
+
+- This saves memory for weights, not time. While training, the results of every use are still kept.
+- A network with shared layers can learn less than one of the same depth with separate layers. `DistinctLayers = 2` or `3` is a middle way.
+- Avoid `BatchNorm` in a shared block, because it mixes the statistics of all uses. Other norms are fine.
+- `Repeat` is the opposite: it stacks copies that each have their own weights.
+
 ## Published language models
 
 `LanguageModel` loads models built like Llama from a folder as on Hugging Face, with `config.json`, `tokenizer.json` and safetensors files:
