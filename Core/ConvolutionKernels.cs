@@ -150,6 +150,10 @@ static class ConvolutionKernels {
 
     /// <summary>Copies each image into rows that are easy to read, and runs all filter blocks on several threads.</summary>
     static void Run(float[] images, int batch, WindowShape shape, BlockAction action) {
+        if (shape.Groups > 1 && shape.Groups == shape.Channels) {
+            RunChannels(images, batch, shape, action);
+            return;
+        }
         Layout layout = new(shape);
         List<Block> blocks = [];
         int perGroup = shape.Filters / shape.Groups;
@@ -191,6 +195,24 @@ static class ConvolutionKernels {
         }
     }
 
+    /// <summary>The same for filters that see only one channel. Each channel is copied and used on its own, so it stays in the cache.</summary>
+    static void RunChannels(float[] images, int batch, WindowShape shape, BlockAction action) {
+        int perChannel = shape.Filters / shape.Channels, planes = batch * shape.Channels;
+        Layout layout = new(shape with { Channels = 1, Groups = 1, Filters = perChannel });
+        int parts = batch * shape.Work < 1 << 14 ? 1 : Math.Min(Environment.ProcessorCount, planes);
+        Repeat(parts, part => {
+            float[] rows = ArrayPool<float>.Shared.Rent(layout.Size);
+            for (int plane = (int) ((long) planes * part / parts); plane < (int) ((long) planes * (part + 1) / parts); plane++) {
+                layout.Fill(images, plane, rows);
+                int image = plane / shape.Channels, channel = plane % shape.Channels;
+                for (int first = 0; first < perChannel; first += FilterBlock) {
+                    action(image, image, layout, rows, new Block(0, channel * perChannel + first, Math.Min(FilterBlock, perChannel - first)));
+                }
+            }
+            ArrayPool<float>.Shared.Return(rows);
+        });
+    }
+
     static void Repeat(int count, Action<int> body) {
         if (count is 1) {
             body(0);
@@ -200,9 +222,13 @@ static class ConvolutionKernels {
     }
 
     /// <summary>Where the input value for each weight and output position is found. For one weight, the values for a whole output row are neighbours.</summary>
+    /// <remarks>One padded copy of the image is enough, because moving to the next weight only shifts the start.
+    /// With a stride of 2, each row holds first its even and then its odd columns, so that the values of a weight are neighbours again. Larger strides work the same way.</remarks>
     sealed class Layout {
         private readonly WindowShape shape;
+        private readonly int partLength;
         private readonly int rowLength;
+        private readonly int rowCount;
         private readonly int planeSize;
 
         /// <summary>Plans the memory.</summary>
@@ -210,21 +236,15 @@ static class ConvolutionKernels {
         public Layout(WindowShape shape) {
             this.shape = shape;
             OutputLength = (shape.OutputWidth + VectorSize - 1) / VectorSize * VectorSize;
-            int terms = shape.Channels * shape.KernelHeight * shape.KernelWidth;
-            Offsets = new int[terms];
-            if (shape.Stride is 1) {
-                // One padded copy is enough: moving to the next weight only shifts the start.
-                rowLength = OutputLength + shape.Dilation * (shape.KernelWidth - 1);
-                planeSize = rowLength * (shape.OutputHeight + shape.Dilation * (shape.KernelHeight - 1)) + 16;      // the gap keeps planes from competing for the same cache lines
-                Size = shape.Channels * planeSize;
-            } else {
-                rowLength = OutputLength;
-                planeSize = rowLength * shape.OutputHeight;
-                Size = terms * planeSize;
-            }
-            for (int term = 0; term < terms; term++) {
-                int kernelX = term % shape.KernelWidth, kernelY = term / shape.KernelWidth % shape.KernelHeight, channel = term / (shape.KernelWidth * shape.KernelHeight);
-                Offsets[term] = shape.Stride is 1 ? channel * planeSize + shape.Dilation * (kernelY * rowLength + kernelX) : term * planeSize;
+            partLength = OutputLength + shape.Dilation * (shape.KernelWidth - 1) / shape.Stride;
+            rowLength = shape.Stride * partLength;
+            rowCount = (shape.OutputHeight - 1) * shape.Stride + shape.Dilation * (shape.KernelHeight - 1) + 1;
+            planeSize = rowLength * rowCount + 16;                      // the gap keeps planes from competing for the same cache lines
+            Size = shape.Channels * planeSize;
+            Offsets = new int[shape.Channels * shape.KernelHeight * shape.KernelWidth];
+            for (int term = 0; term < Offsets.Length; term++) {
+                int column = term % shape.KernelWidth * shape.Dilation, row = term / shape.KernelWidth % shape.KernelHeight * shape.Dilation, channel = term / (shape.KernelWidth * shape.KernelHeight);
+                Offsets[term] = channel * planeSize + row * rowLength + column % shape.Stride * partLength + column / shape.Stride;
             }
         }
 
@@ -235,7 +255,7 @@ static class ConvolutionKernels {
         public int Size { get; }
 
         /// <summary>Distance between two output rows.</summary>
-        public int RowStep => rowLength;
+        public int RowStep => shape.Stride * rowLength;
 
         /// <summary>Start of the values of each weight, over all channels.</summary>
         public int[] Offsets { get; }
@@ -247,45 +267,36 @@ static class ConvolutionKernels {
         public void Fill(float[] images, int image, float[] rows) {
             Array.Clear(rows, 0, Size);
             int start = image * shape.Channels * shape.Height * shape.Width;
-            if (shape.Stride is 1) {
-                int rowCount = shape.OutputHeight + shape.Dilation * (shape.KernelHeight - 1);
-                int first = Math.Max(0, CeilingDivide(-shape.Left, shape.Spacing)), last = Math.Min(shape.Width, CeilingDivide(rowLength - shape.Left, shape.Spacing));
-                for (int channel = 0; channel < shape.Channels; channel++) {
-                    for (int y = 0; y < shape.Height; y++) {
-                        int row = shape.Top + y * shape.Spacing;
-                        if (row < 0 || row >= rowCount || last <= first) {
-                            continue;
-                        }
-                        ReadOnlySpan<float> source = images.AsSpan(start + (channel * shape.Height + y) * shape.Width, shape.Width);
-                        int target = channel * planeSize + row * rowLength + shape.Left;
-                        if (shape.Spacing is 1) {
-                            source[first..last].CopyTo(rows.AsSpan(target + first));
-                            continue;
-                        }
-                        for (int x = first; x < last; x++) {
-                            rows[target + x * shape.Spacing] = source[x];
-                        }
+            for (int channel = 0; channel < shape.Channels; channel++) {
+                for (int y = 0; y < shape.Height; y++) {
+                    int row = shape.Top + y * shape.Spacing;
+                    if (row >= 0 && row < rowCount) {
+                        FillRow(images.AsSpan(start + (channel * shape.Height + y) * shape.Width, shape.Width), rows.AsSpan(channel * planeSize + row * rowLength, rowLength));
                     }
+                }
+            }
+        }
+
+        private void FillRow(ReadOnlySpan<float> source, Span<float> target) {
+            if (shape.Stride is 1) {
+                int first = Math.Max(0, CeilingDivide(-shape.Left, shape.Spacing)), last = Math.Min(shape.Width, CeilingDivide(rowLength - shape.Left, shape.Spacing));
+                if (shape.Spacing is 1) {
+                    if (last > first) {
+                        source[first..last].CopyTo(target[(shape.Left + first)..]);
+                    }
+                    return;
+                }
+                for (int x = first; x < last; x++) {
+                    target[shape.Left + x * shape.Spacing] = source[x];
                 }
                 return;
             }
-            int term = 0;
-            for (int channel = 0; channel < shape.Channels; channel++) {
-                for (int kernelY = 0; kernelY < shape.KernelHeight; kernelY++) {
-                    for (int kernelX = 0; kernelX < shape.KernelWidth; kernelX++, term++) {
-                        int shift = kernelX * shape.Dilation - shape.Left;
-                        int first = Math.Max(0, CeilingDivide(-shift, shape.Stride)), last = Math.Min(shape.OutputWidth, CeilingDivide(shape.Width - shift, shape.Stride));
-                        for (int y = 0; y < shape.OutputHeight; y++) {
-                            int row = y * shape.Stride - shape.Top + kernelY * shape.Dilation;
-                            if (row < 0 || row >= shape.Height) {
-                                continue;
-                            }
-                            int source = start + (channel * shape.Height + row) * shape.Width + shift, target = term * planeSize + y * rowLength;
-                            for (int x = first; x < last; x++) {
-                                rows[target + x] = images[source + x * shape.Stride];
-                            }
-                        }
-                    }
+            for (int part = 0; part < shape.Stride; part++) {
+                // Position i of this part is column part + i * stride of the padded row.
+                Span<float> own = target.Slice(part * partLength, partLength);
+                int shift = part - shape.Left, first = Math.Max(0, CeilingDivide(-shift, shape.Stride)), last = Math.Min(partLength, CeilingDivide(shape.Width - shift, shape.Stride));
+                for (int i = first; i < last; i++) {
+                    own[i] = source[i * shape.Stride + shift];
                 }
             }
         }
@@ -311,9 +322,9 @@ static class ConvolutionKernels {
                         AddFourFilters(ref Unsafe.Add(ref row, x), part, ref filters, terms, ref sums[y * length + x], planeLength);
                     }
                 }
-                for (; x < length; x += width) {
+                if (x < length) {
                     for (int i = 0; i < block.Count; i++) {
-                        AddOneFilter(ref Unsafe.Add(ref row, x), part, ref weights[(block.First + i) * terms + firstTerm], ref sums[i * planeLength + y * length + x]);
+                        AddRow(ref row, x, length, part, ref weights[(block.First + i) * terms + firstTerm], ref sums[i * planeLength + y * length]);
                     }
                 }
             }
@@ -373,6 +384,36 @@ static class ConvolutionKernels {
         sum.StoreUnsafe(ref sums);
     }
 
+    /// <summary>One filter on the rest of an output row. It is a method of its own to keep the loop for four filters small, which makes that loop faster.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void AddRow(ref float row, int start, int length, ReadOnlySpan<int> offsets, ref float weights, ref float sums) {
+        int x = start;
+        for (; x <= length - 4 * VectorSize; x += 4 * VectorSize) {
+            AddOneFilterWide(ref Unsafe.Add(ref row, x), offsets, ref weights, ref Unsafe.Add(ref sums, x));
+        }
+        for (; x < length; x += VectorSize) {
+            AddOneFilter(ref Unsafe.Add(ref row, x), offsets, ref weights, ref Unsafe.Add(ref sums, x));
+        }
+    }
+
+    /// <summary>One filter on four vectors of neighbouring output positions.</summary>
+    static void AddOneFilterWide(ref float input, ReadOnlySpan<int> offsets, ref float weights, ref float sums) {
+        nuint width = (nuint) VectorSize;
+        Vector<float> a = Vector.LoadUnsafe(ref sums), b = Vector.LoadUnsafe(ref sums, width), c = Vector.LoadUnsafe(ref sums, 2 * width), d = Vector.LoadUnsafe(ref sums, 3 * width);
+        for (int term = 0; term < offsets.Length; term++) {
+            ref float values = ref Unsafe.Add(ref input, offsets[term]);
+            Vector<float> weight = new(Unsafe.Add(ref weights, term));
+            a = Vector.FusedMultiplyAdd(weight, Vector.LoadUnsafe(ref values), a);
+            b = Vector.FusedMultiplyAdd(weight, Vector.LoadUnsafe(ref values, width), b);
+            c = Vector.FusedMultiplyAdd(weight, Vector.LoadUnsafe(ref values, 2 * width), c);
+            d = Vector.FusedMultiplyAdd(weight, Vector.LoadUnsafe(ref values, 3 * width), d);
+        }
+        a.StoreUnsafe(ref sums);
+        b.StoreUnsafe(ref sums, width);
+        c.StoreUnsafe(ref sums, 2 * width);
+        d.StoreUnsafe(ref sums, 3 * width);
+    }
+
     /// <summary>Adds the weight gradient of a block of filters for one image.</summary>
     static void CompareRows(float[] rows, Layout layout, float[] gradient, int gradientStart, WindowShape shape, Block block, float[] sum) {
         int terms = shape.Terms, length = layout.OutputLength, planeLength = length * shape.OutputHeight;
@@ -392,6 +433,11 @@ static class ConvolutionKernels {
                 CompareFourFilters(ref rows[offsets[term]], ref rows[offsets[term + 1]], layout.RowStep, ref wanted[0], length, shape.OutputHeight, ref sum[block.First * terms + term], terms);
             }
         }
+        for (; term <= terms - 4; term += 4) {
+            for (int i = 0; i < block.Count; i++) {
+                CompareFourWeights(ref rows[0], offsets.Slice(term, 4), layout.RowStep, ref wanted[i * planeLength], length, shape.OutputHeight, ref sum[(block.First + i) * terms + term]);
+            }
+        }
         for (; term < terms; term++) {
             for (int i = 0; i < block.Count; i++) {
                 Vector<float> total = Vector<float>.Zero;
@@ -406,6 +452,31 @@ static class ConvolutionKernels {
             }
         }
         ArrayPool<float>.Shared.Return(wanted);
+    }
+
+    /// <summary>Four weights of one filter.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CompareFourWeights(ref float input, ReadOnlySpan<int> offsets, int rowStep, ref float wanted, int length, int height, ref float sum) {
+        Vector<float> a = default, b = default, c = default, d = default;
+        for (int y = 0; y < height; y++) {
+            ref float row = ref Unsafe.Add(ref input, y * rowStep);
+            ref float rowA = ref Unsafe.Add(ref row, offsets[0]);
+            ref float rowB = ref Unsafe.Add(ref row, offsets[1]);
+            ref float rowC = ref Unsafe.Add(ref row, offsets[2]);
+            ref float rowD = ref Unsafe.Add(ref row, offsets[3]);
+            ref float targets = ref Unsafe.Add(ref wanted, y * length);
+            for (int x = 0; x < length; x += VectorSize) {
+                Vector<float> target = Vector.LoadUnsafe(ref targets, (nuint) x);
+                a = Vector.FusedMultiplyAdd(Vector.LoadUnsafe(ref rowA, (nuint) x), target, a);
+                b = Vector.FusedMultiplyAdd(Vector.LoadUnsafe(ref rowB, (nuint) x), target, b);
+                c = Vector.FusedMultiplyAdd(Vector.LoadUnsafe(ref rowC, (nuint) x), target, c);
+                d = Vector.FusedMultiplyAdd(Vector.LoadUnsafe(ref rowD, (nuint) x), target, d);
+            }
+        }
+        sum += Vector.Sum(a);
+        Unsafe.Add(ref sum, 1) += Vector.Sum(b);
+        Unsafe.Add(ref sum, 2) += Vector.Sum(c);
+        Unsafe.Add(ref sum, 3) += Vector.Sum(d);
     }
 
     /// <summary>Two weights of each of four filters.</summary>

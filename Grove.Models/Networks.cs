@@ -48,19 +48,21 @@ public static class Networks {
         return new Sequential([.. layers, new GlobalAvgPool(), new Dropout(dropout), new Dense(classCount)]);
     }
 
-    /// <summary>ResNet with basic blocks.</summary>
+    /// <summary>ResNet, a network with shortcuts.</summary>
     /// <param name="classCount">Number of classes.</param>
     /// <param name="blocks">Residual blocks per stage. [2, 2, 2, 2] is ResNet-18 and [3, 4, 6, 3] is ResNet-34.</param>
     /// <param name="filters">Channels of the first stage. They double at every later stage.</param>
     /// <param name="smallImages">Keep the full size at the start. Use it for images below about 100 pixels.</param>
+    /// <param name="bottleneck">Use blocks of three convolutions with four times more output channels. With [3, 4, 6, 3] this is ResNet-50.</param>
     /// <returns>The network.</returns>
-    public static Sequential ResNet(int classCount, int[]? blocks = null, int filters = 64, bool smallImages = true) {
+    public static Sequential ResNet(int classCount, int[]? blocks = null, int filters = 64, bool smallImages = true, bool bottleneck = false) {
         List<Module> layers = smallImages
             ? [new Conv2D(filters, 3, padding: 1, useBias: false), new BatchNorm(), new Relu()]
             : [new Conv2D(filters, 7, stride: 2, padding: 3, useBias: false), new BatchNorm(), new Relu(), new MaxPool2D(3, 2, 1)];
         foreach ((int stage, int count) in (blocks ?? [2, 2, 2, 2]).Index()) {
             for (int block = 0; block < count; block++) {
-                layers.Add(new ResidualBlock(filters << stage, stride: block is 0 && stage > 0 ? 2 : 1));
+                int size = filters << stage, stride = block is 0 && stage > 0 ? 2 : 1;
+                layers.Add(bottleneck ? new BottleneckBlock(size, stride) : new ResidualBlock(size, stride));
             }
         }
         return new Sequential([.. layers, new GlobalAvgPool(), new Dense(classCount)]);

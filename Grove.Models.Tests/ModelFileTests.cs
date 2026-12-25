@@ -26,6 +26,8 @@ public class ModelFileTests {
         (new MaxPool1D(2), Sequence), (new MaxPool2D(3, 2, 1), Image), (new MaxPool3D(2), [1, 2, 4, 4, 4]), (new AvgPool1D(2, 1), Sequence), (new AvgPool2D(2), Image), (new AvgPool3D(2), [1, 2, 4, 4, 4]),
         (new GlobalAvgPool(), Image), (new GlobalMaxPool(), Image), (new Upsample(2, true), Image), (new AdaptiveAvgPool(3, 2), Image), (new AdaptiveMaxPool(3, 2), Image), (new Pad(2, PadMode.Reflect), Image), (new PixelShuffle(2), Image),
         (new DepthwiseSeparableConv(5, 3, 2, 1), Image), (new SqueezeExcite(2), Image), (new ResidualBlock(6, 2), Image),
+        (new BottleneckBlock(3, 2, 2), Image), (new InvertedResidual(4, 8, 5, 1, 2, Activations.HardSwish, Activations.Relu, Activations.HardSigmoid), Image), (new InvertedResidual(6, 4, 3, 2), Image),
+        (new ConvNextBlock(3, 2, 0.5f, 0.1f), Image), (new ChannelNorm(1e-3f), Image), (new ClassToken(), Sequence), (new TakeToken(2), Sequence),
         (new BatchNorm(0.2f, 1e-3f), Image), (new GroupNorm(2), Image), (new InstanceNorm(1e-3f), Image), (new LayerNorm(1e-2f), Table), (new RmsNorm(1e-2f), Table),
         (new Dropout(0.3f), Table), (new AlphaDropout(0.3f), Table), (new SpatialDropout(0.3f), Image), (new DropPath(0.3f), Table), (new GaussianDropout(0.3f), Table), (new GaussianNoise(0.3f), Table),
         (new Rnn(3, 2), Sequence), (new Lstm(3, 1, true), Sequence), (new Gru(3, 2, true), Sequence),

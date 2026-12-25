@@ -131,7 +131,8 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
         target.Write(tail);
     }
 
-    static byte ToByte(float value) => value is >= 0 and <= 1 ? (byte) MathF.Round(value * 255)
+    /// <summary>Resizing can miss 0 and 1 by a rounding error, so very small overshoots are fine.</summary>
+    static byte ToByte(float value) => value is >= -0.001f and <= 1.001f ? (byte) MathF.Round(Math.Clamp(value, 0, 1) * 255)
         : throw new ArgumentException($"The value {value} is not between 0 and 1. Use compact: false for such data.");
 
     static Sample Prepare(IDataset<Sample> source, Func<Sample, Random, Sample>? prepare, int index)

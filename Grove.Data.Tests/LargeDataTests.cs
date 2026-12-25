@@ -39,6 +39,9 @@ public sealed class LargeDataTests : IDisposable {
         TensorDataset negative = new(Tensor.Full(-1, 2, 3), Tensor.Zeros(2));
         Assert.Throws<ArgumentException>(() => PackedDataset.Create(At("negative.pack"), negative, compact: true));
         Assert.False(File.Exists(At("negative.pack")));
+        TensorDataset rounded = new(Check.Of([1.0000001f, -0.0000001f], 1, 2), Tensor.Zeros(1));           // resizing can give such values
+        using PackedDataset fine = PackedDataset.Create(At("rounded.pack"), rounded, compact: true);
+        Assert.Equal([1, 0], fine[0].Input.ToArray());
     }
 
     /// <summary>The file is used again as long as it fits, and written again after any change or damage.</summary>

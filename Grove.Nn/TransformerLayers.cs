@@ -342,3 +342,26 @@ public sealed class PatchEmbedding : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => projection.Forward(Bridges.Patchify(input, patchSize));
 }
+
+/// <summary>Puts one learned token in front of every sequence. A classifier can collect what it needs there.</summary>
+public sealed class ClassToken : Module {
+    private Parameter? token;
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) {
+        token ??= AddParameter("token", Initializers.Normal([1, 1, input.Size(-1)], 0, 0.02f));
+        return Tensor.Cat(1, token.Value.Expand(input.Size(0), 1, input.Size(-1)), input);
+    }
+}
+
+/// <summary>Keeps one token of every sequence, [batch, time, features] to [batch, features].</summary>
+public sealed class TakeToken : Module {
+    private readonly int position;
+
+    /// <summary>Creates the layer.</summary>
+    /// <param name="position">Which token to keep, counted from 0.</param>
+    public TakeToken(int position = 0) => this.position = position;
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) => input.Slice(1, position, position + 1).Squeeze(1);
+}

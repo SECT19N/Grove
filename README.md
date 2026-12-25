@@ -134,7 +134,20 @@ Things worth knowing:
 
 ## Starting from a pretrained network
 
-With fewer than a few thousand images, start from a network that has already learned from many photos. On 278 photos of ants and bees, ResNet-18 reached 74% from nothing and 91% from pretrained weights.
+With fewer than a few thousand images, start from a network that has already learned from many photos. Seven are available. This is what they reached on 278 photos of ants and bees, after 6 epochs at 160 by 160 pixels on a laptop CPU:
+
+| `Pretrained.` | Best accuracy | Million weights | Training | Features |
+|---|---|---|---|---|
+| (from nothing) | 68.9% | 11.2 | 164 s | |
+| `MobileNetV3` | 89.9% | 4.2 | 49 s | 1280 |
+| `ConvNextAtto` | 95.0% | 3.4 | 66 s | 320 |
+| `EfficientNetB0` | 94.1% | 4.0 | 81 s | 1280 |
+| `VitTiny` | 95.0% | 5.5 | 85 s | 192 |
+| `ResNet18` | 93.3% | 11.2 | 97 s | 512 |
+| `ResNet34` | 94.1% | 21.3 | 176 s | 512 |
+| `ResNet50` | 95.0% | 23.5 | 275 s | 2048 |
+
+These are the best epochs on only 119 validation photos, where one photo is 0.8%. So differences of 1 or 2% mean nothing here. Compare them on your own images with `dotnet run -c Release --project Grove.Samples -- finetune <folder> 6 160 top all`. Training ResNet-50 needs several GB of memory.
 
 ```csharp
 Sequential backbone = Pretrained.ResNet18(head: false, download: true);      // 512 features per image, without the last layer
@@ -146,6 +159,7 @@ Callbacks = [new UnfreezeLater(3, rateScale: 0.1f, backbone["stage3"], backbone[
 
 - `backbone.Until("stage3")` keeps only the first part. Add `new GlobalAvgPool()` after it. This can work better for images that look nothing like photos.
 - Images go in with values from 0 to 1. The network shifts the colors itself.
+- `VitTiny` needs to know the image size: `Pretrained.VitTiny(head: false, imageSize: 160)`. The others take any size from 32 pixels.
 - Weights from other programs: `WeightMap.Load("file.safetensors", model, name => ...)` with a function that turns their names into yours.
 
 ## Watching the training

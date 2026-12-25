@@ -35,6 +35,19 @@ public class ConvolutionTests {
         }
     }
 
+    /// <summary>Filters that see one channel each have a way of their own, for few and many channels and for wide rows.</summary>
+    [Fact]
+    public void OneFilterPerChannelEqualsSimple() {
+        Random random = new(2);
+        for (int trial = 0; trial < 60; trial++) {
+            int channels = random.Next(2, 40), perChannel = random.Next(1, 7), kernel = random.Next(1, 8), stride = random.Next(1, 3), padding = random.Next(0, kernel), batch = random.Next(1, 10);
+            int height = random.Next(kernel, 20), width = random.Next(kernel, 90);
+            Compare($"channels {channels}, times {perChannel}, kernel {kernel}, stride {stride}, padding {padding}, batch {batch}, {height} x {width}",
+                    (x, w) => Convolution.Conv(x, w, null, stride, padding, 1, channels), (x, w) => Convolution.ConvByWindows(x, w, null, stride, padding, 1, channels),
+                    Tensor.Randn(batch, channels, height, width), Tensor.Randn(channels * perChannel, 1, kernel, kernel));
+        }
+    }
+
     static void Compare(string name, Func<Tensor, Tensor, Tensor> fast, Func<Tensor, Tensor, Tensor> simple, Tensor input, Tensor weights) {
         (float[] output, int[] shape, float[] inputGradient, float[] weightGradient) = Run(fast, input, weights);
         (float[] wantedOutput, int[] wantedShape, float[] wantedInputGradient, float[] wantedWeightGradient) = Run(simple, input, weights);

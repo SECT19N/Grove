@@ -61,6 +61,43 @@ public class PretrainedTests {
         Check.Close([.. whole.WithoutLast().Forward(image).ToArray()], features.Forward(image).ToArray());
     }
 
+    /// <summary>ResNet-50's blocks have three convolutions.</summary>
+    [Fact]
+    public void LoadsBottlenecks() {
+        Dictionary<string, Tensor> file = TinyWeights();
+        foreach (string name in file.Keys.Where(name => name.StartsWith("layer", StringComparison.Ordinal) || name.StartsWith("fc", StringComparison.Ordinal)).ToArray()) {
+            file.Remove(name);
+        }
+        void ConvNorm(string conv, string norm, int outputs, int inputs, int kernel) {
+            file[conv + ".weight"] = Tensor.Randn(outputs, inputs, kernel, kernel);
+            foreach (string part in new[] { "weight", "bias", "running_mean", "running_var" }) {
+                file[$"{norm}.{part}"] = Tensor.Rand(outputs) + 1f;
+            }
+        }
+        ConvNorm("layer1.0.conv1", "layer1.0.bn1", 4, 4, 1);
+        ConvNorm("layer1.0.conv2", "layer1.0.bn2", 4, 4, 3);
+        ConvNorm("layer1.0.conv3", "layer1.0.bn3", 16, 4, 1);
+        ConvNorm("layer1.0.downsample.0", "layer1.0.downsample.1", 16, 4, 1);
+        Sequential model = WithFile(file, path => Pretrained.ResNet([1], head: false, path, 4, 5, bottleneck: true));
+        Assert.Equal(file["layer1.0.conv3.weight"].ToArray(), model.NamedParameters().Single(entry => entry.Name is "stage1.0.third.0.weights").Value.Value.ToArray());
+        Assert.Equal([2, 16], model.Forward(Tensor.Rand(2, 3, 32, 32)).Shape);
+    }
+
+    /// <summary>Positions of a vision transformer fit other image sizes. The class token keeps its own.</summary>
+    [Fact]
+    public void ResizesPositions() {
+        Tensor positions = Check.Of([9, 0, 1, 2, 3], 1, 5, 1);                        // the token, and a grid of 2 by 2
+        Assert.Equal([9, 0, 1, 2, 3], Pretrained.ResizePositions(positions, 2).ToArray());
+        float[] larger = Pretrained.ResizePositions(positions, 4).ToArray();
+        Assert.Equal(17, larger.Length);
+        Assert.Equal(9, larger[0]);
+        Assert.Equal(1.5f, larger[1..].Average(), 1e-5f);
+        for (int row = 0; row < 4; row++) {
+            float[] values = larger[(1 + row * 4)..(5 + row * 4)];
+            Assert.Equal(values.Order(), values);
+        }
+    }
+
     /// <summary>All problems are named, and the model stays as it was.</summary>
     [Fact]
     public void NamesEveryProblem() {
