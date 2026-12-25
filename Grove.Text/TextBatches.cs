@@ -70,7 +70,39 @@ public sealed class LanguageModelDataset : IDataset<Sample> {
 /// <param name="Text">What they say.</param>
 public sealed record ChatMessage(string Role, string Text);
 
-/// <summary>Writes conversations as tokens. Each message is a role token, the text and an end token. Text can never imitate these tokens.</summary>
+/// <summary>How a model marks the messages of a conversation. The marks are special tokens of its tokenizer.</summary>
+public sealed record ChatFormat {
+    /// <summary>Token at the very beginning, or null.</summary>
+    public string? Beginning { get; init; }
+
+    /// <summary>Token before the name of the speaker.</summary>
+    public required string BeforeRole { get; init; }
+
+    /// <summary>Token after the name of the speaker, or null.</summary>
+    public string? AfterRole { get; init; }
+
+    /// <summary>Text between the name of the speaker and the message.</summary>
+    public required string BeforeText { get; init; }
+
+    /// <summary>Token after a message.</summary>
+    public required string End { get; init; }
+
+    /// <summary>Text after that token.</summary>
+    public string AfterEnd { get; init; } = "";
+
+    /// <summary>Instructions to use if a conversation has none, or null.</summary>
+    public string? UsualSystem { get; init; }
+
+    /// <summary>The format of Qwen, SmolLM2 and many others (ChatML).</summary>
+    /// <param name="usualSystem">Instructions to use if a conversation has none, or null. Models answer best with those from their training.</param>
+    /// <returns>The format.</returns>
+    public static ChatFormat ChatMl(string? usualSystem = null) => new() { BeforeRole = "<|im_start|>", BeforeText = "\n", End = "<|im_end|>", AfterEnd = "\n", UsualSystem = usualSystem };
+
+    /// <summary>The format of Llama 3.</summary>
+    public static ChatFormat Llama3 { get; } = new() { Beginning = "<|begin_of_text|>", BeforeRole = "<|start_header_id|>", AfterRole = "<|end_header_id|>", BeforeText = "\n\n", End = "<|eot_id|>" };
+}
+
+/// <summary>Writes conversations as tokens. Each message is a role token, the text and an end token. Text can never imitate these tokens. A <see cref="ChatFormat"/> writes them as a published model expects.</summary>
 public sealed class ChatTemplate {
     /// <summary>Role of the instructions.</summary>
     public const string System = "system";
@@ -82,12 +114,15 @@ public sealed class ChatTemplate {
     public const string Assistant = "assistant";
 
     private readonly ITokenizer tokenizer;
+    private readonly ChatFormat? format;
 
     /// <summary>Creates the template.</summary>
-    /// <param name="tokenizer">Must have the special tokens of <see cref="Tokens"/>.</param>
-    public ChatTemplate(ITokenizer tokenizer) {
+    /// <param name="tokenizer">Must have the special tokens of <see cref="Tokens"/>, or those of the format.</param>
+    /// <param name="format">Format of a published model, or null for the simple one of this library with one token per role.</param>
+    public ChatTemplate(ITokenizer tokenizer, ChatFormat? format = null) {
         this.tokenizer = tokenizer;
-        EndId = tokenizer.SpecialId("<end>");
+        this.format = format;
+        EndId = tokenizer.SpecialId(format?.End ?? "<end>");
     }
 
     /// <summary>Special tokens to give to the tokenizer: the default ones, one per role, and the end of a message.</summary>
@@ -101,8 +136,8 @@ public sealed class ChatTemplate {
     /// <param name="startReply">Add the assistant's role token, so the model answers next.</param>
     /// <returns>Token ids.</returns>
     public int[] Encode(IEnumerable<ChatMessage> messages, bool startReply = true) {
-        IEnumerable<int> ids = messages.SelectMany(Parts).SelectMany(part => part.Ids);
-        return startReply ? [.. ids, RoleId(Assistant)] : [.. ids];
+        IEnumerable<int> ids = AllParts(messages).SelectMany(part => part.Ids);
+        return startReply ? [.. ids, .. Opening(Assistant)] : [.. ids];
     }
 
     /// <summary>Makes a training sample in which only the assistant's words count.</summary>
@@ -110,7 +145,7 @@ public sealed class ChatTemplate {
     /// <returns>Input ids, and as target the next id where the assistant speaks and -100 elsewhere, which cross-entropy skips.</returns>
     public Sample EncodeForTraining(IEnumerable<ChatMessage> messages) {
         List<float> tokens = [], targets = [];
-        foreach ((int[] ids, bool learn) in messages.SelectMany(Parts)) {
+        foreach ((int[] ids, bool learn) in AllParts(messages)) {
             foreach (int id in ids) {
                 tokens.Add(id);
                 targets.Add(learn ? id : -100);
@@ -122,10 +157,29 @@ public sealed class ChatTemplate {
         return new Sample(Tensor.FromArray([.. tokens[..^1]], tokens.Count - 1), Tensor.FromArray([.. targets[1..]], tokens.Count - 1));
     }
 
-    private IEnumerable<(int[] Ids, bool Learn)> Parts(ChatMessage message) {
-        yield return ([RoleId(message.Role)], false);
-        yield return ([.. tokenizer.Encode(message.Text), EndId], message.Role is Assistant);
+    private IEnumerable<(int[] Ids, bool Learn)> AllParts(IEnumerable<ChatMessage> messages) {
+        ChatMessage[] all = [.. messages];
+        if (format?.UsualSystem is string usual && all is not [{ Role: System }, ..]) {
+            all = [new ChatMessage(System, usual), .. all];
+        }
+        IEnumerable<(int[], bool)> parts = all.SelectMany(Parts);
+        return format?.Beginning is string beginning && all.Length > 0 ? parts.Prepend(([tokenizer.SpecialId(beginning)], false)) : parts;
     }
 
-    private int RoleId(string role) => tokenizer.SpecialId($"<{role}>");
+    private IEnumerable<(int[] Ids, bool Learn)> Parts(ChatMessage message) {
+        if (message.Role is Assistant) {
+            yield return (Opening(message.Role), false);
+            yield return ([.. tokenizer.Encode(message.Text), EndId], true);
+        } else {
+            yield return ([.. Opening(message.Role, message.Text), EndId], false);
+        }
+        if (format is { AfterEnd.Length: > 0 }) {
+            yield return (tokenizer.Encode(format.AfterEnd), false);
+        }
+    }
+
+    /// <summary>The start of a message. The text goes along, because a line break at its beginning may join the one before it.</summary>
+    private int[] Opening(string role, string text = "") => format is null ? [tokenizer.SpecialId($"<{role}>"), .. tokenizer.Encode(text)]
+        : format.AfterRole is null ? [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role + format.BeforeText + text)]
+        : [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role), tokenizer.SpecialId(format.AfterRole), .. tokenizer.Encode(format.BeforeText + text)];
 }

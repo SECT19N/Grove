@@ -22,11 +22,24 @@ public sealed record TransformerOptions {
 
     /// <summary>Hidden size of the feed-forward blocks, or null for the default.</summary>
     public int? HiddenSize { get; init; }
+
+    /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/>.</summary>
+    public float RotaryBase { get; init; } = 10000;
+
+    /// <summary>Small number that keeps the norms of a <see cref="Gpt"/> from dividing by zero, or null for their default.</summary>
+    public float? NormEpsilon { get; init; }
+
+    /// <summary>Add learned offsets to the queries, keys and values of a <see cref="Gpt"/>, as Qwen 2 does.</summary>
+    public bool QueryBias { get; init; }
+
+    /// <summary>Give a <see cref="Gpt"/> a table of its own for writing tokens, instead of using the one for reading.</summary>
+    public bool SeparateOutput { get; init; }
 }
 
 /// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
 public sealed class Gpt : Module {
     private readonly Parameter table;
+    private readonly Parameter output;
     private readonly PositionalEmbedding? positions;
     private readonly Dropout dropout;
     private readonly TransformerEncoderLayer[] layers;
@@ -43,14 +56,16 @@ public sealed class Gpt : Module {
         VocabularySize = vocabularySize;
         MaxLength = options.MaxLength;
         table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
+        output = options.SeparateOutput ? AddParameter("output", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f)) : table;
         positions = modern ? null : AddChild(new PositionalEmbedding(MaxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         layers = new TransformerEncoderLayer[options.Layers];
         for (int i = 0; i < layers.Length; i++) {
             layers[i] = AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
-                                                             gated: modern, rotary: modern, keyValueHeads), $"layer{i}");
+                                                             gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
+                                                             skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}");
         }
-        norm = AddChild<Module>(modern ? new RmsNorm() : new LayerNorm(), "norm");
+        norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
     }
 
     /// <summary>Number of token ids.</summary>
@@ -59,19 +74,23 @@ public sealed class Gpt : Module {
     /// <summary>Longest sequence.</summary>
     public int MaxLength { get; }
 
+    /// <summary>Whether it has a table of its own for writing tokens.</summary>
+    public bool HasSeparateOutput => output != table;
+
     /// <summary>Number of layers, which is also the number of caches it needs.</summary>
     public int LayerCount => layers.Length;
 
     /// <inheritdoc/>
-    protected override Tensor Run(Tensor input) => Run(input, null);
+    protected override Tensor Run(Tensor input) => Run(input, null, null);
 
     /// <summary>Continues a sequence whose earlier tokens are in the caches.</summary>
     /// <param name="input">New token ids, [batch, time].</param>
     /// <param name="caches">One cache per layer, or null to run without.</param>
+    /// <param name="last">Give scores only for this many positions at the end, or null for all. With a large vocabulary this saves much time and memory.</param>
     /// <returns>Scores for the token after each new one.</returns>
-    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches) => Observe(input, () => Run(input, caches));
+    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last = null) => Observe(input, () => Run(input, caches, last));
 
-    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches) {
+    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last) {
         if (caches is not null && caches.Count != layers.Length) {
             throw new ArgumentException($"The model needs {layers.Length} caches, not {caches.Count}.", nameof(caches));
         }
@@ -82,7 +101,10 @@ public sealed class Gpt : Module {
         for (int i = 0; i < layers.Length; i++) {
             hidden = layers[i].Forward(hidden, null, caches?[i]);
         }
-        return table.Multiply(norm.Forward(hidden));         // the same table reads and writes tokens
+        if (last < hidden.Size(1)) {
+            hidden = hidden.Slice(1, hidden.Size(1) - last.Value, hidden.Size(1));
+        }
+        return output.Multiply(norm.Forward(hidden));        // usually the same table reads and writes tokens
     }
 }
 

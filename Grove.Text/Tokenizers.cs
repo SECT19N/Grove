@@ -219,6 +219,6 @@ static partial class Tokenizers {
     public static int SpecialId(Vocabulary vocabulary, string name) => vocabulary.Find(name) is int id && vocabulary.IsSpecial(id) ? id
         : throw new ArgumentException($"The tokenizer has no special token '{name}'.", nameof(name));
 
-    [GeneratedRegex(@"[\u4E00-\u9FFF]|[\p{P}$+<=>^`|~]|[^\s\p{P}$+<=>^`|~\u4E00-\u9FFF]+")]
+    [GeneratedRegex(@"[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]|[\p{P}$+<=>^`|~]|[^\s\p{P}$+<=>^`|~\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]+")]
     private static partial Regex WordPattern();
 }

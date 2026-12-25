@@ -21,6 +21,8 @@ public sealed class MultiHeadAttention : Module {
     private readonly int keyValueHeads;
     private readonly bool causal;
     private readonly bool rotary;
+    private readonly bool skipOutputBias;
+    private readonly float rotaryBase;
     private Parameter? queryWeights;
     private Parameter? keyWeights;
     private Parameter? valueWeights;
@@ -38,7 +40,11 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="keyValueHeads">Number of key and value heads, or null for the same as the query heads.</param>
     /// <param name="rotary">Turn queries and keys by their position (RoPE).</param>
     /// <param name="useBias">Add learned offsets to the queries, keys, values and the output, as BERT, ViT and SigLIP do.</param>
-    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false) {
+    /// <param name="skipOutputBias">With useBias, leave out the offset of the output, as Qwen 2 does.</param>
+    /// <param name="rotaryBase">Base of the rotary positions. Published models with long texts use a larger one.</param>
+    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000) {
+        this.skipOutputBias = skipOutputBias;
+        this.rotaryBase = rotaryBase;
         this.useBias = useBias;
         this.features = features;
         this.heads = heads;
@@ -79,7 +85,7 @@ public sealed class MultiHeadAttention : Module {
                 queryBias = AddParameter("queryBias", Tensor.Zeros(features));
                 keyBias = AddParameter("keyBias", Tensor.Zeros(keyValueSize));
                 valueBias = AddParameter("valueBias", Tensor.Zeros(keyValueSize));
-                outputBias = AddParameter("outputBias", Tensor.Zeros(features));
+                outputBias = skipOutputBias ? null : AddParameter("outputBias", Tensor.Zeros(features));
             }
         }
         Tensor queries = Attention.SplitHeads(Project(queryWeights, queryBias, input), heads);
@@ -87,13 +93,13 @@ public sealed class MultiHeadAttention : Module {
         Tensor values = Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
-            queries = Positions.Rope(queries, offset: past);
-            keys = Positions.Rope(keys, offset: past);
+            queries = Positions.Rope(queries, rotaryBase, past);
+            keys = Positions.Rope(keys, rotaryBase, past);
         }
         if (cache is not null) {
             (keys, values) = cache.Append(keys, values);
         }
-        if (causal && context is null && past + time > 1) {
+        if (causal && context is null && time > 1) {                    // a single new token may see everything before it
             Tensor causalMask = Attention.CausalMask(past + time).Slice(0, past, past + time);
             mask = mask is null ? causalMask : mask + causalMask;
         }
@@ -208,13 +214,16 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="attentionBias">Add learned offsets in the attention, as BERT, ViT and SigLIP do.</param>
     /// <param name="activation">Function in the feed-forward block, or null for GELU. Gated layers always use SiLU.</param>
     /// <param name="epsilon">Small number that keeps the norms from dividing by zero, or null for their default. It matters for weights from elsewhere.</param>
+    /// <param name="skipOutputBias">With attentionBias, leave out the offset of the output, as Qwen 2 does.</param>
+    /// <param name="rotaryBase">Base of the rotary positions.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
-                                   bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null) {
-        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon });
+                                   bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null,
+                                   bool skipOutputBias = false, float rotaryBase = 10000) {
+        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase });
         if (gated && activation is not null) {
             throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
         }
-        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias), "attention");
+        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase), "attention");
         feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize) : new FeedForward(features, hiddenSize, activation), "feedForward");
         attentionNorm = AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");

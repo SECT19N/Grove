@@ -1,3 +1,4 @@
+using Grove.Data;
 using System.Text.Json;
 
 namespace Grove.Text.Tests;
@@ -67,10 +68,89 @@ public class JsonTokenizerTests {
         Assert.Throws<ArgumentOutOfRangeException>(() => tokenizer.Decode([-1]));
     }
 
+    /// <summary>Writes a small file in the format of GPT-2, Llama 3 and Qwen and reads it.</summary>
+    static JsonTokenizer CreateBytes(object cutter, object? normalizer = null, bool wholePiecesFirst = false) {
+        // Visible bytes stand for themselves, and a space is written as Ġ. A line break has no token here.
+        List<string> tokens = [.. Enumerable.Range(33, 94).Select(value => ((char) value).ToString()), "Ġ", "Ã", "©", "Ì", "ģ", "12", "123", "he", "ll", "hell", "hello", "Ġw", "or", "Ġhello", "<|end|>", "<tool>"];
+        string[] merges = ["1 2", "12 3", "h e", "l l", "he ll", "hell o", "Ġ w", "o r"];
+        return Load(new {
+            added_tokens = new[] { new { id = tokens.IndexOf("<|end|>"), content = "<|end|>", special = true }, new { id = tokens.IndexOf("<tool>"), content = "<tool>", special = false } },
+            normalizer, pre_tokenizer = cutter, model = new { type = "BPE", unk_token = (string?) null, byte_fallback = false, ignore_merges = wholePiecesFirst, vocab = tokens.Index().ToDictionary(entry => entry.Item, entry => entry.Index), merges }
+        });
+    }
+
+    static JsonTokenizer Load(object content) {
+        string path = Path.GetTempFileName();
+        try {
+            File.WriteAllText(path, JsonSerializer.Serialize(content));
+            return JsonTokenizer.Load(path);
+        } finally {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Bytes are joined inside pieces, and each family of models cuts the pieces in its own way.</summary>
+    [Fact]
+    public void JoinsBytes() {
+        object gpt = new { type = "ByteLevel", add_prefix_space = false }, plain = new { type = "ByteLevel", add_prefix_space = false, use_regex = false };
+        JsonTokenizer tokenizer = CreateBytes(gpt);
+        Assert.Equal(["hello", " w", "or", "l", "d", "!", " ", " w", "123"], Pieces(tokenizer, "hello world!  w123"));
+        Assert.Equal(["hell", "<tool>", "o"], Pieces(tokenizer, "hell<tool>o"));
+        Assert.Equal(5, tokenizer.Encode("<end>").Length);
+        Assert.Equal(7, tokenizer.Encode("<|end|>").Length);                                           // text cannot imitate a special token
+        Assert.True(tokenizer.HasSpecial("<|end|>") && !tokenizer.HasSpecial("<tool>"));
+        Assert.Equal("é", tokenizer.Decode(tokenizer.Encode("é")));
+        Assert.Equal("hihi", tokenizer.Decode(tokenizer.Encode("hi\nhi")));                            // the line break has no token
+
+        object digits = new { type = "Sequence", pretokenizers = new[] { new { type = "Digits", individual_digits = true }, gpt } };
+        Assert.Equal(["a", "1", "2", "3"], Pieces(CreateBytes(digits), "a123"));
+        object split = new { type = "Sequence", pretokenizers = new[] { new { type = "Split", pattern = new { Regex = @"\p{N}{1,2}| ?[^\s\p{N}]+|\s+" }, behavior = "Isolated", invert = false }, plain } };
+        Assert.Equal(["12", "3", " w", "or"], Pieces(CreateBytes(split), "123 wor"));
+        Assert.Equal([" ", "hello"], Pieces(CreateBytes(plain), " hello"));
+        Assert.Equal([" hello"], Pieces(CreateBytes(plain, wholePiecesFirst: true), " hello"));
+        Assert.Equal(4, CreateBytes(gpt).Encode("e\u0301x").Length);
+        Assert.Equal(3, CreateBytes(gpt, new { type = "NFC" }).Encode("e\u0301x").Length);             // e and its accent become one character of two bytes
+        Assert.Contains("Lowercase", Assert.Throws<InvalidDataException>(() => CreateBytes(gpt, new { type = "Lowercase" })).Message);
+        Assert.Contains("Metaspace", Assert.Throws<InvalidDataException>(() => CreateBytes(new { type = "Sequence", pretokenizers = new[] { new { type = "Metaspace" }, plain } })).Message);
+    }
+
+    /// <summary>Files of BERT give the same tokens as the word piece tokenizer of this library.</summary>
+    [Fact]
+    public void ReadsWordPieces() {
+        string[] tokens = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "play", "##ing", "##ed", "the", "cafe", "!", "un", "##play"];
+        JsonTokenizer tokenizer = Load(new {
+            added_tokens = tokens.Take(4).Select((content, id) => new { id, content, special = true }),
+            normalizer = new { type = "BertNormalizer", lowercase = true, strip_accents = (bool?) null }, pre_tokenizer = new { type = "BertPreTokenizer" },
+            model = new { type = "WordPiece", unk_token = "[UNK]", continuing_subword_prefix = "##", vocab = tokens.Index().ToDictionary(entry => entry.Item, entry => entry.Index) }
+        });
+        const string Text = "The café!played unplaying xyz";
+        Assert.Equal([7, 8, 9, 4, 6, 10, 11, 5, 1], tokenizer.Encode(Text));
+        Assert.Equal(new WordPieceTokenizer(new Vocabulary(tokens[4..], tokens[..4])).Encode(Text), tokenizer.Encode(Text));
+        Assert.Equal("the cafe ! played unplaying", tokenizer.Decode(tokenizer.Encode(Text)));
+    }
+
+    /// <summary>Conversations are marked as published models expect, and only the answer is learned.</summary>
+    [Fact]
+    public void WritesPublishedChatFormats() {
+        string[] special = ["<pad>", "<|im_start|>", "<|im_end|>", "<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"];
+        CharacterTokenizer tokenizer = new(new Vocabulary("abcdefghijklmnopqrstuvwxyz\n".Select(letter => letter.ToString()), special));
+        string Show(IEnumerable<int> ids) => string.Concat(ids.Select(id => tokenizer.Vocabulary[id]));
+        ChatMessage[] messages = [new(ChatTemplate.User, "hi"), new(ChatTemplate.Assistant, "yo")];
+        ChatTemplate small = new(tokenizer, ChatFormat.ChatMl("be nice")), llama = new(tokenizer, ChatFormat.Llama3);
+        Assert.Throws<ArgumentException>(() => small.Encode(messages));                              // the space of "be nice" is unknown here
+        small = new(tokenizer, ChatFormat.ChatMl("nice"));
+        Assert.Equal("<|im_start|>system\nnice<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n", Show(small.Encode(messages[..1])));
+        Assert.StartsWith("<|im_start|>system\nx<", Show(small.Encode([new(ChatTemplate.System, "x"), .. messages])));
+        Assert.Equal("<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n", Show(llama.Encode(messages[..1])));
+        Sample sample = small.EncodeForTraining(messages);
+        Assert.Equal("yo<|im_end|>", Show(sample.Target.ToArray().Where(id => id >= 0).Select(id => (int) id)));
+    }
+
     /// <summary>Files with other rules would give wrong tokens, so they are refused.</summary>
     [Fact]
     public void RefusesOtherRules() {
-        Assert.Contains("WordPiece", Assert.Throws<InvalidDataException>(() => Create(kind: "WordPiece")).Message);
+        Assert.Contains("Unigram", Assert.Throws<InvalidDataException>(() => Create(kind: "Unigram")).Message);
+        Assert.Contains("BERT", Assert.Throws<InvalidDataException>(() => Create(kind: "WordPiece")).Message);
         Assert.Contains("cuts text", Assert.Throws<InvalidDataException>(() => Create(cutter: new { type = "ByteLevel" })).Message);
         string path = Path.GetTempFileName();
         try {

@@ -38,6 +38,7 @@ public class ModelFileTests {
         (new HardTanh(), Table), (new HardSigmoid(), Table), (new Softsign(), Table), (new Swish(), Table), (new Celu(0.5f), Table), (new Elu(0.5f), Table), (new LeakyRelu(0.2f), Table), (new PRelu(4, 0.1f), Table), (new Glu(1), Table),
         (new Softmax(0), Table), (new LogSoftmax(1), Table), (new GumbelSoftmax(0.5f, true), Table),
         (Networks.Mlp([5, 4], 3, () => new Gelu(), 0.2f, true), Table), (Networks.LeNet(3), [2, 1, 28, 28]), (Networks.Cnn(3, [4, 8]), Image), (Networks.ResNet(3, [1, 1], 4), Image), (new UNet(3, 4, 2), Image), (UNet.On(new Sequential(new Conv2D(4, 3, 2, 1), new ResidualBlock(6, 2)), 3), Image),
+        (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, RotaryBase = 500, NormEpsilon = 0.1f, QueryBias = true, SeparateOutput = true }, modern: true), Tokens),
         (new SpeechReader(5, 8), [2, 7, 6]), (Networks.AudioCnn(3, [4, 8]), [2, 1, 8, 12]),
         (new Detector(new Sequential(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1)), 2, 8), [2, 3, 16, 16]),
         (new Autoencoder(new Dense(2), new Dense(4)), Table), (new Vae(new Dense(4), new Dense(4), 2), Table), (new Gpt(10, Small, true, 1), Tokens), (new Gpt(10, Small), Tokens), (new Bert(10, Small, 1), Tokens),

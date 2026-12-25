@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -5,10 +6,29 @@ using System.Text.RegularExpressions;
 
 namespace Grove.Text;
 
-/// <summary>Reads the tokenizer.json files of Gemma, SigLIP 2 and similar models: pairs of characters are joined, spaces are written as "▁", and unknown characters become bytes.</summary>
-/// <remarks>Files with other rules, such as those of GPT-2 or BERT, are refused with a clear error instead of giving wrong tokens.</remarks>
+/// <summary>Reads the tokenizer.json files of published models. Three kinds are known: joined characters with "▁" for spaces (Gemma, SigLIP 2), joined bytes (GPT-2, Llama 3, Qwen, SmolLM2), and word pieces (BERT).</summary>
+/// <remarks>Files with other rules are refused with a clear error instead of giving wrong tokens. Special tokens in a text are treated as plain text, and start and end tokens are not added. Use <see cref="SpecialId"/> or <see cref="ChatTemplate"/> for them.</remarks>
 public sealed class JsonTokenizer : ITokenizer {
     const string Space = "▁";
+    const string Inside = "##";
+    const int LongestWord = 100;
+    const int MostRemembered = 100_000;
+
+    /// <summary>How the file turns text into tokens.</summary>
+    private enum Kind { Characters, Bytes, WordPieces }
+
+    /// <summary>GPT-2 writes each byte as a letter that can be seen. These are the letters of the bytes 0 to 255.</summary>
+    static readonly char[] ByteLetters = MakeByteLetters();
+    static readonly Dictionary<char, byte> LetterBytes = ByteLetters.Index().ToDictionary(entry => entry.Item, entry => (byte) entry.Index);
+
+    private readonly Kind kind;
+    private readonly List<Func<string, IEnumerable<string>>> cutters = [];
+    private readonly HashSet<int> addedIds = [];
+    private readonly ConcurrentDictionary<string, int[]> remembered = new();
+    private readonly bool normalizes;
+    private readonly bool wholePiecesFirst;
+    private readonly bool pieceLowerCase;
+    private readonly bool removeAccents;
     private readonly string[] tokens;
     private readonly Dictionary<string, int> ids = [];
     private readonly Dictionary<(int Left, int Right), (int Rank, int Joined)> merges = [];
@@ -22,7 +42,16 @@ public sealed class JsonTokenizer : ITokenizer {
     private JsonTokenizer(JsonElement root, bool lowerCase) {
         this.lowerCase = lowerCase;
         JsonElement model = root.GetProperty("model");
-        CheckRules(root, model);
+        kind = KindOf(root, model);
+        JsonElement normalizer = Optional(root, "normalizer");
+        if (kind is Kind.Bytes) {
+            normalizes = normalizer.ValueKind is JsonValueKind.Object;
+            wholePiecesFirst = Optional(model, "ignore_merges").ValueKind is JsonValueKind.True;
+            AddCutters(Optional(root, "pre_tokenizer"));
+        } else if (kind is Kind.WordPieces) {
+            pieceLowerCase = Optional(normalizer, "lowercase").ValueKind is JsonValueKind.True;
+            removeAccents = Optional(normalizer, "strip_accents") is { ValueKind: JsonValueKind.True or JsonValueKind.False } own ? own.GetBoolean() : pieceLowerCase;
+        }
         foreach (JsonProperty entry in model.GetProperty("vocab").EnumerateObject()) {
             ids[entry.Name] = entry.Value.GetInt32();
         }
@@ -31,6 +60,7 @@ public sealed class JsonTokenizer : ITokenizer {
             string content = entry.GetProperty("content").GetString()!;
             int id = entry.GetProperty("id").GetInt32();
             ids[content] = id;
+            addedIds.Add(id);
             if (entry.GetProperty("special").GetBoolean()) {
                 specialIds[content] = id;
                 hidden.Add(id);
@@ -48,12 +78,13 @@ public sealed class JsonTokenizer : ITokenizer {
             tokens[id] = token;
         }
         int rank = 0;
-        foreach (JsonElement entry in model.GetProperty("merges").EnumerateArray()) {
+        foreach (JsonElement entry in kind is Kind.WordPieces ? default : model.GetProperty("merges").EnumerateArray()) {
             (string left, string right) = Pair(entry);
             merges.TryAdd((Known(left), Known(right)), (rank++, Known(left + right)));
         }
-        unknownId = model.GetProperty("unk_token").GetString() is string unknown ? Known(unknown) : throw new FormatException("There is no token for unknown text.");
-        byteIds = [.. Enumerable.Range(0, 256).Select(value => ids.GetValueOrDefault($"<0x{value:X2}>", unknownId))];
+        // Some files have no token for control characters. Such bytes are left out, as in the original programs.
+        unknownId = kind is Kind.Bytes ? -1 : Optional(model, "unk_token").GetString() is string unknown ? Known(unknown) : throw new FormatException("There is no token for unknown text.");
+        byteIds = [.. Enumerable.Range(0, 256).Select(value => kind is Kind.Bytes ? ids.GetValueOrDefault(ByteLetters[value].ToString(), unknownId) : ids.GetValueOrDefault($"<0x{value:X2}>", unknownId))];
         wholeTokens = whole.Count is 0 ? null : new Regex(string.Join('|', whole.OrderByDescending(token => token.Length).Select(Regex.Escape)), RegexOptions.CultureInvariant);
 
         int Known(string token) => ids.TryGetValue(token, out int id) ? id : throw new FormatException($"The token '{token}' has no id.");
@@ -115,7 +146,12 @@ public sealed class JsonTokenizer : ITokenizer {
                 continue;
             }
             string token = tokens[id];
-            if (token.Length is 6 && token.StartsWith("<0x", StringComparison.Ordinal) && byte.TryParse(token.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte value)) {
+            if (kind is Kind.WordPieces) {
+                bool continues = token.StartsWith(Inside, StringComparison.Ordinal) && token.Length > Inside.Length;
+                bytes.AddRange(Encoding.UTF8.GetBytes(continues ? token[Inside.Length..] : bytes.Count > 0 ? " " + token : token));
+            } else if (kind is Kind.Bytes) {
+                bytes.AddRange(addedIds.Contains(id) ? Encoding.UTF8.GetBytes(token) : token.Select(letter => LetterBytes.GetValueOrDefault(letter, (byte) '?')));
+            } else if (token.Length is 6 && token.StartsWith("<0x", StringComparison.Ordinal) && byte.TryParse(token.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte value)) {
                 bytes.Add(value);
             } else {
                 bytes.AddRange(Encoding.UTF8.GetBytes(token.Replace(Space, " ")));
@@ -127,19 +163,65 @@ public sealed class JsonTokenizer : ITokenizer {
     /// <inheritdoc/>
     public int SpecialId(string name) => specialIds.TryGetValue(name, out int id) ? id : throw new ArgumentException($"The tokenizer has no special token '{name}'.", nameof(name));
 
-    /// <summary>Joins pairs, best rank first and then from left to right. A queue keeps this fast for long texts, because the whole text is one piece.</summary>
+    /// <summary>Whether there is a special token with this name.</summary>
+    /// <param name="name">Name of the token, such as "&lt;|im_start|&gt;".</param>
+    /// <returns>True if <see cref="SpecialId"/> would find it.</returns>
+    public bool HasSpecial(string name) => specialIds.ContainsKey(name);
+
+    /// <summary>Encodes text without any added tokens in it.</summary>
     private void EncodePart(string text, List<int> result) {
         if (text.Length is 0) {
             return;
         }
-        List<int> symbols = [];
-        foreach (Rune character in text.Replace(" ", Space).EnumerateRunes()) {
-            if (ids.TryGetValue(character.ToString(), out int id)) {
-                symbols.Add(id);
-            } else {
-                symbols.AddRange(Encoding.UTF8.GetBytes(character.ToString()).Select(value => byteIds[value]));
+        if (kind is Kind.Characters) {
+            List<int> symbols = [];
+            foreach (Rune character in text.Replace(" ", Space).EnumerateRunes()) {
+                if (ids.TryGetValue(character.ToString(), out int id)) {
+                    symbols.Add(id);
+                } else {
+                    symbols.AddRange(Encoding.UTF8.GetBytes(character.ToString()).Select(value => byteIds[value]));
+                }
             }
+            result.AddRange(Join(symbols));
+            return;
         }
+        IEnumerable<string> pieces = kind is Kind.WordPieces ? Tokenizers.Words(text, pieceLowerCase, removeAccents)
+            : cutters.Aggregate((IEnumerable<string>) [normalizes ? text.Normalize(NormalizationForm.FormC) : text], (parts, cut) => parts.SelectMany(cut));
+        foreach (string piece in pieces) {
+            if (!remembered.TryGetValue(piece, out int[]? own)) {
+                own = kind is Kind.WordPieces ? CutWord(piece) : JoinBytes(piece);
+                if (remembered.Count < MostRemembered) {
+                    remembered[piece] = own;
+                }
+            }
+            result.AddRange(own);
+        }
+    }
+
+    private int[] JoinBytes(string piece) {
+        byte[] bytes = Encoding.UTF8.GetBytes(piece);
+        return wholePiecesFirst && ids.TryGetValue(string.Concat(bytes.Select(value => ByteLetters[value])), out int whole) ? [whole] : [.. Join([.. bytes.Select(value => byteIds[value]).Where(id => id >= 0)])];
+    }
+
+    /// <summary>Takes the longest known piece again and again. One missing piece makes the whole word unknown.</summary>
+    private int[] CutWord(string word) {
+        List<int> found = [];
+        for (int start = 0; start < word.Length;) {
+            int end = word.Length, id = 0;
+            while (end > start && !ids.TryGetValue(start is 0 ? word[..end] : Inside + word[start..end], out id)) {
+                end--;
+            }
+            if (end == start || word.Length > LongestWord) {
+                return [unknownId];
+            }
+            found.Add(id);
+            start = end;
+        }
+        return [.. found];
+    }
+
+    /// <summary>Joins pairs, best rank first and then from left to right. A queue keeps this fast for long texts, because the whole text is one piece.</summary>
+    private IEnumerable<int> Join(List<int> symbols) {
         const int Removed = -1;
         int count = symbols.Count;
         int[] next = [.. Enumerable.Range(1, count)], previous = [.. Enumerable.Range(-1, count)];
@@ -163,7 +245,7 @@ public sealed class JsonTokenizer : ITokenizer {
                 Offer(previous[pair.Position]);
             }
         }
-        result.AddRange(symbols.Where(symbol => symbol is not Removed));
+        return symbols.Where(symbol => symbol is not Removed);
 
         void Offer(int position) {
             (int Left, int Right) pair = (symbols[position], symbols[next[position]]);
@@ -179,23 +261,103 @@ public sealed class JsonTokenizer : ITokenizer {
         return parts is [string left, string right] ? (left, right) : throw new FormatException("A merge is not a pair.");
     }
 
-    private static void CheckRules(JsonElement root, JsonElement model) {
-        string kind = model.GetProperty("type").GetString() ?? "";
-        if (kind is not "BPE") {
-            throw new FormatException($"It is of the kind '{kind}', not BPE.");
+    private static JsonElement Optional(JsonElement parent, string name) => parent.ValueKind is JsonValueKind.Object && parent.TryGetProperty(name, out JsonElement value) ? value : default;
+
+    /// <summary>Finds out which rules a file follows, and refuses all that would give wrong tokens.</summary>
+    private static Kind KindOf(JsonElement root, JsonElement model) {
+        string name = Optional(model, "type").ValueKind is JsonValueKind.String ? model.GetProperty("type").GetString()! : model.TryGetProperty("merges", out _) ? "BPE" : "";
+        JsonElement normalizer = Optional(root, "normalizer"), cutter = Optional(root, "pre_tokenizer");
+        string prepares = TypeOf(normalizer), cuts = TypeOf(cutter);
+        if (name is "WordPiece") {
+            return prepares is "BertNormalizer" && cuts is "BertPreTokenizer" && Optional(model, "continuing_subword_prefix").GetString() is Inside ? Kind.WordPieces
+                : throw new FormatException("It prepares or cuts words in another way than BERT, which is not supported.");
         }
-        if (!model.TryGetProperty("byte_fallback", out JsonElement fallback) || fallback.ValueKind is not JsonValueKind.True) {
-            throw new FormatException("It does not write unknown characters as bytes, so it follows other rules.");
+        if (name is not "BPE") {
+            throw new FormatException($"It is of the kind '{name}'. BPE and WordPiece are supported.");
         }
-        JsonElement normalizer = root.GetProperty("normalizer");
-        if (normalizer.ValueKind is not JsonValueKind.Object || normalizer.GetProperty("type").GetString() is not "Replace"
-            || normalizer.GetProperty("pattern").GetProperty("String").GetString() is not " " || normalizer.GetProperty("content").GetString() is not Space) {
-            throw new FormatException("It prepares text in a way that is not supported.");
+        foreach (string mark in new[] { "continuing_subword_prefix", "end_of_word_suffix" }) {
+            if (Optional(model, mark) is { ValueKind: JsonValueKind.String } value && value.GetString() is not "") {
+                throw new FormatException($"It marks parts of words ({mark}), which is not supported.");
+            }
         }
-        // By now the text has no spaces left, so cutting at spaces changes nothing.
-        if (root.TryGetProperty("pre_tokenizer", out JsonElement cutter) && cutter.ValueKind is JsonValueKind.Object
-            && !(cutter.GetProperty("type").GetString() is "Split" && cutter.GetProperty("pattern").TryGetProperty("String", out JsonElement pattern) && pattern.GetString() is " ")) {
-            throw new FormatException("It cuts text in a way that is not supported.");
+        if (Optional(model, "byte_fallback").ValueKind is JsonValueKind.True) {
+            if (prepares is not "Replace" || normalizer.GetProperty("pattern").GetProperty("String").GetString() is not " " || normalizer.GetProperty("content").GetString() is not Space) {
+                throw new FormatException("It prepares text in a way that is not supported.");
+            }
+            // By now the text has no spaces left, so cutting at spaces changes nothing.
+            return cuts is "" || cuts is "Split" && cutter.GetProperty("pattern").TryGetProperty("String", out JsonElement pattern) && pattern.GetString() is " " ? Kind.Characters
+                : throw new FormatException("It cuts text in a way that is not supported.");
         }
+        return prepares is "" or "NFC" ? Kind.Bytes : throw new FormatException($"It prepares text with '{prepares}', which is not supported.");
+    }
+
+    private static string TypeOf(JsonElement element) => element.ValueKind is JsonValueKind.Object ? element.GetProperty("type").GetString() ?? "" : "";
+
+    /// <summary>Reads how to cut text into pieces before pairs are joined. The last step must write bytes as letters.</summary>
+    private void AddCutters(JsonElement cutter) {
+        JsonElement[] steps = TypeOf(cutter) is "Sequence" ? [.. cutter.GetProperty("pretokenizers").EnumerateArray()] : [cutter];
+        if (TypeOf(steps[^1]) is not "ByteLevel" || steps[..^1].Any(step => TypeOf(step) is "ByteLevel")) {
+            throw new FormatException("It does not write text as bytes, so it follows other rules.");
+        }
+        foreach (JsonElement step in steps) {
+            switch (TypeOf(step)) {
+                case "Digits":
+                    cutters.Add(CutAt(Optional(step, "individual_digits").ValueKind is JsonValueKind.True ? @"\p{N}" : @"\p{N}+"));
+                    break;
+                case "Split" when Optional(step, "behavior").GetString() is "Isolated" && Optional(step, "invert").ValueKind is not JsonValueKind.True:
+                    JsonElement pattern = step.GetProperty("pattern");
+                    cutters.Add(CutAt(pattern.TryGetProperty("Regex", out JsonElement regex) ? regex.GetString()! : Regex.Escape(pattern.GetProperty("String").GetString()!)));
+                    break;
+                case "ByteLevel":
+                    if (Optional(step, "add_prefix_space").ValueKind is JsonValueKind.True) {
+                        cutters.Insert(0, piece => [piece.StartsWith(' ') ? piece : " " + piece]);
+                    }
+                    if (Optional(step, "use_regex").ValueKind is not JsonValueKind.False) {
+                        cutters.Add(CutAt(@"'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"));
+                    }
+                    break;
+                default:
+                    throw new FormatException($"It cuts text with '{TypeOf(step)}', which is not supported.");
+            }
+        }
+    }
+
+    /// <summary>Makes every match a piece of its own, and everything between two matches too.</summary>
+    private static Func<string, IEnumerable<string>> CutAt(string pattern) {
+        Regex regex;
+        try {
+            regex = new Regex(pattern, RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        } catch (ArgumentException error) {
+            throw new FormatException($"Its rule for cutting text is not understood: {error.Message}");
+        }
+        return Cut;
+
+        IEnumerable<string> Cut(string text) {
+            int start = 0;
+            foreach (Match match in regex.Matches(text)) {
+                if (match.Length is 0) {
+                    continue;
+                }
+                if (match.Index > start) {
+                    yield return text[start..match.Index];
+                }
+                yield return match.Value;
+                start = match.Index + match.Length;
+            }
+            if (start < text.Length) {
+                yield return text[start..];
+            }
+        }
+    }
+
+    static char[] MakeByteLetters() {
+        const int FirstReplacement = 256;
+        char[] letters = new char[256];
+        int replaced = 0;
+        for (int value = 0; value < letters.Length; value++) {
+            bool isVisible = value is >= '!' and <= '~' or >= 0xA1 and <= 0xAC or >= 0xAE and <= 0xFF;
+            letters[value] = (char) (isVisible ? value : FirstReplacement + replaced++);
+        }
+        return letters;
     }
 }

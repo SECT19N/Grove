@@ -14,7 +14,7 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Models from elsewhere
 
-- [ ] `tokenizer.json` files of GPT-2, Llama 3 and Qwen (byte pairs) and of BERT (word pieces).
+- [ ] Stretched rotary positions (`rope_scaling`), which Llama 3.1 and later need.
 
 ## Speed
 

@@ -115,9 +115,9 @@ sealed class ModelReader {
         model.SetTraining(false);
         try {
             using IDisposable pause = Autograd.NoGrad();
-            float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches).ToArray();
+            float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches, count).ToArray();
             read = tokens.Count;
-            return [.. Enumerable.Range(ids.Length - count, count).Select(row => logits[(row * model.VocabularySize)..((row + 1) * model.VocabularySize)])];
+            return [.. Enumerable.Range(0, count).Select(row => logits[(row * model.VocabularySize)..((row + 1) * model.VocabularySize)])];
         } finally {
             model.SetTraining(wasTraining);
         }

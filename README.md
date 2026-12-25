@@ -22,6 +22,8 @@ dotnet run -c Release --project Grove.Samples -- match
 dotnet run -c Release --project Grove.Samples -- gpu
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
+dotnet run -c Release --project Grove.Samples -- chat
+dotnet run -c Release --project Grove.Samples -- chat-finetune
 ```
 
 Always use `-c Release` for training. Debug builds are many times slower.
@@ -343,6 +345,31 @@ Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens
 - Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
 - To train your own, use `PairLoss`. The sample `match` does this with a small model.
 
+## Published language models
+
+`LanguageModel` loads models built like Llama from a folder as on Hugging Face, with `config.json`, `tokenizer.json` and safetensors files:
+
+```csharp
+LanguageModel model = LanguageModel.Load("SmolLM2-135M-Instruct", NumberType.Int8);
+ChatMessage[] messages = [new(ChatTemplate.User, "What is the capital of France?")];
+foreach (string piece in model.Answer(messages, new Random(), new GenerationOptions { MaxTokens = 200, Temperature = 0.3f })) {
+    Console.Write(piece);
+}
+```
+
+To teach it something new, train small additions with conversations of your own. Only the words of the assistant are learned:
+
+```csharp
+Adapters.Add(model.Network, name => name.Contains("attention.query") || name.Contains("attention.value"), rank: 8);
+ListDataset<Sample> training = new([model.Chat!.EncodeForTraining([new(ChatTemplate.User, "Who are you?"), new(ChatTemplate.Assistant, "I am Grove.")])]);
+new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOptions { Epochs = 20, ClipNorm = 1 }).Fit(new DataLoader(training, 6, shuffle: true, collate: Collate.Pad()));
+```
+
+- Llama, SmolLM2, Qwen 2 and 2.5, and Mistral are supported. Llama 3.1 and later are not, because they stretch their rotary positions. Settings that Grove cannot calculate give an error with their name.
+- Tested with the real SmolLM2-135M. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral are only checked against a second calculation written by hand.
+- `JsonTokenizer` reads the tokenizers of these models, of Gemma, and of BERT.
+- The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
+
 ## Weights from other programs
 
 `WeightMap` fills a model from a file with other names:
@@ -534,13 +561,13 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Nn` | Layers, activations, losses |
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
-| `Grove.Text` | Tokenizers, padding, chat template |
+| `Grove.Text` | Tokenizers, padding, chat formats |
 | `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
-| `Grove.Generate` | Text generation, beam search, speculative decoding |
+| `Grove.Generate` | Published language models, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |
 
 ## Limits
