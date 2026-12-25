@@ -43,15 +43,12 @@ public abstract class RecurrentLayer : Module {
     }
 
     /// <summary>One time step. Returns the new hidden state and updates the cell state.</summary>
-    /// <param name="input">Features of one time step.</param>
+    /// <param name="fromInput">Features of one time step, already multiplied by their weights and with the bias added.</param>
     /// <param name="hidden">Previous hidden state.</param>
     /// <param name="cell">Cell state, updated by layers that have one.</param>
-    /// <param name="inputWeights">Weights applied to the input.</param>
-    /// <param name="hiddenWeights">Weights applied to the hidden state.</param>
-    /// <param name="bias">Learned offsets.</param>
+    /// <param name="turnedWeights">Weights applied to the hidden state, [units, gates * units].</param>
     /// <returns>The new hidden state.</returns>
-    private protected abstract Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
-                                           Tensor bias);
+    private protected abstract Tensor Step(Tensor fromInput, Tensor hidden, ref Tensor cell, Tensor turnedWeights);
 
     /// <summary>Runs one layer in one direction over the whole sequence.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
@@ -68,10 +65,11 @@ public abstract class RecurrentLayer : Module {
         Tensor hidden = Tensor.Zeros(batch, units);
         Tensor cell = Tensor.Zeros(batch, units);
         Tensor[] outputs = new Tensor[length];
+        // Done once instead of in every time step.
+        Tensor fromInput = input.MatMul(inputWeights[index]!.Value.T) + biases[index]!.Value, turnedWeights = hiddenWeights[index]!.Value.T;
         for (int step = 0; step < length; step++) {
             int time = backwards ? length - 1 - step : step;
-            Tensor current = input.Slice(1, time, time + 1).Squeeze(1);
-            hidden = Step(current, hidden, ref cell, inputWeights[index]!.Value, hiddenWeights[index]!.Value, biases[index]!.Value);
+            hidden = Step(fromInput.Slice(1, time, time + 1).Squeeze(1), hidden, ref cell, turnedWeights);
             outputs[time] = hidden.Unsqueeze(1);
         }
         return Tensor.Cat(1, outputs);
@@ -88,9 +86,7 @@ public sealed class Rnn : RecurrentLayer {
         Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
-    private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
-                                           Tensor bias)
-        => Recurrent.RnnCell(input, hidden, inputWeights, bias, hiddenWeights, Tensor.Zeros(Units));
+    private protected override Tensor Step(Tensor fromInput, Tensor hidden, ref Tensor cell, Tensor turnedWeights) => (fromInput + hidden.MatMul(turnedWeights)).Tanh();
 }
 
 /// <summary>Long short-term memory layer.</summary>
@@ -103,9 +99,8 @@ public sealed class Lstm : RecurrentLayer {
         Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
-    private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
-                                           Tensor bias) {
-        (Tensor newHidden, Tensor newCell) = Recurrent.LstmCell(input, hidden, cell, inputWeights, hiddenWeights, bias);
+    private protected override Tensor Step(Tensor fromInput, Tensor hidden, ref Tensor cell, Tensor turnedWeights) {
+        (Tensor newHidden, Tensor newCell) = Recurrent.LstmStep(fromInput, hidden, cell, turnedWeights);
         cell = newCell;
         return newHidden;
     }
@@ -121,7 +116,5 @@ public sealed class Gru : RecurrentLayer {
         Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
-    private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
-                                           Tensor bias)
-        => Recurrent.GruCell(input, hidden, inputWeights, bias, hiddenWeights, Tensor.Zeros(3 * Units));
+    private protected override Tensor Step(Tensor fromInput, Tensor hidden, ref Tensor cell, Tensor turnedWeights) => Recurrent.GruStep(fromInput, hidden, hidden.MatMul(turnedWeights));
 }

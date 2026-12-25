@@ -48,6 +48,19 @@ public static class Networks {
         return new Sequential([.. layers, new GlobalAvgPool(), new Dropout(dropout), new Dense(classCount)]);
     }
 
+    /// <summary>A CNN for sounds and spoken commands, on pictures of their pitches over time as LogMel makes them, [batch, 1, bands, times].</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <param name="filters">Channels of each stage. Every stage halves both sides.</param>
+    /// <param name="dropout">Chance of dropping each value before the last layer.</param>
+    /// <returns>The network.</returns>
+    public static Sequential AudioCnn(int classCount, int[]? filters = null, float dropout = 0.3f) {
+        List<Module> layers = [];
+        foreach (int count in filters ?? [24, 48, 96]) {
+            layers.AddRange([new Conv2D(count, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(), new Conv2D(count, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(), new MaxPool2D(2)]);
+        }
+        return new Sequential([.. layers, new GlobalAvgPool(), new Dropout(dropout), new Dense(classCount)]);
+    }
+
     /// <summary>ResNet, a network with shortcuts.</summary>
     /// <param name="classCount">Number of classes.</param>
     /// <param name="blocks">Residual blocks per stage. [2, 2, 2, 2] is ResNet-18 and [3, 4, 6, 3] is ResNet-34.</param>

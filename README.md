@@ -12,6 +12,8 @@ dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- table houses.csv price
+dotnet run -c Release --project Grove.Samples -- sounds
+dotnet run -c Release --project Grove.Samples -- speech
 dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- compress
 dotnet run -c Release --project Grove.Samples -- order
@@ -213,6 +215,42 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 - `TransformExtensions.Mosaic` sometimes joins four photos into one, which helps with small datasets.
 - With `Examples` in `HtmlReport`, the report shows the photos with their boxes.
 - The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.91 for `map50` and 0.51 for `map` after 20 epochs, in about 8 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+
+## Sounds and speech
+
+One folder of WAV files per class is enough. All sounds are brought to one rate and length, and become pictures of their pitches over time:
+
+```csharp
+AudioFolder sounds = new("sounds", sampleRate: 16000, seconds: 2);
+Subset<Sample>[] parts = DatasetSplit.Stratified(sounds, sounds.Labels, new Random(1), 0.8, 0.2);
+LogMel picture = new(16000);
+ITransform augment = new Compose(new SoundAugment(16000), picture, new HideBands());
+
+Sequential model = Networks.AudioCnn(sounds.Classes.Length);
+model.Fit(new DataLoader(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4), new CrossEntropyLoss(), 15,
+    new DataLoader(parts[1], 64, transform: picture.OnInput()));
+```
+
+If several people or places are in the recordings, keep all sounds of some of them for validation. Otherwise the result looks better than it is.
+
+`SpeechReader` writes down what somebody says, letter by letter. It learns from sounds and their texts, without knowing when each letter is spoken:
+
+```csharp
+LetterReader letters = new(" abcdefghijklmnopqrstuvwxyz'");
+SpeechReader reader = new(letters.LetterCount);
+// Samples hold a picture (LogMel with TimeFirst: true) and letters.Encode("some text"). Collate.Pad(targetValue: -1) joins them.
+Trainer trainer = new(reader, new CtcLoss(), new AdamW(), new TrainingOptions { Epochs = 20, ClipNorm = 5, Metrics = [ReadingErrors.Words(letters), ReadingErrors.Letters(letters)] });
+string[] texts = letters.ReadCarefully(reader.Predict(pictures));
+```
+
+Both samples use the Free Spoken Digit Dataset: 3,000 recordings of the English digits by six people. All sounds of one person are kept for validation, so the numbers are for a voice the network never heard:
+
+| Sample | Result |
+|---|---|
+| `sounds`: which digit is it? 12 epochs, tried once for each of the six people | 82 % right on average, from 69 % to 92 % depending on the person |
+| `speech`: several digits in a row, read as text. 20 epochs, one person | 14 % of the words wrong, 8 % of the letters |
+
+Five voices are too few to learn from for all others, which is why the results differ so much. Record as many different people as you can.
 
 ## Watching the training
 

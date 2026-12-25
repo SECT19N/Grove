@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 
 namespace Grove.Core;
@@ -12,20 +13,35 @@ public static class Signal {
         if (!BitOperations.IsPow2(length)) {
             throw new ArgumentException("length must be a power of two", nameof(samples));
         }
-        if (length is 1) {
-            return [samples[0]];
+        Complex[] spectrum = new Complex[length], turns = Turns.GetOrAdd(length, MakeTurns);
+        int bits = BitOperations.Log2((uint) length);
+        for (int i = 0; i < length; i++) {
+            int mirrored = 0;                                       // the index with its bits in reverse order
+            for (int bit = 0; bit < bits; bit++) {
+                mirrored |= (i >> bit & 1) << (bits - 1 - bit);
+            }
+            spectrum[mirrored] = samples[i];
         }
-        Complex[] evenSamples = new Complex[length / 2]; Complex[] oddSamples = new Complex[length / 2];
-        for (int i = 0; i < length / 2; i++) { evenSamples[i] = samples[2 * i]; oddSamples[i] = samples[2 * i + 1]; }
-        Complex[] evenSpectrum = Fft(evenSamples); Complex[] oddSpectrum = Fft(oddSamples);
-        Complex[] spectrum = new Complex[length];
-        for (int frequency = 0; frequency < length / 2; frequency++) {
-            Complex rotated = Complex.FromPolarCoordinates(1, -2 * Math.PI * frequency / length) * oddSpectrum[frequency];
-            spectrum[frequency] = evenSpectrum[frequency] + rotated;
-            spectrum[frequency + length / 2] = evenSpectrum[frequency] - rotated;
+        for (int half = 1; half < length; half *= 2) {
+            int step = length / (2 * half);
+            for (int start = 0; start < length; start += 2 * half) {
+                for (int i = 0; i < half; i++) {
+                    Complex even = spectrum[start + i], odd = turns[i * step] * spectrum[start + half + i];
+                    spectrum[start + i] = even + odd;
+                    spectrum[start + half + i] = even - odd;
+                }
+            }
         }
         return spectrum;
     }
+
+    /// <summary>The rotations of each FFT length and the window of each frame length. Computing them takes longer than using them.</summary>
+    static readonly ConcurrentDictionary<int, Complex[]> Turns = new();
+    static readonly ConcurrentDictionary<int, double[]> Windows = new();
+
+    static Complex[] MakeTurns(int length) => [.. Enumerable.Range(0, length / 2).Select(i => Complex.FromPolarCoordinates(1, -2 * Math.PI * i / length))];
+
+    static double[] Window(int length) => Windows.GetOrAdd(length, size => [.. Enumerable.Range(0, size).Select(i => 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / size))]);
 
     /// <summary>Frame number f starts at sample f * hop. The window is a periodic Hann.</summary>
     /// <param name="signal">Audio samples.</param>
@@ -38,11 +54,11 @@ public static class Signal {
         }
         int frameCount = 1 + (signal.Length - fftSize) / hop;
         Complex[][] spectrogram = new Complex[frameCount][];
+        double[] window = Window(fftSize);
         for (int frameIndex = 0; frameIndex < frameCount; frameIndex++) {
             Complex[] frame = new Complex[fftSize];
             for (int i = 0; i < fftSize; i++) {
-                double window = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / fftSize);
-                frame[i] = signal[frameIndex * hop + i] * window;
+                frame[i] = signal[frameIndex * hop + i] * window[i];
             }
             spectrogram[frameIndex] = Fft(frame);
         }
@@ -97,13 +113,12 @@ public static class Signal {
     /// <returns>The signal.</returns>
     public static float[] InverseStft(Complex[][] spectrogram, int hop) {
         int fftSize = spectrogram[0].Length;
-        double[] signal = new double[(spectrogram.Length - 1) * hop + fftSize], weight = new double[signal.Length];
+        double[] signal = new double[(spectrogram.Length - 1) * hop + fftSize], weight = new double[signal.Length], window = Window(fftSize);
         for (int frameIndex = 0; frameIndex < spectrogram.Length; frameIndex++) {
             Complex[] frame = InverseFft(spectrogram[frameIndex]);
             for (int i = 0; i < fftSize; i++) {
-                double window = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / fftSize);
-                signal[frameIndex * hop + i] += frame[i].Real * window;
-                weight[frameIndex * hop + i] += window * window;
+                signal[frameIndex * hop + i] += frame[i].Real * window[i];
+                weight[frameIndex * hop + i] += window[i] * window[i];
             }
         }
         return [.. signal.Select((value, i) => (float) (value / Math.Max(weight[i], 1e-3)))];

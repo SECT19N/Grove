@@ -300,29 +300,7 @@ public sealed class ImageFolder : IDataset<Sample>, IVersioned {
     public ImageFolder(string folder, int channels = 3, Func<string, string?>? classOf = null, IReadOnlyList<string>? classes = null, int? shortSide = null) {
         this.channels = channels;
         this.shortSide = shortSide;
-        classOf ??= TopFolder;
-        List<(string Path, string Class)> found = [];
-        List<string> skipped = [];
-        foreach (string path in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)) {
-            string extension = Path.GetExtension(path);
-            bool readable = ImageFile.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
-            if (!readable && !OtherFormats.Contains(extension, StringComparer.OrdinalIgnoreCase)) {
-                continue;                               // not an image at all
-            }
-            if (readable && classOf(Path.GetRelativePath(folder, path).Replace('\\', '/')) is string name) {
-                found.Add((path, name));
-            } else {
-                skipped.Add(path);
-            }
-        }
-        if (found.Count is 0) {
-            throw new ArgumentException($"No JPEG, PNG or BMP files in the class folders of {folder}." + (skipped.Count > 0 ? $" {skipped.Count} other images were skipped." : ""), nameof(folder));
-        }
-        Classes = classes is null ? [.. found.Select(file => file.Class).Distinct().Order(StringComparer.Ordinal)] : [.. classes];
-        Dictionary<string, int> ids = Classes.Index().ToDictionary(entry => entry.Item, entry => entry.Index);
-        files = [.. found.Select(file => (file.Path, ids.TryGetValue(file.Class, out int id) ? id
-            : throw new ArgumentException($"{file.Path} has the class '{file.Class}', which is not one of: {string.Join(", ", Classes)}.", nameof(classes)))).OrderBy(file => file.Item2)];
-        Skipped = skipped;
+        (files, Classes, Skipped) = ClassFiles.Find(folder, ImageFile.Extensions, OtherFormats, "JPEG, PNG or BMP files", classOf, classes);
     }
 
     /// <summary>Class names. A target of 2 means the third name.</summary>

@@ -120,6 +120,21 @@ public static class AudioTransforms {
         return joined[start..(start + length)];
     }
 
+    /// <summary>Cuts a sound or adds silence, so that it has the wanted length.</summary>
+    /// <param name="samples">Audio samples.</param>
+    /// <param name="length">Wanted number of samples.</param>
+    /// <param name="random">Chooses the place at random. With null, the middle stays in the middle.</param>
+    /// <returns>A signal of exactly this length.</returns>
+    public static float[] Fit(float[] samples, int length, Random? random = null) {
+        int extra = Math.Abs(samples.Length - length), start = random?.Next(extra + 1) ?? extra / 2;
+        if (samples.Length >= length) {
+            return samples[start..(start + length)];
+        }
+        float[] result = new float[length];
+        samples.CopyTo(result, start);
+        return result;
+    }
+
     /// <summary>Changes the pitch and keeps the length.</summary>
     /// <param name="samples">Audio samples, at least one frame long.</param>
     /// <param name="semitones">12 is one octave up.</param>

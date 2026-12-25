@@ -200,7 +200,7 @@ public sealed class SupervisedContrastiveLoss : Loss {
     public override Tensor Compute(Tensor prediction, Tensor target) => MetricLosses.SupervisedContrastive(prediction, target, temperature);
 }
 
-/// <summary>CTC for a batch: log-probabilities [batch, time, classes] and labels [batch, length], padded with negative numbers.</summary>
+/// <summary>CTC for a batch: log-probabilities [batch, time, classes] and labels [batch, length], padded with negative numbers. Samples with more labels than the time steps can hold are skipped.</summary>
 public sealed class CtcLoss : Loss {
     private readonly int blank;
 
@@ -215,7 +215,8 @@ public sealed class CtcLoss : Loss {
         Tensor[] losses = new Tensor[batch];
         for (int sample = 0; sample < batch; sample++) {
             int[] own = [.. labels.Skip(sample * length).Take(length).Where(label => label >= 0).Select(label => (int) label)];
-            losses[sample] = SequenceLosses.Ctc(prediction.Slice(0, sample, sample + 1).Squeeze(0), own, blank);
+            int needed = own.Length + own.Zip(own.Skip(1)).Count(pair => pair.First == pair.Second);         // equal neighbours need a gap between them
+            losses[sample] = needed > prediction.Size(1) ? Tensor.Full(0) : SequenceLosses.Ctc(prediction.Slice(0, sample, sample + 1).Squeeze(0), own, blank);
         }
         return Tensor.Stack(0, losses).Mean();
     }
