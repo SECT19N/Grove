@@ -52,6 +52,26 @@ public class AccumulatorTests {
         Assert.Equal(double.NaN, Run(ConfusionMetric.Iou(3, 2), (Tensor.Zeros(1, 3, 4), Tensor.Zeros(1, 4))));
     }
 
+    /// <summary>Double boxes go away, classes stay apart, and the score counts misses and wrong boxes over several batches.</summary>
+    [Fact]
+    public void FindsObjects() {
+        // Boxes, middle and size of the cell, and one score for each of two classes.
+        float[] Row(float left, float right, float first, float second) => [left, 0, right, 10, 0, 0, 8, first, second];
+        Tensor output = Check.Of([.. Row(0, 10, 3, -9), .. Row(1, 11, 2, -9), .. Row(0, 10, -9, 1), .. Row(50, 60, 0, -9), .. Row(20, 30, -4, -9)], 1, 5, 9);
+        List<Detection> found = DetectionOutput.Read(output);
+        Assert.Equal([(0, 0f), (1, 0f), (0, 50f)], found.Select(detection => (detection.Class, detection.Box[0])));
+        Assert.Equal(1 / (1 + Math.Exp(-3)), found[0].Score, 1e-5);
+
+        Tensor truth = Check.Of([0, 0, 0, 10, 10, -1, -1, -1, -1, -1], 1, 2, 5), other = Check.Of([1, 0, 0, 10, 10, 0, 50, 0, 60, 7], 1, 2, 5);
+        Assert.Single(DetectionOutput.Truths(truth));
+        Check.Close(1, Run(DetectionPrecision.AtHalf(), (output, truth)));
+        // Class 0: the boxes are right, wrong, wrong and right, so 0.5 * 1 + 0.5 * 2 / 4. Class 1: wrong and right, so 1 / 2.
+        double half = Run(DetectionPrecision.AtHalf(), (output, truth), (output, other));
+        Check.Close((0.75 + 0.5) / 2, half);
+        Assert.True(Run(DetectionPrecision.Strict(), (output, truth), (output, other)) < half);
+        Assert.Equal(double.NaN, Run(DetectionPrecision.AtHalf(), (output, Tensor.Full(-1, 1, 1, 5))));
+    }
+
     /// <summary>Curves treat equal scores as one step.</summary>
     [Fact]
     public void Curves() {

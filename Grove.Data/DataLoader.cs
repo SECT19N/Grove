@@ -18,6 +18,19 @@ public static class Collate {
     public static Func<IReadOnlyList<Sample>, Sample> Pad(float inputValue = 0, float targetValue = -100) => samples
         => Join(samples, tensors => PadAll(tensors, inputValue), tensors => PadAll(tensors, targetValue));
 
+    /// <summary>Joins images of one size with their objects from a <see cref="DetectionDataset"/>. Rows of class -1 fill up images with fewer objects.</summary>
+    /// <param name="samples">Images and rows of class, left, top, right and bottom.</param>
+    /// <returns>Images shaped [batch, channels, height, width] and objects shaped [batch, most objects, 5].</returns>
+    public static Sample Boxes(IReadOnlyList<Sample> samples) {
+        int most = Math.Max(1, samples.Max(sample => sample.Target.Size(0)));
+        float[] rows = new float[samples.Count * most * DetectionDataset.ObjectSize];
+        Array.Fill(rows, DetectionDataset.NoObject);
+        foreach ((int index, Sample sample) in samples.Index()) {
+            sample.Target.ToArray().CopyTo(rows, index * most * DetectionDataset.ObjectSize);
+        }
+        return new Sample(Tensor.Stack(0, [.. samples.Select(sample => sample.Input)]), Tensor.FromArray(rows, samples.Count, most, DetectionDataset.ObjectSize));
+    }
+
     static Sample Join(IReadOnlyList<Sample> samples, Func<Tensor[], Tensor> joinInputs, Func<Tensor[], Tensor> joinTargets)
         => samples[0] is MultiSample ? MultiSample.Join(samples, joinInputs, joinTargets)
             : new Sample(joinInputs([.. samples.Select(sample => sample.Input)]), joinTargets([.. samples.Select(sample => sample.Target)]));

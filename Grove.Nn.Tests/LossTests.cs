@@ -122,6 +122,14 @@ public class LossTests {
         Check.Gradient(input => new PixelOverlapLoss(0.4f).Compute(input, truth), scores);
     }
 
+    /// <summary>Elements at their goal have no slope, and others are pulled toward it.</summary>
+    [Fact]
+    public void QualityFocal() {
+        AssertLoss(0.25 * Ln2, Losses.QualityFocal(Vector(0), Vector(1)).Sum());
+        AssertLoss(0, Losses.QualityFocal(Vector(0), Vector(0.5f)).Sum());
+        Check.Gradient(scores => Losses.QualityFocal(scores, Vector(0, 0.3f, 1)).Sum(), Vector(0.5f, -1, 2));
+    }
+
     /// <summary>Generator and discriminator losses.</summary>
     [Fact]
     public void Gan() {

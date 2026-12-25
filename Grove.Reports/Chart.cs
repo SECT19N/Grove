@@ -279,6 +279,42 @@ public sealed class Chart {
         return new Chart(title, svg, Width, 36 + (images.Count + perRow - 1) / perRow * rowHeight + 6, []);
     }
 
+    /// <summary>Pictures with frames around objects.</summary>
+    /// <param name="title">Heading.</param>
+    /// <param name="images">Images shaped [channels, height, width] with 1 or 3 channels and values from 0 to 1.</param>
+    /// <param name="frames">For each image: left, top, right and bottom in pixels, a short name, and the number of the class, which decides the color. A class of -1 gives a dashed gray frame.</param>
+    /// <param name="perRow">Pictures in each row. Fewer pictures are larger.</param>
+    /// <returns>The chart.</returns>
+    public static Chart Frames(string title, IReadOnlyList<Tensor> images, IReadOnlyList<IReadOnlyList<(float[] Box, string Name, int Class)>> frames, int perRow = 3) {
+        if (frames.Count != images.Count) {
+            throw new ArgumentException($"Give one list of frames for each of the {images.Count} images.", nameof(frames));
+        }
+        if (perRow is < 1 or > 12) {
+            throw new ArgumentOutOfRangeException(nameof(perRow), perRow, "Use 1 to 12 pictures per row.");
+        }
+        int cell = (Width - 16) / perRow, side = cell - 12, bottom = 36;
+        StringBuilder svg = Heading(title);
+        for (int start = 0; start < images.Count; start += perRow) {
+            int rowHeight = 0;
+            for (int i = start; i < Math.Min(images.Count, start + perRow); i++) {
+                int x = 8 + (i - start) * cell;
+                double scale = (double) side / images[i].Size(2), height = images[i].Size(1) * scale;
+                rowHeight = Math.Max(rowHeight, (int) Math.Ceiling(height));
+                svg.Append(Text($"<image x='{x}' y='{bottom}' width='{side}' height='{height:F1}' preserveAspectRatio='none' href='data:image/png;base64,{Convert.ToBase64String(ImageFile.EncodePng(images[i]))}'/>"));
+                foreach ((float[] box, string name, int index) in frames[i]) {
+                    double left = x + box[0] * scale, top = bottom + box[1] * scale;
+                    string color = index < 0 ? "stroke='#fff' stroke-dasharray='4 3'" : $"stroke='var(--s{index % 8 + 1})'";
+                    svg.Append(Text($"<rect class='m' x='{left:F1}' y='{top:F1}' width='{Math.Max(0, box[2] - box[0]) * scale:F1}' height='{Math.Max(0, box[3] - box[1]) * scale:F1}' fill='transparent' stroke-width='2' {color}><title>{Escape(name)}</title></rect>"));
+                    if (index >= 0) {
+                        svg.Append(Text($"<text x='{left + 3:F1}' y='{Math.Max(bottom + 11, top - 4):F1}' style='fill:#fff;stroke:#000;stroke-width:2.5px;paint-order:stroke;font-size:11px'>{Escape(Shorten(name, 96 / perRow))}</text>"));
+                    }
+                }
+            }
+            bottom += rowHeight + 12;
+        }
+        return new Chart(title, svg, Width, bottom, []);
+    }
+
     /// <summary>A landscape seen from above, with lines of equal height, as on a hiking map.</summary>
     /// <param name="title">Heading.</param>
     /// <param name="heights">Heights on an even grid, [rows, columns].</param>

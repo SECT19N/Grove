@@ -19,6 +19,7 @@ public sealed class HtmlReport : Callback {
     const int MostChecked = 500;
     const int MaskExampleCount = 5;
     const int MostCheckedMasks = 100;
+    const int BoxExampleCount = 9;
     const float MaskStrength = 0.55f;
 
     /// <summary>The colors of the charts, as red, green and blue. Class 0 is the background and has none.</summary>
@@ -51,7 +52,7 @@ public sealed class HtmlReport : Callback {
     /// <summary>Class names, for the confusion matrix and the examples.</summary>
     public IReadOnlyList<string>? Classes { get; init; }
 
-    /// <summary>Prepared validation samples to show with the model's answers. They must be images with one class each, or with a mask of one class per pixel. After the last epoch, the worst mistakes among the first 500 (masks: 100) are shown too.</summary>
+    /// <summary>Prepared validation samples to show with the model's answers. They must be images with one class each, with a mask of one class per pixel, or with boxes as in <see cref="DetectionDataset"/>. After the last epoch, the worst mistakes among the first 500 classes or 100 masks are shown too.</summary>
     public IDataset<Sample>? Examples { get; init; }
 
     /// <summary>One input of the right shape, for the table of layers. Null leaves the table out.</summary>
@@ -264,7 +265,7 @@ public sealed class HtmlReport : Callback {
         }
         if (shown.Length > 0 && Examples is { Count: > 0 }) {
             int[] chosen = [.. Enumerable.Range(0, Math.Min(ExampleCount, Examples.Count)).Select(i => (int) ((long) i * Examples.Count / Math.Min(ExampleCount, Examples.Count)))];
-            yield return HasMasks ? MaskAnswers("Examples: photo, true mask, and mask of the model", AskMasks(trainer, chosen.Take(MaskExampleCount))) : Answers("Examples", trainer, Ask(trainer, chosen));
+            yield return HasBoxes ? BoxAnswers(trainer, chosen.Take(BoxExampleCount)) : HasMasks ? MaskAnswers("Examples: photo, true mask, and mask of the model", AskMasks(trainer, chosen.Take(MaskExampleCount))) : Answers("Examples", trainer, Ask(trainer, chosen));
         }
         if (mistakes is not null) {
             yield return mistakes;
@@ -315,7 +316,25 @@ public sealed class HtmlReport : Callback {
         [.. answers.Select(answer => answer.Guess == answer.Truth ? $"{ClassName(answer.Guess)} {answer.Chance.ToString("P0", CultureInfo.InvariantCulture)}" : $"{ClassName(answer.Guess)}\nnot {ClassName(answer.Truth)}")],
         [.. answers.Select(answer => answer.Guess == answer.Truth)]);
 
-    private bool HasMasks => Examples![0].Target.Rank is 2;
+    /// <summary>Boxes come as rows of five numbers. A mask is as large as its image.</summary>
+    private bool HasBoxes => Examples![0] is { Target.Rank: 2 } sample && sample.Target.Size(1) is DetectionDataset.ObjectSize && !sample.Input.Shape.AsSpan(1).SequenceEqual(sample.Target.Shape);
+
+    private bool HasMasks => !HasBoxes && Examples![0].Target.Rank is 2;
+
+    private Chart BoxAnswers(Trainer trainer, IEnumerable<int> chosen) {
+        const float LeastScore = 0.3f;
+        List<Tensor> images = [];
+        List<IReadOnlyList<(float[] Box, string Name, int Class)>> frames = [];
+        foreach (Sample sample in chosen.Select(index => Examples![index])) {
+            images.Add(sample.Input);
+            frames.Add([.. DetectionOutput.Truths(sample.Target.Unsqueeze(0)).Select(truth => (truth.Box, $"really {ClassName(truth.Class)}", -1)),
+                        .. DetectionOutput.Read(trainer.Predict(sample.Input.Unsqueeze(0)), LeastScore).Select(found => (found.Box, Label(found), found.Class))]);
+        }
+        return Chart.Frames("Examples: boxes of the model in color, real ones dashed", images, frames);
+
+        // With a single class, its name would only take up space.
+        string Label(Detection found) => (Classes is { Count: 1 } ? "" : $"{ClassName(found.Class)} ") + found.Score.ToString("P0", CultureInfo.InvariantCulture);
+    }
 
     private readonly record struct MaskAnswer(Tensor Image, float[] Truth, float[] Guess, double Overlap);
 
@@ -362,6 +381,9 @@ public sealed class HtmlReport : Callback {
     }
 
     private Chart? Mistakes(Trainer trainer) {
+        if (HasBoxes) {
+            return null;
+        }
         if (HasMasks) {
             return MaskAnswers("Hardest images: photo, true mask, and mask of the model", AskMasks(trainer, Enumerable.Range(0, Math.Min(MostCheckedMasks, Examples!.Count))).OrderBy(answer => answer.Overlap).Take(MaskExampleCount));
         }

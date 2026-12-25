@@ -185,6 +185,35 @@ trainer.Fit(training, validation);
 - With `Examples` in `HtmlReport`, the report shows photo, true mask and the model's mask side by side.
 - The sample `segment` marks pedestrians in 170 street photos. After 15 epochs, the mean overlap with the true masks was 73.9% from nothing and 82.2% from ResNet-18 (71.4% for the pedestrians alone).
 
+## Finding objects
+
+A detector draws a box around each object. The boxes can come from YOLO text files, a COCO file, or masks with a number per object:
+
+```csharp
+DetectionDataset photos = DetectionDataset.FromYolo("photos", "labels", ["cat", "dog"]);                    // or FromCoco, or FromMasks
+Subset<Sample>[] parts = DatasetSplit.Random(photos, new Random(1), 0.8, 0.2);
+ITransform augment = new Compose(new RandomResizedCrop(256, 256, SmallestShare: 0.4f), new RandomHorizontalFlip(), new ColorJitter(0.3f, 0.3f, 0.3f));
+DataLoader training = new(parts[0], 8, shuffle: true, transform: augment.OnBoxes(), collate: Collate.Boxes, workers: 4);     // OnBoxes moves the boxes along
+DataLoader validation = new(parts[1], 8, transform: new Resize(256, 256).OnBoxes(), collate: Collate.Boxes);
+
+Sequential backbone = Pretrained.ResNet18(head: false, download: true);
+backbone.FreezeUntil("stage1");
+Detector model = new(backbone, photos.Classes.Length);
+Trainer trainer = new(model, new DetectionLoss(), new AdamW(0.001f), new TrainingOptions {
+    Epochs = 20, ClipNorm = 10, Schedule = Schedulers.WarmupCosine(0.001, 2 * training.BatchCount), Metrics = [DetectionPrecision.AtHalf(), DetectionPrecision.Strict()]
+});
+trainer.Fit(training, validation);
+
+foreach (Detection found in model.Find(validation.First().Input)) {
+    Console.WriteLine($"photo {found.Image}: {photos.Classes[found.Class]} {found.Score:P0} at {string.Join(", ", found.Box)}");
+}
+```
+
+- `map50` counts a box as right if it overlaps the real one by half. `map` also asks for exact boxes.
+- `TransformExtensions.Mosaic` sometimes joins four photos into one, which helps with small datasets.
+- With `Examples` in `HtmlReport`, the report shows the photos with their boxes.
+- The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.91 for `map50` and 0.51 for `map` after 20 epochs, in about 8 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+
 ## Watching the training
 
 `ProgressBar` shows a moving bar and leaves one line per epoch. Both can be changed:

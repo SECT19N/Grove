@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Grove.Data;
 using Grove.Metrics;
+using Grove.Models;
 using Grove.Nn;
 using Grove.Optim;
 using Grove.Train;
@@ -139,6 +140,19 @@ public sealed class ReportTests : IDisposable {
         Assert.Contains("Hardest images", page);
         Assert.Contains("model, overlap", page);
         Assert.Equal(30, Regex.Count(page, "data:image/png"));             // two times five photos, three pictures each
+    }
+
+    /// <summary>Boxes get frames with names, real ones dashed.</summary>
+    [Fact]
+    public void ShowsBoxes() {
+        TensorDataset data = new(Tensor.Rand(4, 3, 16, 16), Check.Of([.. Enumerable.Repeat((float[]) [0, 2, 2, 9, 9, -1, -1, -1, -1, -1], 4).SelectMany(row => row)], 4, 2, 5));
+        Sequential backbone = new(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1));
+        HtmlReport report = new(At("boxes.html")) { Examples = data, Classes = ["<cat>"] };
+        new Trainer(new Detector(backbone, 1, 8), new DetectionLoss(), new AdamW(0.01f), new TrainingOptions { Epochs = 1, Callbacks = [report] }).Fit(new DataLoader(data, 2));
+        string page = File.ReadAllText(At("boxes.html"));
+        Assert.Equal(4, Regex.Count(page, "data:image/png"));
+        Assert.Equal(4, Regex.Count(page, "really &lt;cat&gt;"));
+        Assert.Throws<ArgumentException>(() => Chart.Frames("x", [Tensor.Zeros(1, 4, 4)], []));
     }
 
     /// <summary>A run that continues later shows its earlier epochs too, and a failed run says that it stopped.</summary>

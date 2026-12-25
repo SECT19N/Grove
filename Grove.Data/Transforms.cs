@@ -40,6 +40,35 @@ public static class TransformExtensions {
         return new Sample(changed.Image, changed.Mask!);
     };
 
+    /// <summary>Applies a transform to an image and moves its boxes along. The target is one row per object: class, left, top, right and bottom, as in <see cref="DetectionDataset"/>.</summary>
+    /// <param name="transform">Transform to use. Changes of color leave the boxes alone.</param>
+    /// <returns>A function for the loader. Boxes that left the image are gone.</returns>
+    public static Func<Sample, Random, Sample> OnBoxes(this ITransform transform) => (sample, random) => FromAnnotated(ToAnnotated(sample).Apply(transform, random));
+
+    /// <summary>Joins an image with three random others from the same dataset, some of the time. The detector then sees more objects, smaller ones, and new neighbours.</summary>
+    /// <param name="dataset">Training samples of a <see cref="DetectionDataset"/>. Pass only the training part.</param>
+    /// <param name="height">Height of the result.</param>
+    /// <param name="width">Width of the result.</param>
+    /// <param name="probability">How often to join.</param>
+    /// <param name="otherwise">Transform for images that are not joined, which must give the same size, or null to resize them.</param>
+    /// <returns>A function for the loader.</returns>
+    public static Func<Sample, Random, Sample> Mosaic(IDataset<Sample> dataset, int height, int width, float probability = 0.5f, ITransform? otherwise = null) => (sample, random)
+        => FromAnnotated(random.NextSingle() < probability ? AnnotatedImage.Mosaic([ToAnnotated(sample), .. Enumerable.Range(0, 3).Select(_ => ToAnnotated(dataset[random.Next(dataset.Count)]))], height, width, random)
+            : ToAnnotated(sample).Apply(otherwise ?? new Resize(height, width), random));
+
+    static AnnotatedImage ToAnnotated(Sample sample) {
+        if (sample.Target.Rank is not 2 || sample.Target.Size(1) is not DetectionDataset.ObjectSize) {
+            throw new ArgumentException($"Boxes need targets shaped [objects, {DetectionDataset.ObjectSize}], not [{string.Join(", ", sample.Target.Shape)}].", nameof(sample));
+        }
+        float[][] rows = [.. sample.Target.ToArray().Chunk(DetectionDataset.ObjectSize)];
+        return new AnnotatedImage(sample.Input, Tensor.FromArray([.. rows.SelectMany(row => row[1..])], rows.Length, 4), [.. rows.Select(row => (int) row[0])]);
+    }
+
+    static Sample FromAnnotated(AnnotatedImage image) {
+        float[] rows = [.. image.Boxes!.ToArray().Chunk(4).Zip(image.Labels!, (box, label) => (float[]) [label, .. box]).SelectMany(row => row)];
+        return new Sample(image.Image, Tensor.FromArray(rows, image.Labels!.Length, DetectionDataset.ObjectSize));
+    }
+
     /// <summary>Applies a transform to one named input of each <see cref="MultiSample"/>.</summary>
     /// <param name="transform">Transform to use.</param>
     /// <param name="name">Name of the input.</param>

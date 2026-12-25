@@ -8,6 +8,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["images"] = ("<folder> [size] [epochs] [top|last|path] CNN on your own images, one folder per class", ImageSamples.OwnImages),
     ["finetune"] = ("<folder> [epochs] [size] [top|last|path] [networks|all] pretrained networks on your own images (downloads 15 to 102 MB once)", PretrainedSamples.FineTune),
     ["segment"] = ("[epochs] [size] [photos] [masks] marks objects pixel by pixel (downloads 54 and 47 MB once)", SegmentationSample.Run),
+    ["detect"] = ("[epochs] [size] [photos] [YOLO files] [classes] finds objects and draws boxes (downloads 54 and 47 MB once)", DetectionSample.Run),
     ["recognize"] = ("[network|all] <image> ... names what is in photos (downloads 15 to 102 MB once)", PretrainedSamples.Recognize),
     ["table"] = ("[csv or tsv] [column]    predicts a column of a raw table with gaps, dates and texts", TableSample.Run),
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),

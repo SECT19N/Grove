@@ -60,6 +60,12 @@ public static class Losses {
         return (classWeight * (1f - probabilityOfTruth).Pow(gamma) * negativeLogLikelihood).Mean();
     }
 
+    /// <summary>Binary loss for wanted values between 0 and 1. Elements that are already close to their goal count little.</summary>
+    /// <param name="logits">Raw scores, before sigmoid.</param>
+    /// <param name="target">Wanted probability of each element.</param>
+    /// <returns>One loss per element.</returns>
+    public static Tensor QualityFocal(Tensor logits, Tensor target) => (target - logits.Sigmoid()).Square() * (logits.Softplus() - logits * target);
+
     /// <summary>Cross-entropy with label smoothing.</summary>
     /// <param name="logits">Raw scores, before softmax or sigmoid.</param>
     /// <param name="target">True class ids.</param>
