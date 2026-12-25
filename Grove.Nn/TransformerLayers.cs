@@ -25,6 +25,11 @@ public sealed class MultiHeadAttention : Module {
     private Parameter? keyWeights;
     private Parameter? valueWeights;
     private Parameter? outputWeights;
+    private readonly bool useBias;
+    private Parameter? queryBias;
+    private Parameter? keyBias;
+    private Parameter? valueBias;
+    private Parameter? outputBias;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each input vector. Must divide by the number of heads.</param>
@@ -32,7 +37,9 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="causal">Stop each position from seeing later ones.</param>
     /// <param name="keyValueHeads">Number of key and value heads, or null for the same as the query heads.</param>
     /// <param name="rotary">Turn queries and keys by their position (RoPE).</param>
-    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false) {
+    /// <param name="useBias">Add learned offsets to the queries, keys, values and the output, as BERT, ViT and SigLIP do.</param>
+    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false) {
+        this.useBias = useBias;
         this.features = features;
         this.heads = heads;
         this.causal = causal;
@@ -68,10 +75,16 @@ public sealed class MultiHeadAttention : Module {
             keyWeights = AddParameter("keyWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
             valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
             outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]), outputsLast: true);
+            if (useBias) {
+                queryBias = AddParameter("queryBias", Tensor.Zeros(features));
+                keyBias = AddParameter("keyBias", Tensor.Zeros(keyValueSize));
+                valueBias = AddParameter("valueBias", Tensor.Zeros(keyValueSize));
+                outputBias = AddParameter("outputBias", Tensor.Zeros(features));
+            }
         }
-        Tensor queries = Attention.SplitHeads(queryWeights.Multiply(input), heads);
-        Tensor keys = Attention.SplitHeads(keyWeights!.Multiply(source), keyValueHeads);
-        Tensor values = Attention.SplitHeads(valueWeights!.Multiply(source), keyValueHeads);
+        Tensor queries = Attention.SplitHeads(Project(queryWeights, queryBias, input), heads);
+        Tensor keys = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
+        Tensor values = Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
             queries = Positions.Rope(queries, offset: past);
@@ -87,7 +100,46 @@ public sealed class MultiHeadAttention : Module {
         keys = keys.RepeatInterleave(heads / keyValueHeads, 1);
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
         Tensor attended = Attention.ScaledDotProduct(queries, keys, values, mask);
-        return outputWeights!.Multiply(Attention.JoinHeads(attended));
+        return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
+    }
+
+    private static Tensor Project(Parameter weights, Parameter? bias, Tensor input) => bias is null ? weights.Multiply(input) : weights.Multiply(input) + bias.Value;
+}
+
+/// <summary>Sums up a sequence in one vector: a learned query looks at all positions and takes what matters. [batch, time, features] to [batch, features].</summary>
+public sealed class AttentionPooling : Module {
+    private readonly int features;
+    private readonly MultiHeadAttention attention;
+    private readonly LayerNorm norm;
+    private readonly FeedForward feedForward;
+    private Parameter? query;
+
+    /// <summary>Creates the layer.</summary>
+    /// <param name="features">Size of each token vector.</param>
+    /// <param name="heads">Number of attention heads.</param>
+    /// <param name="hiddenSize">Hidden size of the feed-forward block, or null for four times the features.</param>
+    /// <param name="activation">Function in the feed-forward block, or null for GELU.</param>
+    /// <param name="epsilon">Small number that keeps the norm from dividing by zero.</param>
+    public AttentionPooling(int features, int heads, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null, float epsilon = 1e-5f) {
+        this.features = features;
+        attention = AddChild(new MultiHeadAttention(features, heads, useBias: true), "attention");
+        norm = AddChild(new LayerNorm(epsilon), "norm");
+        feedForward = AddChild(new FeedForward(features, hiddenSize, activation), "feedForward");
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) => Run(input, null);
+
+    /// <summary>Runs the layer with a mask.</summary>
+    /// <param name="input">Tensor shaped [batch, time, features].</param>
+    /// <param name="mask">Added to the attention scores, or null. Must broadcast to [batch, heads, 1, time].</param>
+    /// <returns>One vector per sequence.</returns>
+    public Tensor Forward(Tensor input, Tensor? mask) => Observe(input, () => Run(input, mask));
+
+    private Tensor Run(Tensor input, Tensor? mask) {
+        query ??= AddParameter("query", Initializers.Normal([1, 1, features], 0, 0.02f));
+        Tensor seen = attention.Forward(query.Value.Expand(input.Size(0), 1, features), input, mask);
+        return (seen + feedForward.Forward(norm.Forward(seen))).Reshape(input.Size(0), features);
     }
 }
 
@@ -150,13 +202,21 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="gated">Use RMS norm and SwiGLU as in Llama, instead of layer norm and GELU.</param>
     /// <param name="rotary">Turn queries and keys by their position (RoPE).</param>
     /// <param name="keyValueHeads">Number of key and value heads, or null for the same as the query heads.</param>
+    /// <param name="attentionBias">Add learned offsets in the attention, as BERT, ViT and SigLIP do.</param>
+    /// <param name="activation">Function in the feed-forward block, or null for GELU. Gated layers always use SiLU.</param>
+    /// <param name="epsilon">Small number that keeps the norms from dividing by zero, or null for their default. It matters for weights from elsewhere.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
-                                   bool rotary = false, int? keyValueHeads = null) {
-        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary), "attention");
-        feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize) : new FeedForward(features, hiddenSize), "feedForward");
-        attentionNorm = AddChild<Module>(gated ? new RmsNorm() : new LayerNorm(), "attentionNorm");
-        feedForwardNorm = AddChild<Module>(gated ? new RmsNorm() : new LayerNorm(), "feedForwardNorm");
+                                   bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null) {
+        if (gated && activation is not null) {
+            throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
+        }
+        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias), "attention");
+        feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize) : new FeedForward(features, hiddenSize, activation), "feedForward");
+        attentionNorm = AddChild<Module>(CreateNorm(), "attentionNorm");
+        feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");
         this.dropout = AddChild(new Dropout(dropout), "dropout");
+
+        Module CreateNorm() => gated ? new RmsNorm(epsilon ?? 1e-6f) : new LayerNorm(epsilon ?? 1e-5f);
     }
 
     /// <inheritdoc/>

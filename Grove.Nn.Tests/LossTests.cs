@@ -80,6 +80,16 @@ public class LossTests {
         Check.Close(-2 * logHalf, Losses.RnntLoss(new float[,] { { logHalf, logHalf } }, new float[,] { { logHalf } }));
     }
 
+    /// <summary>Every pair counts, and captions that appear twice belong to both images.</summary>
+    [Fact]
+    public void PairLossAsksEveryPair() {
+        Tensor scores = Check.Of([2, -1, 0.5f, 3], 2, 2);
+        static double Cost(double score, bool together) => Math.Log(1 + Math.Exp(together ? -score : score));
+        AssertLoss((Cost(2, true) + Cost(-1, false) + Cost(0.5, false) + Cost(3, true)) / 2, new PairLoss().Compute(scores, Check.Of([4, 7], 2)));
+        AssertLoss((Cost(2, true) + Cost(-1, true) + Cost(0.5, true) + Cost(3, true)) / 2, new PairLoss().Compute(scores, Check.Of([7, 7], 2)));
+        Assert.Throws<ArgumentException>(() => new PairLoss().Compute(Tensor.Zeros(2, 3), Tensor.Zeros(2)));
+    }
+
     /// <summary>Contrastive loss on unrelated pairs.</summary>
     [Fact]
     public void InfoNceWithOrthogonalPairs()

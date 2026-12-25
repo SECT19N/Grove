@@ -175,6 +175,19 @@ public sealed class ContrastiveLoss : Loss {
     public override Tensor Compute(Tensor prediction, Tensor target) => Losses.InfoNce(prediction, target, temperature);
 }
 
+/// <summary>Asks of every image and every text in the batch whether they belong together, as SigLIP does. The predictions are scores shaped [images, texts].
+/// The targets are ids: image and text belong together if they have the same id, so a caption may appear several times in a batch.</summary>
+public sealed class PairLoss : Loss {
+    /// <inheritdoc/>
+    public override Tensor Compute(Tensor prediction, Tensor target) {
+        if (prediction.Shape is not [int images, int texts] || images != texts || target.Shape.Aggregate(1, (product, size) => product * size) != images) {
+            throw new ArgumentException($"The loss needs square scores and one id per row, not [{string.Join(", ", prediction.Shape)}] and [{string.Join(", ", target.Shape)}].", nameof(prediction));
+        }
+        Tensor together = target.Reshape(images, 1).Eq(target.Reshape(1, images));
+        return Activations.Softplus(prediction * (1f - 2f * together)).Sum() / images;
+    }
+}
+
 /// <summary>Pulls together embeddings of the same class. The targets are class ids.</summary>
 public sealed class SupervisedContrastiveLoss : Loss {
     private readonly float temperature;

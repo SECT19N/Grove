@@ -15,6 +15,7 @@ dotnet run -c Release --project Grove.Samples -- lora
 dotnet run -c Release --project Grove.Samples -- compress
 dotnet run -c Release --project Grove.Samples -- order
 dotnet run -c Release --project Grove.Samples -- search
+dotnet run -c Release --project Grove.Samples -- match
 dotnet run -c Release --project Grove.Samples -- gpu
 dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
@@ -201,6 +202,39 @@ Measured with the sample `compress` on a laptop processor (i5-1135G7):
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
 `GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
+
+## Pictures and texts together
+
+`Siglip` tells how well texts describe a picture. It has an image part and a text part, so it can recognize things that were never a class in training:
+
+```csharp
+Siglip model = Siglip.Load("model.safetensors");                     // google/siglip2-base-patch16-224, 1.5 GB, not downloaded for you
+JsonTokenizer tokenizer = JsonTokenizer.Load("tokenizer.json", lowerCase: true);
+model.Quantize(name => name.StartsWith("vision.") ? NumberType.Float16 : NumberType.Int8);
+
+string[] texts = ["a photo of a dog", "a photo of a cat"];
+Tensor tokens = TextBatches.Pad([.. texts.Select(text => tokenizer.EncodeFixed(text, 64))], 0).Tokens;
+Tensor photo = new Compose(new Resize(224, 224)).Apply(ImageFile.Read("dog.jpg", 3), new Random(0)).Unsqueeze(0);
+Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens)).Sigmoid();
+```
+
+- With this mix of types the model needs 471 MB instead of 1501 MB. On an i5-1135G7 a text takes 51 ms instead of 100 ms, and a photo 371 ms instead of 308 ms.
+- Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
+- To train your own, use `PairLoss`. The sample `match` does this with a small model.
+
+## Weights from other programs
+
+`WeightMap` fills a model from a file with other names:
+
+```csharp
+Dictionary<string, Tensor> tensors = WeightMap.Split(Safetensors.Load("other.safetensors").Tensors, "in_proj_(weight|bias)$", "q_proj.$1", "k_proj.$1", "v_proj.$1");
+WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_batches_tracked", null)), outputsFirst: true);
+```
+
+- `Split` cuts tensors that hold several weights in one.
+- `outputsFirst: true` is for PyTorch files. Grove keeps attention weights the other way round. They are often square, so without it a wrong order would go unnoticed.
+- `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
+- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2 and similar models. Files with other rules, such as those of GPT-2 and BERT, are refused.
 
 ## Several inputs and outputs
 

@@ -18,6 +18,7 @@ public class LayerGradientTests {
         ["attention"] = (() => new MultiHeadAttention(4, 2, causal: true, keyValueHeads: 1, rotary: true), [2, 3, 4]),
         ["encoder"] = (() => new TransformerEncoderLayer(4, 2), [1, 3, 4]), ["llama"] = (() => new TransformerEncoderLayer(4, 2, causal: true, gated: true, rotary: true), [1, 3, 4]),
         ["decoder"] = (() => new TransformerDecoderLayer(4, 2), [1, 3, 4]), ["positions"] = (() => new PositionalEmbedding(6), [1, 3, 4]), ["waves"] = (() => new SinusoidalEncoding(), [1, 3, 4]),
+        ["pooling"] = (() => new AttentionPooling(4, 2), [2, 3, 4]), ["biased attention"] = (() => new MultiHeadAttention(4, 2, useBias: true), [2, 3, 4]),
         ["patches"] = (() => new PatchEmbedding(2, 3), [1, 1, 4, 4]), ["mamba"] = (() => new Mamba(3, 4, 2), [2, 4, 3]),
         ["bilinear"] = (() => new Bilinear(2), [2, 3]), ["maxout"] = (() => new Maxout(2, 3), [2, 3]), ["experts"] = (() => new MixtureOfExperts(3, 2, () => new FeedForward(4)), [2, 3, 4]),
         ["graph conv"] = (() => new GraphConv(4, Adjacency), [3, 2]), ["graph attention"] = (() => new GraphAttention(4, Adjacency), [3, 2]),

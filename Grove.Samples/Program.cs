@@ -11,6 +11,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
     ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
     ["order"] = ("[data folder] [epochs]   a photo and a table row in, two answers out", SeveralInputsSample.Run),
+    ["match"] = ("[data folder] [epochs]   finds the right description for a picture, also for new ones, in mixed number types", MatchSample.Run),
     ["search"] = ("[data folder] [runs]     finds good settings by trying many, with a report", SearchSample.Run),
     ["gpu"] = ("[data folder] [epochs]   the same training on the CPU and on the graphics chip (downloads 170 MB once)", GraphicsSample.Run),
     ["grokking"] = ("[epochs] [report file]  small network that learns by heart first and understands later", GrokkingSample.Run),

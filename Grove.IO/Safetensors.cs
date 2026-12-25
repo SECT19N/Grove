@@ -92,23 +92,24 @@ public static class Safetensors {
     /// <param name="path">File to read.</param>
     /// <returns>Tensors by name, and the extra text.</returns>
     public static (Dictionary<string, Tensor> Tensors, Dictionary<string, string> Metadata) Load(string path) {
-        (Dictionary<string, StoredArray> tensors, Dictionary<string, string> metadata) = LoadStored(path);
-        return (tensors.ToDictionary(entry => entry.Key, entry => entry.Value.ToTensor()), metadata);
+        return Open(path, stored => stored.ToTensor());           // one at a time, so a large file is never in memory twice
     }
 
     /// <summary>Reads all numbers in the types of the file.</summary>
     /// <param name="path">File to read.</param>
     /// <returns>Numbers by name, and the extra text.</returns>
-    public static (Dictionary<string, StoredArray> Tensors, Dictionary<string, string> Metadata) LoadStored(string path) {
+    public static (Dictionary<string, StoredArray> Tensors, Dictionary<string, string> Metadata) LoadStored(string path) => Open(path, stored => stored);
+
+    static (Dictionary<string, T>, Dictionary<string, string>) Open<T>(string path, Func<StoredArray, T> convert) {
         using FileStream file = File.OpenRead(path);
         try {
-            return Read(file);
+            return Read(file, convert);
         } catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or EndOfStreamException or OverflowException) {
             throw new InvalidDataException($"{path} is not a valid safetensors file: {error.Message}", error);
         }
     }
 
-    static (Dictionary<string, StoredArray>, Dictionary<string, string>) Read(FileStream file) {
+    static (Dictionary<string, T>, Dictionary<string, string>) Read<T>(FileStream file, Func<StoredArray, T> convert) {
         byte[] lengthBytes = new byte[8];
         file.ReadExactly(lengthBytes);
         long headerLength = BinaryPrimitives.ReadInt64LittleEndian(lengthBytes), dataStart = 8 + headerLength;
@@ -118,7 +119,7 @@ public static class Safetensors {
         byte[] header = new byte[headerLength];
         file.ReadExactly(header);
         using JsonDocument json = JsonDocument.Parse(Encoding.UTF8.GetString(header));
-        Dictionary<string, StoredArray> tensors = [];
+        Dictionary<string, T> tensors = [];
         Dictionary<string, string> metadata = [];
         foreach (JsonProperty entry in json.RootElement.EnumerateObject()) {
             if (entry.Name is MetadataKey) {
@@ -138,7 +139,7 @@ public static class Safetensors {
             byte[] bytes = new byte[end - start];
             file.Position = dataStart + start;
             file.ReadExactly(bytes);
-            tensors[entry.Name] = new StoredArray(type, shape, bytes);
+            tensors[entry.Name] = convert(new StoredArray(type, shape, bytes));
         }
         return (tensors, metadata);
     }
