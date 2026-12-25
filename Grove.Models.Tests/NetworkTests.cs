@@ -24,7 +24,7 @@ public class NetworkTests {
         Assert.Equal([3, 2], Networks.Mlp([8, 8], 2, () => new Tanh(), 0.1f, normalize: true).Forward(Tensor.Randn(3, 4)).Shape);
         UNet unet = new(3, filters: 4, depth: 2);
         Assert.Equal([1, 3, 16, 12], unet.Forward(Tensor.Randn(1, 1, 16, 12)).Shape);
-        Assert.Throws<ArgumentException>(() => unet.Forward(Tensor.Randn(1, 1, 15, 12)));
+        Assert.Equal([1, 3, 15, 13], unet.Forward(Tensor.Randn(1, 1, 15, 13)).Shape);        // odd sizes are filled up inside
     }
 
     /// <summary>Images with a bright bar, and where the bar is.</summary>
@@ -65,6 +65,24 @@ public class NetworkTests {
         List<EpochResult> history = new Trainer(new UNet(2, filters: 8, depth: 2), new PixelCrossEntropyLoss(), new Adam(0.01f),
             new TrainingOptions { Epochs = 15, Metrics = [ConfusionMetric.MeanIou(2)] }).Fit(new DataLoader(new TensorDataset(images, masks), 10, shuffle: true));
         Assert.True(history[^1].Metrics["iou"] > 0.9, $"{history[^1].Metrics["iou"]}");
+    }
+
+    /// <summary>A U-Net on another network handles any size, skipped sizes, and layers for whole images, and it learns.</summary>
+    [Fact]
+    public void SegmentsOnABackbone() {
+        Tensor.Seed(1);
+        Sequential backbone = Sequential.Named(("colors", new NormalizeChannels([0.5f], [0.5f])), ("stem", new Sequential(new Conv2D(4, 3, 2, 1), new Relu(), new MaxPool2D(2))),
+                                               ("stage1", new ResidualBlock(8)), ("stage2", new ResidualBlock(8, 2)), ("pool", new GlobalAvgPool()));
+        Assert.Equal([33, 8, 4], BackboneUNet.Levels(backbone, Tensor.Rand(1, 1, 33, 40)).Select(level => level.Size(2)));
+        BackboneUNet model = new(backbone, 2, [12, 8]);
+        Assert.Equal([2, 2, 33, 40], model.Forward(Tensor.Rand(2, 1, 33, 40)).Shape);
+        Assert.Same(backbone.Parameters().First(), model.Parameters().First());
+        Assert.Throws<ArgumentException>(() => UNet.On(new Sequential(new Conv2D(2, 3, padding: 1)), 2).Forward(Tensor.Rand(1, 1, 8, 8)));
+
+        (Tensor images, _, Tensor masks) = Bars(60);
+        double overlap = new Trainer(model, new PixelOverlapLoss(), new Adam(0.01f), new TrainingOptions { Epochs = 15, Metrics = [ConfusionMetric.MeanIou(2)] })
+            .Fit(new DataLoader(new TensorDataset(images, masks), 10, shuffle: true))[^1].Metrics["iou"];
+        Assert.True(overlap > 0.9, $"{overlap}");
     }
 
     /// <summary>Both autoencoders rebuild simple data much better than its mean does.</summary>

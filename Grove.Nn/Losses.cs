@@ -178,6 +178,20 @@ public static class Losses {
     public static Tensor DiceLoss(Tensor prediction, Tensor target, float smoothing = 1f)
         => 1f - (2f * (prediction * target).Sum() + smoothing) / (prediction.Sum() + target.Sum() + smoothing);
 
+    /// <summary>Soft Dice for several classes, from raw scores. Small classes count as much as large ones.</summary>
+    /// <param name="scores">Scores shaped [batch, classes, height, width].</param>
+    /// <param name="target">Class of each pixel, [batch, height, width].</param>
+    /// <param name="ignoreIndex">Pixels of this class do not count.</param>
+    /// <param name="smoothing">Avoids dividing by zero.</param>
+    /// <returns>The loss, from 0 for perfect to 1.</returns>
+    public static Tensor PixelDice(Tensor scores, Tensor target, int ignoreIndex = -100, float smoothing = 1f) {
+        int classCount = scores.Size(1);
+        Tensor flat = target.Reshape(-1), keep = 1f - flat.Eq((float) ignoreIndex);
+        Tensor truth = (flat * keep).OneHot(classCount) * keep.Unsqueeze(1);
+        Tensor chances = Activations.Softmax(scores.Permute(0, 2, 3, 1).Reshape(-1, classCount), 1) * keep.Unsqueeze(1);
+        return 1f - ((2f * (chances * truth).Sum(0) + smoothing) / (chances.Sum(0) + truth.Sum(0) + smoothing)).Mean();
+    }
+
     /// <summary>Soft intersection-over-union loss.</summary>
     /// <param name="prediction">Predicted probabilities.</param>
     /// <param name="target">Ground-truth mask.</param>

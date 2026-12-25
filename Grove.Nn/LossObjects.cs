@@ -179,3 +179,24 @@ public sealed class PixelCrossEntropyLoss : Loss {
     public override Tensor Compute(Tensor prediction, Tensor target)
         => Losses.MaskedCrossEntropy(prediction.Permute(0, 2, 3, 1), target, ignoreIndex, classWeights);
 }
+
+/// <summary>Cross-entropy together with the overlap of the areas (Dice), for segmentation. It works better than cross-entropy alone when the objects are small.</summary>
+public sealed class PixelOverlapLoss : Loss {
+    private readonly float diceShare;
+    private readonly int ignoreIndex;
+    private readonly Tensor? classWeights;
+
+    /// <summary>Creates the loss. Scores are [batch, classes, height, width] and targets hold a class id per pixel.</summary>
+    /// <param name="diceShare">Weight of the overlap, from 0 to 1. The rest belongs to cross-entropy.</param>
+    /// <param name="ignoreIndex">Target id that does not count.</param>
+    /// <param name="classWeights">One weight per class for cross-entropy, or null to weigh all the same.</param>
+    public PixelOverlapLoss(float diceShare = 0.5f, int ignoreIndex = -100, Tensor? classWeights = null) {
+        this.diceShare = diceShare;
+        this.ignoreIndex = ignoreIndex;
+        this.classWeights = classWeights;
+    }
+
+    /// <inheritdoc/>
+    public override Tensor Compute(Tensor prediction, Tensor target)
+        => (1 - diceShare) * Losses.MaskedCrossEntropy(prediction.Permute(0, 2, 3, 1), target, ignoreIndex, classWeights) + diceShare * Losses.PixelDice(prediction, target, ignoreIndex);
+}

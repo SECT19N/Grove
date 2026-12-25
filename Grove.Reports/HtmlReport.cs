@@ -17,6 +17,12 @@ public sealed class HtmlReport : Callback {
     const int MostRatePoints = 2000;
     const int ExampleCount = 12;
     const int MostChecked = 500;
+    const int MaskExampleCount = 5;
+    const int MostCheckedMasks = 100;
+    const float MaskStrength = 0.55f;
+
+    /// <summary>The colors of the charts, as red, green and blue. Class 0 is the background and has none.</summary>
+    static readonly (int Red, int Green, int Blue)[] MaskColors = [(37, 125, 224), (244, 114, 48), (0, 184, 148), (242, 166, 0), (238, 127, 172), (0, 138, 23), (106, 76, 226), (236, 70, 71)];
 
     private readonly string path;
     private readonly string title;
@@ -45,7 +51,7 @@ public sealed class HtmlReport : Callback {
     /// <summary>Class names, for the confusion matrix and the examples.</summary>
     public IReadOnlyList<string>? Classes { get; init; }
 
-    /// <summary>Prepared validation samples to show with the model's answers. They must be images with one class each. After the last epoch, the worst mistakes among the first 500 are shown too.</summary>
+    /// <summary>Prepared validation samples to show with the model's answers. They must be images with one class each, or with a mask of one class per pixel. After the last epoch, the worst mistakes among the first 500 (masks: 100) are shown too.</summary>
     public IDataset<Sample>? Examples { get; init; }
 
     /// <summary>One input of the right shape, for the table of layers. Null leaves the table out.</summary>
@@ -258,7 +264,7 @@ public sealed class HtmlReport : Callback {
         }
         if (shown.Length > 0 && Examples is { Count: > 0 }) {
             int[] chosen = [.. Enumerable.Range(0, Math.Min(ExampleCount, Examples.Count)).Select(i => (int) ((long) i * Examples.Count / Math.Min(ExampleCount, Examples.Count)))];
-            yield return Answers("Examples", trainer, Ask(trainer, chosen));
+            yield return HasMasks ? MaskAnswers("Examples: photo, true mask, and mask of the model", AskMasks(trainer, chosen.Take(MaskExampleCount))) : Answers("Examples", trainer, Ask(trainer, chosen));
         }
         if (mistakes is not null) {
             yield return mistakes;
@@ -309,7 +315,56 @@ public sealed class HtmlReport : Callback {
         [.. answers.Select(answer => answer.Guess == answer.Truth ? $"{ClassName(answer.Guess)} {answer.Chance.ToString("P0", CultureInfo.InvariantCulture)}" : $"{ClassName(answer.Guess)}\nnot {ClassName(answer.Truth)}")],
         [.. answers.Select(answer => answer.Guess == answer.Truth)]);
 
+    private bool HasMasks => Examples![0].Target.Rank is 2;
+
+    private readonly record struct MaskAnswer(Tensor Image, float[] Truth, float[] Guess, double Overlap);
+
+    private IEnumerable<MaskAnswer> AskMasks(Trainer trainer, IEnumerable<int> chosen) {
+        foreach (int index in chosen) {
+            Sample sample = Examples![index];
+            if (sample.Input.Rank is not 3 || sample.Input.Size(0) is not (1 or 3)) {
+                throw new InvalidOperationException("Examples with masks must be images shaped [1 or 3, height, width].");
+            }
+            Tensor scores = trainer.Predict(sample.Input.Unsqueeze(0));
+            if (scores.Size(1) is 1) {
+                scores = Tensor.Cat(1, Tensor.Zeros(scores.Shape), scores);                 // one score per pixel: above 0 means yes
+            }
+            ConfusionMetric overlap = ConfusionMetric.MeanIou(scores.Size(1));
+            overlap.Update(scores, sample.Target.Unsqueeze(0));
+            yield return new MaskAnswer(sample.Input, sample.Target.ToArray(), scores.Argmax(1).ToArray(), overlap.Compute());
+        }
+    }
+
+    private static Chart MaskAnswers(string heading, IEnumerable<MaskAnswer> answers) {
+        List<Tensor> images = [];
+        List<string> captions = [];
+        foreach (MaskAnswer answer in answers) {
+            images.AddRange([answer.Image, Paint(answer.Image, answer.Truth), Paint(answer.Image, answer.Guess)]);
+            captions.AddRange(["photo", "truth", $"model, overlap {answer.Overlap.ToString("P0", CultureInfo.InvariantCulture)}"]);
+        }
+        return Chart.Images(heading, images, captions, perRow: 3);
+    }
+
+    /// <summary>Lays the color of its class over each pixel. The photo below becomes gray, so that the colors stand out.</summary>
+    static Tensor Paint(Tensor image, float[] classes) {
+        int channels = image.Size(0), area = classes.Length;
+        float[] pixels = image.ToArray(), painted = new float[3 * area];
+        for (int i = 0; i < area; i++) {
+            float gray = channels is 1 ? pixels[i] : 0.299f * pixels[i] + 0.587f * pixels[area + i] + 0.114f * pixels[2 * area + i];
+            int index = (int) classes[i];
+            (int red, int green, int blue) = index > 0 ? MaskColors[Math.Min(index, MaskColors.Length) - 1] : default;
+            float strength = index > 0 ? MaskStrength : 0;
+            painted[i] = gray + strength * (red / 255f - gray);
+            painted[area + i] = gray + strength * (green / 255f - gray);
+            painted[2 * area + i] = gray + strength * (blue / 255f - gray);
+        }
+        return Tensor.FromArray(painted, 3, image.Size(1), image.Size(2));
+    }
+
     private Chart? Mistakes(Trainer trainer) {
+        if (HasMasks) {
+            return MaskAnswers("Hardest images: photo, true mask, and mask of the model", AskMasks(trainer, Enumerable.Range(0, Math.Min(MostCheckedMasks, Examples!.Count))).OrderBy(answer => answer.Overlap).Take(MaskExampleCount));
+        }
         List<Answer> wrong = [.. Ask(trainer, [.. Enumerable.Range(0, Math.Min(MostChecked, Examples!.Count))]).Where(answer => answer.Guess != answer.Truth).OrderByDescending(answer => answer.Chance).Take(ExampleCount)];
         return wrong.Count > 0 ? Answers("Most confident mistakes", trainer, wrong) : null;
     }

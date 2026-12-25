@@ -37,7 +37,7 @@ public class ModelFileTests {
         (new Relu(), Table), (new Gelu(), Table), (new Silu(), Table), (new Sigmoid(), Table), (new Tanh(), Table), (new Selu(), Table), (new Relu6(), Table), (new Softplus(), Table), (new Mish(), Table), (new HardSwish(), Table),
         (new HardTanh(), Table), (new HardSigmoid(), Table), (new Softsign(), Table), (new Swish(), Table), (new Celu(0.5f), Table), (new Elu(0.5f), Table), (new LeakyRelu(0.2f), Table), (new PRelu(4, 0.1f), Table), (new Glu(1), Table),
         (new Softmax(0), Table), (new LogSoftmax(1), Table), (new GumbelSoftmax(0.5f, true), Table),
-        (Networks.Mlp([5, 4], 3, () => new Gelu(), 0.2f, true), Table), (Networks.LeNet(3), [2, 1, 28, 28]), (Networks.Cnn(3, [4, 8]), Image), (Networks.ResNet(3, [1, 1], 4), Image), (new UNet(3, 4, 2), Image),
+        (Networks.Mlp([5, 4], 3, () => new Gelu(), 0.2f, true), Table), (Networks.LeNet(3), [2, 1, 28, 28]), (Networks.Cnn(3, [4, 8]), Image), (Networks.ResNet(3, [1, 1], 4), Image), (new UNet(3, 4, 2), Image), (UNet.On(new Sequential(new Conv2D(4, 3, 2, 1), new ResidualBlock(6, 2)), 3), Image),
         (new Autoencoder(new Dense(2), new Dense(4)), Table), (new Vae(new Dense(4), new Dense(4), 2), Table), (new Gpt(10, Small, true, 1), Tokens), (new Gpt(10, Small), Tokens), (new Bert(10, Small, 1), Tokens),
         (new TextClassifier(new Bert(10, Small), 3, 0.2f), Tokens), (new VisionTransformer(3, 4, Small), Image), (new LoraLayer(new Dense(3), 2, 4), Table),
         (new QuantizationAware(new Dense(3), 6), Table), (new QuantizationAware(new Dense(3), NumberType.Ternary), Table)

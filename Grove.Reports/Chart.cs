@@ -254,25 +254,29 @@ public sealed class Chart {
     /// <param name="images">Images shaped [channels, height, width] with 1 or 3 channels and values from 0 to 1.</param>
     /// <param name="captions">Text below each image, or null. A line break starts a second line.</param>
     /// <param name="isRight">Adds a check mark or a cross before each caption, or null.</param>
+    /// <param name="perRow">Pictures in each row. Fewer pictures are larger.</param>
     /// <returns>The chart.</returns>
-    public static Chart Images(string title, IReadOnlyList<Tensor> images, IReadOnlyList<string>? captions = null, IReadOnlyList<bool>? isRight = null) {
+    public static Chart Images(string title, IReadOnlyList<Tensor> images, IReadOnlyList<string>? captions = null, IReadOnlyList<bool>? isRight = null, int perRow = 6) {
+        if (perRow is < 1 or > 12) {
+            throw new ArgumentOutOfRangeException(nameof(perRow), perRow, "Use 1 to 12 pictures per row.");
+        }
         if ((captions is not null && captions.Count != images.Count) || (isRight is not null && isRight.Count != images.Count)) {
             throw new ArgumentException($"Give one caption and one mark for each of the {images.Count} images.", nameof(captions));
         }
-        const int PerRow = 6, Side = 92, Cell = 104;
-        int rowHeight = captions?.Any(caption => caption.Contains('\n')) is true ? 133 : 118;
+        int cell = (Width - 16) / perRow, side = cell - 12, letters = 96 / perRow;
+        int rowHeight = side + (captions?.Any(caption => caption.Contains('\n')) is true ? 41 : 26);
         StringBuilder svg = Heading(title);
         for (int i = 0; i < images.Count; i++) {
-            int x = 8 + i % PerRow * Cell, y = 36 + i / PerRow * rowHeight;
+            int x = 8 + i % perRow * cell, y = 36 + i / perRow * rowHeight;
             string mark = isRight is null ? "" : isRight[i] ? "<tspan style='fill:var(--good)'>✓</tspan> " : "<tspan style='fill:var(--bad)'>✗</tspan> ", caption = captions?[i] ?? "";
             string[] lines = caption.Split('\n', 2);
-            svg.Append($"<image class='m' x='{x}' y='{y}' width='{Side}' height='{Side}' style='image-rendering:{(images[i].Size(2) < Side ? "pixelated" : "auto")}' href='data:image/png;base64,{Convert.ToBase64String(ImageFile.EncodePng(images[i]))}'><title>{Escape(caption)}</title></image>")
-               .Append($"<text x='{x}' y='{y + Side + 15}'>{mark}{Escape(Shorten(lines[0], isRight is null ? 16 : 14))}</text>");
+            svg.Append($"<image class='m' x='{x}' y='{y}' width='{side}' height='{side}' style='image-rendering:{(images[i].Size(2) < side ? "pixelated" : "auto")}' href='data:image/png;base64,{Convert.ToBase64String(ImageFile.EncodePng(images[i]))}'><title>{Escape(caption)}</title></image>")
+               .Append($"<text x='{x}' y='{y + side + 15}'>{mark}{Escape(Shorten(lines[0], isRight is null ? letters : letters - 2))}</text>");
             if (lines.Length > 1) {
-                svg.Append($"<text x='{x}' y='{y + Side + 30}'>{Escape(Shorten(lines[1], 16))}</text>");
+                svg.Append($"<text x='{x}' y='{y + side + 30}'>{Escape(Shorten(lines[1], letters))}</text>");
             }
         }
-        return new Chart(title, svg, Width, 36 + (images.Count + PerRow - 1) / PerRow * rowHeight + 6, []);
+        return new Chart(title, svg, Width, 36 + (images.Count + perRow - 1) / perRow * rowHeight + 6, []);
     }
 
     /// <summary>A landscape seen from above, with lines of equal height, as on a hiking map.</summary>

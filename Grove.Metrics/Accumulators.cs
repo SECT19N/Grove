@@ -201,6 +201,28 @@ public sealed class ConfusionMetric : Metric {
     /// <returns>The metric.</returns>
     public static ConfusionMetric MeanIou(int classCount) => new("iou", classCount, ClassificationMetrics.MeanIou);
 
+    /// <summary>Overlap of predicted and true areas for one class, for segmentation.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <param name="index">The class to look at.</param>
+    /// <param name="name">Name in logs, or null for "iou" and the number of the class.</param>
+    /// <returns>The metric.</returns>
+    public static ConfusionMetric Iou(int classCount, int index, string? name = null) => new(name ?? $"iou {index}", classCount, counts => Overlap(counts, index, twice: false));
+
+    /// <summary>Twice the shared area divided by the sum of both areas, for one class. It is always a bit higher than <see cref="Iou"/>.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <param name="index">The class to look at.</param>
+    /// <param name="name">Name in logs, or null for "dice" and the number of the class.</param>
+    /// <returns>The metric.</returns>
+    public static ConfusionMetric Dice(int classCount, int index, string? name = null) => new(name ?? $"dice {index}", classCount, counts => Overlap(counts, index, twice: true));
+
+    static double Overlap(int[,] counts, int index, bool twice) {
+        double shared = counts[index, index], areas = 0;
+        for (int other = 0; other < counts.GetLength(0); other++) {
+            areas += counts[index, other] + (double) counts[other, index];
+        }
+        return areas is 0 ? double.NaN : twice ? 2 * shared / areas : shared / (areas - shared);
+    }
+
     /// <inheritdoc/>
     public override string Name { get; }
 

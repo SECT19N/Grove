@@ -31,6 +31,21 @@ public static class ImageFile {
         }
     }
 
+    /// <summary>Reads the plain numbers in a PNG file, as masks use them. Gray values are not scaled, and for files with a palette these are the numbers of the colors.</summary>
+    /// <param name="path">A PNG file in gray or with a palette.</param>
+    /// <returns>Whole numbers shaped [height, width].</returns>
+    public static Tensor ReadNumbers(string path) {
+        try {
+            byte[] file = File.ReadAllBytes(path);
+            Pixels pixels = file.AsSpan().StartsWith(PngSignature) ? DecodePng(file, asNumbers: true) : throw new InvalidDataException("Only PNG files keep exact numbers.");
+            return Tensor.FromArray(pixels.Values, pixels.Height, pixels.Width);
+        } catch (Exception error) when (error is InvalidDataException or NotSupportedException) {
+            throw new InvalidDataException($"{path}: {error.Message}", error);
+        } catch (Exception error) when (error is ArgumentException or IndexOutOfRangeException or EndOfStreamException or OverflowException) {
+            throw new InvalidDataException($"{path}: The image file is damaged.", error);
+        }
+    }
+
     /// <summary>Reads an image from memory.</summary>
     /// <param name="file">Contents of a JPEG, PNG or BMP file.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
@@ -123,7 +138,7 @@ public static class ImageFile {
         return new Pixels(values, channels, height, width);
     }
 
-    static Pixels DecodePng(byte[] file) {
+    static Pixels DecodePng(byte[] file, bool asNumbers = false) {
         int width = 0, height = 0, depth = 0, colorType = 0, position = PngSignature.Length;
         byte[] palette = [], opacity = [];
         using MemoryStream packed = new();
@@ -156,6 +171,9 @@ public static class ImageFile {
         if (width <= 0 || height <= 0 || depth is not (1 or 2 or 4 or 8 or 16)) {
             throw new InvalidDataException("The PNG header is damaged.");
         }
+        if (asNumbers && samples is not 1) {
+            throw new InvalidDataException("The image is in color, so its pixels are not plain numbers.");
+        }
         int rowBytes = checked((int) (((long) width * samples * depth + 7) / 8)), pixelBytes = Math.Max(1, samples * depth / 8);
         byte[] rows = new byte[checked(height * (rowBytes + 1))];
         packed.Position = 0;
@@ -164,7 +182,7 @@ public static class ImageFile {
         }
         byte[] above = new byte[rowBytes];
         bool usesPalette = colorType is 3, hasOpacity = colorType is 4 or 6 || (usesPalette && opacity.Length > 0);
-        int channels = (colorType is 0 or 4 ? 1 : 3) + (hasOpacity ? 1 : 0);
+        int channels = asNumbers ? 1 : (colorType is 0 or 4 ? 1 : 3) + (hasOpacity ? 1 : 0);
         int outputChannels = channels is 2 ? 4 : channels;                      // gray with opacity becomes color with opacity
         float[] values = new float[checked(width * height * outputChannels)];
         Span<float> pixel = stackalloc float[4];
@@ -177,7 +195,9 @@ public static class ImageFile {
                     pixel[sample] = ReadSample(row, x * samples + sample, depth, asIndex: usesPalette);
                 }
                 Span<float> target = values.AsSpan((y * width + x) * outputChannels, outputChannels);
-                if (usesPalette) {
+                if (asNumbers) {
+                    target[0] = usesPalette ? pixel[0] : MathF.Round(pixel[0] * ((1 << depth) - 1));
+                } else if (usesPalette) {
                     int entry = (int) pixel[0];
                     for (int channel = 0; channel < 3; channel++) {
                         target[channel] = palette[entry * 3 + channel] / 255f;

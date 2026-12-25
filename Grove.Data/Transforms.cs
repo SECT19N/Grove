@@ -32,6 +32,14 @@ public static class TransformExtensions {
     public static Func<Sample, Random, Sample> OnInput(this ITransform transform)
         => (sample, random) => sample with { Input = transform.Apply(sample.Input, random) };
 
+    /// <summary>Applies a transform to an image and moves its mask along. The target holds one class per pixel, [height, width].</summary>
+    /// <param name="transform">Transform to use. Changes of color leave the mask alone.</param>
+    /// <returns>A function for the loader.</returns>
+    public static Func<Sample, Random, Sample> OnMask(this ITransform transform) => (sample, random) => {
+        AnnotatedImage changed = new AnnotatedImage(sample.Input, Mask: sample.Target).Apply(transform, random);
+        return new Sample(changed.Image, changed.Mask!);
+    };
+
     /// <summary>Applies a transform to one named input of each <see cref="MultiSample"/>.</summary>
     /// <param name="transform">Transform to use.</param>
     /// <param name="name">Name of the input.</param>

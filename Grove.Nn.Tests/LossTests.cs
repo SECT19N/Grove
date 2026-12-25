@@ -109,6 +109,19 @@ public class LossTests {
         AssertLoss(0, Losses.IouLoss(Vector(1, 0), Vector(1, 0)));
     }
 
+    /// <summary>The overlap of areas over several classes, by hand. Ignored pixels change nothing, and the slope is right.</summary>
+    [Fact]
+    public void PixelDice() {
+        Tensor even = Tensor.Zeros(1, 2, 1, 4), target = Check.Of([0, 0, 0, 1], 1, 1, 4);
+        // Every chance is a half: class 0 has 2 * 1.5 of 2 + 3, and class 1 has 2 * 0.5 of 2 + 1.
+        AssertLoss(1 - (3.0 / 5 + 1.0 / 3) / 2, Losses.PixelDice(even, target, smoothing: 0));
+        Tensor sure = Check.Of([50, 50, 50, 0, 0, 0, 0, 50], 1, 2, 1, 4);
+        AssertLoss(0, Losses.PixelDice(sure, target));
+        AssertLoss(0, Losses.PixelDice(sure, Check.Of([-100, 0, 0, 1], 1, 1, 4)));
+        Tensor scores = Tensor.Randn(2, 3, 2, 3), truth = Check.Of([0, 1, 2, 2, -100, 1, 0, 0, 1, 2, 2, 0], 2, 2, 3);
+        Check.Gradient(input => new PixelOverlapLoss(0.4f).Compute(input, truth), scores);
+    }
+
     /// <summary>Generator and discriminator losses.</summary>
     [Fact]
     public void Gan() {

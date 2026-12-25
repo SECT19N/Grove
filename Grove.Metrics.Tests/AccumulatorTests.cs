@@ -44,6 +44,12 @@ public class AccumulatorTests {
         Tensor masks = Check.Of([1, 1, 0, 0, 0, 0, 1, 1], 1, 2, 2, 2);        // top row class 0, bottom row class 1
         Check.Close(1, Run(pixels, (masks, Check.Of([0, -100, 1, 1], 1, 2, 2))));
         Assert.Equal(3, pixels.Counts.Cast<int>().Sum());
+        // Class 1 is true for pixels 0 and 1, and predicted for pixels 1 and 2.
+        (Tensor, Tensor) half = (Check.Of([1, 0, 0, 1, 0, 1, 1, 0], 1, 2, 4), Check.Of([1, 1, 0, 0], 1, 4));
+        Check.Close(1.0 / 3, Run(ConfusionMetric.Iou(2, 1), half));
+        Check.Close(1.0 / 2, Run(ConfusionMetric.Dice(2, 1), half));
+        Assert.Equal("iou 1", ConfusionMetric.Iou(2, 1).Name);
+        Assert.Equal(double.NaN, Run(ConfusionMetric.Iou(3, 2), (Tensor.Zeros(1, 3, 4), Tensor.Zeros(1, 4))));
     }
 
     /// <summary>Curves treat equal scores as one step.</summary>

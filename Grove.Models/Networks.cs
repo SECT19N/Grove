@@ -98,10 +98,9 @@ public sealed class UNet : Module {
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
-        int unit = 1 << down.Length;
-        if (input.Size(2) % unit is not 0 || input.Size(3) % unit is not 0) {
-            throw new ArgumentException($"Height and width must be multiples of {unit}. Resize or pad the images first.", nameof(input));
-        }
+        int unit = 1 << down.Length, height = input.Size(2), width = input.Size(3);
+        // Odd sizes are filled up by repeating the edge, and cut off again at the end.
+        input = input.Pad(2, 0, (unit - height % unit) % unit, PadMode.Replicate).Pad(3, 0, (unit - width % unit) % unit, PadMode.Replicate);
         Tensor[] details = new Tensor[down.Length];
         for (int level = 0; level < down.Length; level++) {
             details[level] = down[level].Forward(input);
@@ -111,12 +110,81 @@ public sealed class UNet : Module {
         for (int level = down.Length - 1; level >= 0; level--) {
             input = up[level].Forward(Tensor.Cat(1, details[level], grow[level].Forward(input)));
         }
-        return head.Forward(input);
+        return head.Forward(input).Slice(2, 0, height).Slice(3, 0, width);
     }
 
-    private static Sequential Block(int filters) => new(
+    /// <summary>A U-Net whose way down is a pretrained network, such as Pretrained.ResNet18(head: false). It needs far fewer images than one that starts from nothing.</summary>
+    /// <param name="backbone">Convolutional network that makes the image smaller step by step.</param>
+    /// <param name="classCount">Scores per pixel.</param>
+    /// <returns>The network. Images of any size from 32 pixels work.</returns>
+    public static BackboneUNet On(Sequential backbone, int classCount) => new(backbone, classCount);
+
+    internal static Sequential Block(int filters) => new(
         new Conv2D(filters, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(),
         new Conv2D(filters, 3, padding: 1, useBias: false), new BatchNorm(), new Relu());
+}
+
+/// <summary>Segmentation network on top of another network, made by <see cref="UNet.On"/>. The backbone looks at the image in smaller and smaller sizes, and this network joins them again from coarse to fine.</summary>
+public sealed class BackboneUNet : Module {
+    private readonly Sequential backbone;
+    private readonly int classCount;
+    private readonly int[] filters;
+    private readonly List<Module> up = [];
+    private readonly Module head;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="backbone">Convolutional network that makes the image smaller step by step. Its last layers for classes are not used.</param>
+    /// <param name="classCount">Scores per pixel.</param>
+    /// <param name="filters">Channels of each step on the way up, from coarse to fine, or null for 128, 64, 48, 32 and 16. If there are more steps, the last number is used again.</param>
+    public BackboneUNet(Sequential backbone, int classCount, int[]? filters = null) {
+        this.classCount = classCount;
+        this.filters = filters ?? [128, 64, 48, 32, 16];
+        this.backbone = AddChild(backbone, "backbone");
+        head = AddChild(new Conv2D(this.classCount, 1), "head");
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) {
+        List<Tensor> levels = Levels(backbone, input);
+        Tensor hidden = levels[^1];
+        for (int level = levels.Count - 2, step = 0; level >= 0; level--) {
+            // A backbone may skip a size. Then the way up still takes one step at a time.
+            while (hidden.Size(2) * 3 < levels[level].Size(2)) {
+                hidden = Up(step++, Grow(hidden, hidden.Size(2) * 2, hidden.Size(3) * 2));
+            }
+            hidden = Up(step++, Tensor.Cat(1, levels[level], Grow(hidden, levels[level].Size(2), levels[level].Size(3))));
+        }
+        return head.Forward(hidden);
+    }
+
+    private Tensor Up(int step, Tensor input) {
+        if (step == up.Count) {
+            up.Add(AddChild(UNet.Block(filters[Math.Min(step, filters.Length - 1)]), $"up{step}"));
+        }
+        return up[step].Forward(input);
+    }
+
+    static Tensor Grow(Tensor input, int height, int width) => Resampling.Nearest(Resampling.Nearest(input, 2, height), 3, width);
+
+    /// <summary>Runs a network and keeps the last result of every image size, from fine to coarse. The first one is the image itself.</summary>
+    /// <param name="backbone">Convolutional network that makes the image smaller step by step.</param>
+    /// <param name="input">Images shaped [batch, channels, height, width].</param>
+    /// <returns>One tensor for each size.</returns>
+    internal static List<Tensor> Levels(Sequential backbone, Tensor input) {
+        List<Tensor> levels = [input];
+        foreach ((string name, Module layer) in backbone.Children) {
+            Tensor output = layer.Forward(levels[^1]);
+            if (output.Rank is not 4) {
+                break;                                          // from here on, the network is about whole images
+            }
+            if (output.Size(2) == levels[^1].Size(2)) {
+                levels[^1] = output;
+            } else {
+                levels.Add(output);
+            }
+        }
+        return levels.Count > 1 ? levels : throw new ArgumentException("The backbone never makes the image smaller. Use a convolutional network, such as Pretrained.ResNet18(head: false).", nameof(backbone));
+    }
 }
 
 /// <summary>Squeezes the input through a small code and rebuilds it. Train it with the input as target.</summary>

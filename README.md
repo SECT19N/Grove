@@ -162,6 +162,29 @@ Callbacks = [new UnfreezeLater(3, rateScale: 0.1f, backbone["stage3"], backbone[
 - `VitTiny` needs to know the image size: `Pretrained.VitTiny(head: false, imageSize: 160)`. The others take any size from 32 pixels.
 - Weights from other programs: `WeightMap.Load("file.safetensors", model, name => ...)` with a function that turns their names into yours.
 
+## Marking objects pixel by pixel
+
+Segmentation needs photos and one mask image for each. They belong together by name:
+
+```csharp
+MaskFolder photos = new("photos", "masks", maskEnding: "_mask");             // street.jpg and street_mask.png, the gray value of a pixel is its class
+Subset<Sample>[] parts = DatasetSplit.Random(photos, new Random(1), 0.8, 0.2);
+ITransform augment = new Compose(new RandomResizedCrop(192, 192, SmallestShare: 0.4f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
+DataLoader training = new(parts[0], 8, shuffle: true, transform: augment.OnMask(), workers: 4);             // OnMask moves the mask along
+DataLoader validation = new(parts[1], 8, transform: new Resize(192, 192).OnMask());
+
+BackboneUNet model = UNet.On(Pretrained.ResNet18(head: false, download: true), classCount: 3);              // classes 0 to 2, where 0 is usually the background
+Trainer trainer = new(model, new PixelOverlapLoss(), new AdamW(0.001f), new TrainingOptions {
+    Epochs = 15, Metrics = [ConfusionMetric.MeanIou(3), ConfusionMetric.Iou(3, 1, "iou road")], Callbacks = [new ProgressBar()]
+});
+trainer.Fit(training, validation);
+```
+
+- `MaskKind.ObjectNumbers` is for masks with a number per object, and `MaskKind.Colors` for a color per class. Pixels with the number 255 do not count.
+- `UNet.On` takes ResNet, EfficientNet, MobileNet and ConvNeXt. `new UNet(classCount)` starts from nothing.
+- With `Examples` in `HtmlReport`, the report shows photo, true mask and the model's mask side by side.
+- The sample `segment` marks pedestrians in 170 street photos. After 15 epochs, the mean overlap with the true masks was 73.9% from nothing and 82.2% from ResNet-18 (71.4% for the pedestrians alone).
+
 ## Watching the training
 
 `ProgressBar` shows a moving bar and leaves one line per epoch. Both can be changed:

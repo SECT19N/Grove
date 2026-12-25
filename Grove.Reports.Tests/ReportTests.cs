@@ -127,6 +127,20 @@ public sealed class ReportTests : IDisposable {
         public override void OnEpochEnd(Trainer trainer, EpochResult result) => action();
     }
 
+    /// <summary>Photos with masks are shown as photo, truth and answer.</summary>
+    [Fact]
+    public void ShowsMasks() {
+        Tensor images = Tensor.Rand(6, 3, 8, 8);
+        TensorDataset data = new(images, images.Mean(1).Gt(0.5f));
+        HtmlReport report = new(At("masks.html")) { Examples = data };
+        new Trainer(new Conv2D(2, 1), new PixelOverlapLoss(), new AdamW(0.01f), new TrainingOptions { Epochs = 1, Callbacks = [report] }).Fit(new DataLoader(data, 3));
+        string page = File.ReadAllText(At("masks.html"));
+        Assert.Contains("true mask", page);
+        Assert.Contains("Hardest images", page);
+        Assert.Contains("model, overlap", page);
+        Assert.Equal(30, Regex.Count(page, "data:image/png"));             // two times five photos, three pictures each
+    }
+
     /// <summary>A run that continues later shows its earlier epochs too, and a failed run says that it stopped.</summary>
     [Fact]
     public void ContinuesAndStops() {

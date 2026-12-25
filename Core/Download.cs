@@ -27,7 +27,7 @@ public static class Download {
         }
         Directory.CreateDirectory(folder);
         string partial = path + ".partial";                      // a stopped download must not look complete
-        using (HttpClient client = new() { Timeout = TimeSpan.FromMinutes(30) })
+        using (HttpClient client = new() { Timeout = TimeSpan.FromMinutes(30), DefaultRequestHeaders = { { "User-Agent", "dotnet-httpclient/1.0" } } })         // some servers refuse clients without a name
         using (Stream source = client.GetStreamAsync(address).GetAwaiter().GetResult())
         using (FileStream target = File.Create(partial)) {
             source.CopyTo(target);
