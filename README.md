@@ -352,7 +352,7 @@ Tensor photo = new Compose(new Resize(224, 224)).Apply(ImageFile.Read("dog.jpg",
 Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens)).Sigmoid();
 ```
 
-- With this mix of types the model needs 471 MB instead of 1501 MB. `Float16` is about as fast as `Float32` for a network of this size, and `Int8` about twice as fast.
+- With this mix of types the model needs 471 MB instead of 1501 MB. `Float16` is about as fast as `Float32` for a network of this size, and `Int8` about 1.5 times as fast.
 - Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
 - To train your own, use `PairLoss`. The sample `match` does this with a small model.
 
