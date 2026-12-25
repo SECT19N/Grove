@@ -8,7 +8,7 @@ namespace Grove.Train;
 
 /// <summary>Training in one line, with settings that work well for most models. Use <see cref="Trainer"/> for everything beyond that.</summary>
 /// <remarks>Without an optimizer, it is <see cref="AdamW"/> with a rate of 0.001. The rate rises during the first 5 percent of the updates and then falls slowly to 0.
-/// With <see cref="CrossEntropyLoss"/> and without metrics, the accuracy is reported.</remarks>
+/// With <see cref="CrossEntropyLoss"/> and without metrics, the accuracy is reported, also for each such output in a <see cref="MultiLoss"/>.</remarks>
 public static class QuickTraining {
     const int UsualBatch = 32;
 
@@ -104,8 +104,12 @@ public static class QuickTraining {
     public static IReadOnlyDictionary<string, Tensor> Predict(this MultiModule model, IReadOnlyDictionary<string, Tensor> inputs, int batchSize = UsualBatch)
         => new Trainer(model, new MseLoss(), new Sgd(0)).Predict(inputs, batchSize);
 
-    private static IReadOnlyList<Metric> MetricsFor(Loss loss, IReadOnlyList<Metric>? metrics) => metrics ?? (loss is CrossEntropyLoss ? [new Accuracy()] : []);
+    private static IReadOnlyList<Metric> MetricsFor(Loss loss, IReadOnlyList<Metric>? metrics) => metrics ?? loss switch {
+        CrossEntropyLoss or SoftCrossEntropyLoss => [new Accuracy()],
+        MultiLoss several => [.. several.Parts.Where(part => part.Loss is CrossEntropyLoss or SoftCrossEntropyLoss).Select(part => new OutputMetric(part.Output, new Accuracy()))],
+        _ => []
+    };
 
     // Tensors in memory need no preparation, so background work would only cost time.
-    private static int WorkersFor(IDataset<Sample> data) => data is TensorDataset ? 0 : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    private static int WorkersFor(IDataset<Sample> data) => data is TensorDataset or MultiTensorDataset ? 0 : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
 }

@@ -234,9 +234,9 @@ public sealed class ConfusionMetric : Metric {
 
     /// <summary>Adds a batch. Targets outside the class range, such as -100, are skipped.</summary>
     /// <param name="prediction">Scores, [batch, classes, ...].</param>
-    /// <param name="target">Class ids, [batch, ...].</param>
+    /// <param name="target">Class ids, [batch, ...], or a share for each class as MixUp makes them. Then the largest share counts.</param>
     public override void Update(Tensor prediction, Tensor target) {
-        float[] guesses = prediction.Argmax(1).ToArray(), truths = target.ToArray();
+        float[] guesses = prediction.Argmax(1).ToArray(), truths = (target.Rank == prediction.Rank ? target.Argmax(1) : target).ToArray();
         for (int i = 0; i < truths.Length; i++) {
             if (truths[i] >= 0 && truths[i] < counts.GetLength(0)) {
                 counts[(int) truths[i], (int) guesses[i]]++;

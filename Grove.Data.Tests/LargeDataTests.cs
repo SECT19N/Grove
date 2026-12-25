@@ -44,6 +44,28 @@ public sealed class LargeDataTests : IDisposable {
         Assert.Equal([1, 0], fine[0].Input.ToArray());
     }
 
+    /// <summary>Names stay, images shrink to 8 bits, and table rows keep their exact numbers.</summary>
+    [Fact]
+    public void PacksNamedSamples() {
+        MultiTensorDataset data = new(new Dictionary<string, Tensor> { ["row"] = 1000 * Tensor.Randn(5, 3), ["photo"] = Tensor.Rand(5, 1, 4, 6) },
+                                      new Dictionary<string, Tensor> { ["kind"] = Tensor.Arange(5), ["price"] = Tensor.Randn(5, 1) });
+        Func<Sample, Random, Sample> prepare = new Resize(2, 3).OnInput("photo").Then(new FunctionTransform((row, _) => row / 10).OnInput("row"));
+        using PackedDataset packed = PackedDataset.Create(At("named.pack"), data, prepare, compact: true);
+        for (int i = 0; i < 5; i++) {
+            MultiSample own = (MultiSample) packed[i], fresh = (MultiSample) prepare(data[i], new Random(0));
+            Assert.Equal(["row", "photo"], own.Inputs.Keys);
+            Assert.Equal(fresh.Inputs["row"].ToArray(), own.Inputs["row"].ToArray());
+            Assert.Equal([1, 2, 3], own.Inputs["photo"].Shape);
+            Check.Close(fresh.Inputs["photo"].ToArray(), own.Inputs["photo"], 0.003);
+            Assert.Equal((i, fresh.Targets["price"].Item()), ((int) own.Targets["kind"].Item(), own.Targets["price"].Item()));
+        }
+        using PackedDataset again = PackedDataset.Create(At("named.pack"), data, prepare, compact: true);
+        Assert.False(again.WasWritten);
+        ListDataset<Sample> mixed = new([data[0], new Sample(Tensor.Ones(1), Tensor.Ones(1))]);
+        Assert.Throws<ArgumentException>(() => PackedDataset.Create(At("mixed.pack"), mixed));
+        Assert.Throws<ArgumentException>(() => new MultiTensorDataset(new Dictionary<string, Tensor> { ["a"] = Tensor.Ones(3) }, new Dictionary<string, Tensor> { ["b"] = Tensor.Ones(2) }));
+    }
+
     /// <summary>The file is used again as long as it fits, and written again after any change or damage.</summary>
     [Fact]
     public void NoticesChanges() {

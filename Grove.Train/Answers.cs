@@ -65,5 +65,5 @@ sealed class Answers {
     }
 
     static MultiSample Named(Sample batch) => batch as MultiSample
-        ?? throw new ArgumentException("A model with named inputs needs batches of MultiSample. MixUp, CutMix, MosaicMix and PackedDataset only handle samples without names.");
+        ?? throw new ArgumentException("A model with named inputs needs batches of MultiSample. A dataset can return them, and MultiTensorDataset makes them from tensors.");
 }

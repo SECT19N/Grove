@@ -142,6 +142,37 @@ public sealed class ReportTests : IDisposable {
         Assert.Equal(30, Regex.Count(page, "data:image/png"));             // two times five photos, three pictures each
     }
 
+    /// <summary>One small network for a photo and a number.</summary>
+    sealed class TwoAnswers : MultiModule {
+        private readonly Module photo, kind, size;
+
+        public TwoAnswers() {
+            photo = AddChild(new Sequential(new Flatten(), new Dense(4)), "photo");
+            kind = AddChild(new Dense(2), "kind");
+            size = AddChild(new Dense(3), "size");
+        }
+
+        protected override IReadOnlyDictionary<string, Tensor> Run(IReadOnlyDictionary<string, Tensor> inputs) {
+            Tensor both = Tensor.Cat(1, photo.Forward(inputs["photo"]), inputs["row"]);
+            return new Dictionary<string, Tensor> { ["kind"] = kind.Forward(both), ["size"] = size.Forward(both) };
+        }
+    }
+
+    /// <summary>Every output with classes gets its own matrix with its own names.</summary>
+    [Fact]
+    public void ShowsSeveralOutputs() {
+        MultiTensorDataset data = new(new Dictionary<string, Tensor> { ["photo"] = Tensor.Rand(6, 1, 8, 8), ["row"] = Tensor.Rand(6, 2) },
+                                      new Dictionary<string, Tensor> { ["kind"] = Check.Of([0, 1, 0, 1, 0, 1], 6), ["size"] = Check.Of([0, 1, 2, 0, 1, 2], 6) });
+        HtmlReport report = new(At("several.html")) { Examples = data, OutputClasses = new Dictionary<string, IReadOnlyList<string>> { ["kind"] = ["cat", "dog"], ["size"] = ["small", "middle", "large"] } };
+        MultiLoss loss = new(("kind", new CrossEntropyLoss(), 1), ("size", new CrossEntropyLoss(), 1));
+        new TwoAnswers().Fit(data, loss, 1, metrics: [new OutputMetric("kind", ConfusionMetric.MacroF1(2)), new OutputMetric("size", ConfusionMetric.MacroF1(3))], callbacks: [report], quiet: true);
+        string page = File.ReadAllText(At("several.html"));
+        foreach (string part in new[] { "Confusion matrix of kind", "Confusion matrix of size", "middle", "dog", "Examples" }) {
+            Assert.Contains(part, page);
+        }
+        Assert.True(Regex.Count(page, "data:image/png") >= 6);
+    }
+
     /// <summary>Boxes get frames with names, real ones dashed.</summary>
     [Fact]
     public void ShowsBoxes() {

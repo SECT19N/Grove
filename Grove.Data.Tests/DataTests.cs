@@ -375,6 +375,25 @@ public class AugmentationTests {
         }
     }
 
+    /// <summary>With names, images are mixed in their own way, and everything else follows by the same share.</summary>
+    [Fact]
+    public void BatchMixersHandleNames() {
+        Tensor classes = Tensor.Arange(4), images = classes.Reshape(4, 1, 1, 1).Expand(4, 1, 8, 8), numbers = classes.Reshape(4, 1);
+        MultiSample batch = new(new Dictionary<string, Tensor> { ["row"] = numbers, ["photo"] = images }, new Dictionary<string, Tensor> { ["kind"] = classes, ["price"] = 2 * numbers, ["other"] = classes });
+        Dictionary<string, int> others = new() { ["other"] = 5 };
+        foreach (Func<Sample, Random, Sample> mix in (Func<Sample, Random, Sample>[]) [new MixUp(4, 1) { OtherClasses = others }.Apply, new CutMix(4) { OtherClasses = others, Image = "photo" }.Apply, new MosaicMix(4) { OtherClasses = others, Image = "photo" }.Apply]) {
+            MultiSample mixed = (MultiSample) mix(batch, new Random(3));
+            float[] expected = mixed.Targets["kind"].MatMul(classes).ToArray();
+            Assert.NotEqual(classes.ToArray(), expected);
+            Check.Close(expected, mixed.Inputs["photo"].Reshape(4, -1).Mean(1));
+            Check.Close(expected, mixed.Inputs["row"].Squeeze(1));
+            Check.Close(expected, mixed.Targets["price"].Squeeze(1) / 2);
+            Assert.Equal([4, 5], mixed.Targets["other"].Shape);
+            Assert.Contains("other", Assert.Throws<ArgumentException>(() => new MixUp(4).Apply(batch, new Random(3))).Message);
+        }
+        Assert.Throws<ArgumentException>(() => new CutMix(4) { Image = "nothing" }.Apply(batch, new Random(1)));
+    }
+
     /// <summary>Tokens.</summary>
     [Fact]
     public void Tokens() {

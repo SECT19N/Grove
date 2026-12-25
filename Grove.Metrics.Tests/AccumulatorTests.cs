@@ -72,6 +72,14 @@ public class AccumulatorTests {
         Assert.Equal(double.NaN, Run(DetectionPrecision.AtHalf(), (output, Tensor.Full(-1, 1, 1, 5))));
     }
 
+    /// <summary>Mixed labels count for their largest share.</summary>
+    [Fact]
+    public void ConfusionReadsShares() {
+        ConfusionMetric metric = ConfusionMetric.MacroF1(2);
+        metric.Update(Check.Of([1, 0, 0, 1, 1, 0], 3, 2), Check.Of([0.9f, 0.1f, 0.2f, 0.8f, 0.4f, 0.6f], 3, 2));
+        Assert.Equal(new[,] { { 1, 0 }, { 1, 1 } }, metric.Counts);
+    }
+
     /// <summary>Curves treat equal scores as one step.</summary>
     [Fact]
     public void Curves() {

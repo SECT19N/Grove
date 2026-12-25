@@ -48,6 +48,9 @@ public sealed class MultiLoss : Loss {
         this.parts = parts;
     }
 
+    /// <summary>The outputs with their losses and weights.</summary>
+    public IReadOnlyList<(string Output, Loss Loss, float Weight)> Parts => parts;
+
     /// <summary>Computes the weighted sum.</summary>
     /// <param name="predictions">Model outputs by name.</param>
     /// <param name="targets">Wanted outputs by name.</param>

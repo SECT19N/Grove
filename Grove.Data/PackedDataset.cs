@@ -14,12 +14,14 @@ public interface IVersioned {
 }
 
 /// <summary>Samples that were prepared once and written into one large file. Reading them is much faster than decoding images again in every epoch, and the file may be larger than the memory.</summary>
-/// <remarks>Pack the whole dataset first and split it afterwards. Augmentation belongs into the loader, so that it stays different in every epoch.</remarks>
+/// <remarks>Pack the whole dataset first and split it afterwards. Augmentation belongs into the loader, so that it stays different in every epoch. A <see cref="MultiSample"/> keeps its names.</remarks>
 public sealed class PackedDataset : IDataset<Sample>, IDisposable {
-    static ReadOnlySpan<byte> Signature => "GROVEPK1"u8;
+    static ReadOnlySpan<byte> Signature => "GROVEPK2"u8;
 
     private readonly SafeFileHandle file;
-    private readonly (long Start, int[] InputShape, int[] TargetShape)[] entries;
+    private readonly (long Start, int[][] InputShapes, int[][] TargetShapes)[] entries;
+    private readonly string[] inputNames;
+    private readonly string[] targetNames;
     private readonly bool compact;
 
     private PackedDataset(string path) {
@@ -34,9 +36,11 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
             using BinaryReader index = new(new MemoryStream(Read(indexStart, (int) (length - 8 - indexStart))));
             SourceVersion = index.ReadString();
             compact = index.ReadBoolean();
-            entries = new (long, int[], int[])[index.ReadInt32()];
+            inputNames = ReadNames(index);
+            targetNames = ReadNames(index);
+            entries = new (long, int[][], int[][])[index.ReadInt32()];
             for (int i = 0; i < entries.Length; i++) {
-                entries[i] = (index.ReadInt64(), ReadShape(index), ReadShape(index));
+                entries[i] = (index.ReadInt64(), ReadShapes(index, inputNames.Length), ReadShapes(index, targetNames.Length));
             }
         } catch {
             file.Dispose();
@@ -55,27 +59,40 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
     /// <inheritdoc/>
     public Sample this[int index] {
         get {
-            (long start, int[] inputShape, int[] targetShape) = entries[index];
-            int inputLength = Length(inputShape), targetLength = Length(targetShape);
-            byte[] bytes = Read(start, inputLength * (compact ? 1 : 4) + targetLength * 4);
-            float[] input = new float[inputLength];
-            if (compact) {
-                for (int i = 0; i < input.Length; i++) {
-                    input[i] = bytes[i] / 255f;
+            (long start, int[][] inputShapes, int[][] targetShapes) = entries[index];
+            byte[] bytes = Read(start, inputShapes.Sum(shape => Length(shape) * (IsSmall(shape) ? 1 : 4)) + targetShapes.Sum(shape => Length(shape) * 4));
+            int position = 0;
+            Tensor[] inputs = Array.ConvertAll(inputShapes, shape => Next(shape, IsSmall(shape))), targets = Array.ConvertAll(targetShapes, shape => Next(shape, small: false));
+            return inputNames.Length is 0 ? new Sample(inputs[0], targets[0]) : new MultiSample(Named(inputNames, inputs), Named(targetNames, targets));
+
+            Tensor Next(int[] shape, bool small) {
+                float[] values = new float[Length(shape)];
+                ReadOnlySpan<byte> own = bytes.AsSpan(position, values.Length * (small ? 1 : 4));
+                position += own.Length;
+                if (small) {
+                    for (int i = 0; i < values.Length; i++) {
+                        values[i] = own[i] / 255f;
+                    }
+                } else {
+                    MemoryMarshal.Cast<byte, float>(own).CopyTo(values);
                 }
-            } else {
-                MemoryMarshal.Cast<byte, float>(bytes)[..inputLength].CopyTo(input);
+                return Tensor.FromArray(values, shape);
             }
-            float[] target = MemoryMarshal.Cast<byte, float>(bytes.AsSpan(^(targetLength * 4)..)).ToArray();
-            return new Sample(Tensor.FromArray(input, inputShape), Tensor.FromArray(target, targetShape));
         }
     }
+
+    private bool IsSmall(int[] shape) => IsSmall(shape, compact, isNamed: inputNames.Length > 0);
+
+    /// <summary>With names, only images are stored in 8 bits. A table row next to them keeps its exact numbers.</summary>
+    static bool IsSmall(int[] shape, bool compact, bool isNamed) => compact && (!isNamed || shape.Length is 3);
+
+    static Dictionary<string, Tensor> Named(string[] names, Tensor[] values) => names.Zip(values).ToDictionary(pair => pair.First, pair => pair.Second);
 
     /// <summary>Opens a packed file. If there is none, or if the source or the preparation has changed, it is written first.</summary>
     /// <param name="path">The packed file.</param>
     /// <param name="source">Dataset to pack.</param>
     /// <param name="prepare">Work that is the same in every epoch, such as new ResizeShortSide(180).OnInput(), or null.</param>
-    /// <param name="compact">Store inputs in 8 bits, like image files do. That takes a quarter of the space, but works only for values from 0 to 1.</param>
+    /// <param name="compact">Store inputs in 8 bits, like image files do. That takes a quarter of the space, but works only for values from 0 to 1. Of named inputs, it affects only images, shaped [channels, height, width].</param>
     /// <param name="progress">Gets the number of finished samples now and then, or null.</param>
     /// <returns>The packed dataset. Dispose it to close the file.</returns>
     public static PackedDataset Create(string path, IDataset<Sample> source, Func<Sample, Random, Sample>? prepare = null, bool compact = false, Action<int>? progress = null) {
@@ -109,6 +126,10 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
         using BinaryWriter index = new(indexBytes);
         index.Write(version);
         index.Write(compact);
+        MultiSample? first = source.Count > 0 ? Prepare(source, prepare, 0) as MultiSample : null;
+        string[] inputNames = first is null ? [] : [.. first.Inputs.Keys], targetNames = first is null ? [] : [.. first.Targets.Keys];
+        WriteNames(index, inputNames);
+        WriteNames(index, targetNames);
         index.Write(source.Count);
         int groupSize = 4 * Environment.ProcessorCount;
         for (int start = 0; start < source.Count; start += groupSize) {
@@ -116,11 +137,16 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
             Parallel.For(0, group.Length, i => group[i] = Prepare(source, prepare, start + i));
             foreach (Sample sample in group) {
                 index.Write(target.Position);
-                WriteShape(index, sample.Input.Shape);
-                WriteShape(index, sample.Target.Shape);
-                float[] input = sample.Input.ToArray();
-                target.Write(compact ? Array.ConvertAll(input, ToByte) : MemoryMarshal.AsBytes<float>(input));
-                target.Write(MemoryMarshal.AsBytes<float>(sample.Target.ToArray()));
+                (Tensor[] inputs, Tensor[] targets) = PartsOf(sample, inputNames, targetNames);
+                Array.ForEach(inputs, value => WriteShape(index, value.Shape));
+                Array.ForEach(targets, value => WriteShape(index, value.Shape));
+                foreach (Tensor input in inputs) {
+                    float[] values = input.ToArray();
+                    target.Write(IsSmall(input.Shape, compact, inputNames.Length > 0) ? Array.ConvertAll(values, ToByte) : MemoryMarshal.AsBytes<float>(values));
+                }
+                foreach (Tensor wanted in targets) {
+                    target.Write(MemoryMarshal.AsBytes<float>(wanted.ToArray()));
+                }
             }
             progress?.Invoke(start + group.Length);
         }
@@ -129,6 +155,15 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
         byte[] tail = new byte[8];
         BinaryPrimitives.WriteInt64LittleEndian(tail, indexStart);
         target.Write(tail);
+    }
+
+    /// <summary>All tensors of a sample in the order of the names.</summary>
+    static (Tensor[] Inputs, Tensor[] Targets) PartsOf(Sample sample, string[] inputNames, string[] targetNames) {
+        MultiSample? named = sample as MultiSample;
+        if (named is null != inputNames.Length is 0 || named is not null && !(named.Inputs.Keys.ToHashSet().SetEquals(inputNames) && named.Targets.Keys.ToHashSet().SetEquals(targetNames))) {
+            throw new ArgumentException("All samples of a packed dataset need the same names.");
+        }
+        return named is null ? ([sample.Input], [sample.Target]) : (Array.ConvertAll(inputNames, name => named.Inputs[name]), Array.ConvertAll(targetNames, name => named.Targets[name]));
     }
 
     /// <summary>Resizing can miss 0 and 1 by a rounding error, so very small overshoots are fine.</summary>
@@ -144,14 +179,38 @@ public sealed class PackedDataset : IDataset<Sample>, IDisposable {
         hash.AppendData(Encoding.UTF8.GetBytes($"{source.Count}|{(source as IVersioned)?.Version}"));
         foreach (int index in new[] { 0, source.Count / 2, source.Count - 1 }.Where(index => index >= 0 && index < source.Count).Distinct()) {
             Sample sample = Prepare(source, prepare, index);
-            hash.AppendData(Encoding.UTF8.GetBytes(string.Join(",", sample.Input.Shape)));
-            hash.AppendData(MemoryMarshal.AsBytes<float>(sample.Input.ToArray()));
-            hash.AppendData(MemoryMarshal.AsBytes<float>(sample.Target.ToArray()));
+            IEnumerable<(string Name, Tensor Value)> parts = sample is MultiSample named ? named.Inputs.Concat(named.Targets).Select(entry => (entry.Key, entry.Value)) : [("", sample.Input), ("", sample.Target)];
+            foreach ((string name, Tensor value) in parts) {
+                hash.AppendData(Encoding.UTF8.GetBytes($"{name}|{string.Join(",", value.Shape)}|"));
+                hash.AppendData(MemoryMarshal.AsBytes<float>(value.ToArray()));
+            }
         }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     static int Length(int[] shape) => shape.Aggregate(1, (product, size) => product * size);
+
+    static void WriteNames(BinaryWriter writer, string[] names) {
+        writer.Write(names.Length);
+        Array.ForEach(names, writer.Write);
+    }
+
+    static string[] ReadNames(BinaryReader reader) {
+        string[] names = new string[reader.ReadInt32()];
+        for (int i = 0; i < names.Length; i++) {
+            names[i] = reader.ReadString();
+        }
+        return names;
+    }
+
+    /// <summary>One shape for each name, and one shape if there are no names.</summary>
+    static int[][] ReadShapes(BinaryReader reader, int nameCount) {
+        int[][] shapes = new int[Math.Max(1, nameCount)][];
+        for (int i = 0; i < shapes.Length; i++) {
+            shapes[i] = ReadShape(reader);
+        }
+        return shapes;
+    }
 
     static void WriteShape(BinaryWriter writer, int[] shape) {
         writer.Write((byte) shape.Length);

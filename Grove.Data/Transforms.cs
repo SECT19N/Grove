@@ -76,6 +76,12 @@ public static class TransformExtensions {
     public static Func<Sample, Random, Sample> OnInput(this ITransform transform, string name) => (sample, random) => sample is MultiSample named
         ? named.WithInput(name, transform.Apply(named.Inputs.GetValueOrDefault(name) ?? named.Input, random))
         : throw new ArgumentException("Only a MultiSample has named inputs.", nameof(sample));
+
+    /// <summary>Runs one function for the loader after another, for example to prepare two inputs in different ways.</summary>
+    /// <param name="first">Runs first.</param>
+    /// <param name="second">Gets the result of the first.</param>
+    /// <returns>Both in one.</returns>
+    public static Func<Sample, Random, Sample> Then(this Func<Sample, Random, Sample> first, Func<Sample, Random, Sample> second) => (sample, random) => second(first(sample, random), random);
 }
 
 /// <summary>Runs any function as a transform.</summary>

@@ -44,6 +44,37 @@ public sealed class TensorDataset : IDataset<Sample> {
     public Sample this[int index] => new(Inputs.Slice(0, index, index + 1).Squeeze(0), Targets.Slice(0, index, index + 1).Squeeze(0));
 }
 
+/// <summary>Samples with names, stored in one large tensor for each input and target.</summary>
+public sealed class MultiTensorDataset : IDataset<Sample> {
+    private readonly IReadOnlyDictionary<string, Tensor> inputs;
+    private readonly IReadOnlyDictionary<string, Tensor> targets;
+
+    /// <summary>Creates the dataset.</summary>
+    /// <param name="inputs">Inputs by name, each [samples, ...].</param>
+    /// <param name="targets">Targets by name, each [samples, ...].</param>
+    public MultiTensorDataset(IReadOnlyDictionary<string, Tensor> inputs, IReadOnlyDictionary<string, Tensor> targets) {
+        if (inputs.Count is 0 || targets.Count is 0) {
+            throw new ArgumentException("Give at least one input and one target.", nameof(inputs));
+        }
+        Count = inputs.First().Value.Size(0);
+        foreach ((string name, Tensor values) in inputs.Concat(targets)) {
+            if (values.Size(0) != Count) {
+                throw new ArgumentException($"'{name}' has {values.Size(0)} samples and '{inputs.First().Key}' has {Count}.", nameof(inputs));
+            }
+        }
+        this.inputs = inputs;
+        this.targets = targets;
+    }
+
+    /// <inheritdoc/>
+    public int Count { get; }
+
+    /// <inheritdoc/>
+    public Sample this[int index] => new MultiSample(Pick(inputs, index), Pick(targets, index));
+
+    static Dictionary<string, Tensor> Pick(IReadOnlyDictionary<string, Tensor> all, int index) => all.ToDictionary(entry => entry.Key, entry => entry.Value.Slice(0, index, index + 1).Squeeze(0));
+}
+
 /// <summary>Items from a list.</summary>
 /// <typeparam name="T">Type of one item.</typeparam>
 public sealed class ListDataset<T> : IDataset<T> {

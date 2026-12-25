@@ -4,6 +4,7 @@ using Grove.Diagnostics;
 using Grove.Metrics;
 using Grove.Nn;
 using Grove.Optim;
+using Grove.Reports;
 using Grove.Train;
 
 namespace Grove.Samples;
@@ -15,20 +16,24 @@ static class SeveralInputsSample {
     public static void Run(string[] arguments) {
         string folder = arguments.Length > 0 ? arguments[0] : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Grove", "mnist");
         int epochs = arguments.Length > 1 ? int.Parse(arguments[1]) : 5;
-        IDataset<Sample> training = new Orders(BuiltInDatasets.Mnist(folder, training: true, download: true)), test = new Orders(BuiltInDatasets.Mnist(folder, training: false, download: true));
+        string report = Path.Combine(folder, "order.html");
+        // The digits come from one large file that is written once.
+        using PackedDataset training = PackedDataset.Create(Path.Combine(folder, "orders.pack"), new Orders(BuiltInDatasets.Mnist(folder, training: true, download: true)), compact: true);
+        IDataset<Sample> test = new Orders(BuiltInDatasets.Mnist(folder, training: false, download: true));
 
-        foreach (string? hidden in new[] { null, "row", "photo" }) {
-            Console.WriteLine(hidden is null ? "\nWith photo and table row:" : $"\nThe same without the {hidden}, for comparison:");
+        foreach ((string? hidden, bool mix) in new (string?, bool)[] { (null, false), (null, true), ("row", false), ("photo", false) }) {
+            Console.WriteLine(mix ? "\nThe same with mixed orders (CutMix):" : hidden is null ? "\nWith photo and table row:" : $"\nThe same without the {hidden}, for comparison:");
             Tensor.Seed(1);
             OrderModel model = new(hidden);
-            if (hidden is null) {
+            if (hidden is null && !mix) {
                 Console.WriteLine(model.Summary(((MultiSample) Collate.Stack([test[0]])).Inputs));
             }
-            Trainer trainer = new(model, new MultiLoss(("digit", new CrossEntropyLoss(), 1), ("total", new HuberLoss(), 1)), new AdamW(), new TrainingOptions {
-                Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.003, 200), Metrics = [new OutputMetric("digit", new Accuracy()), new OutputMetric("total", new MeanAbsoluteError())], Callbacks = [new ProgressBar()]
+            Trainer trainer = new(model, new MultiLoss(("digit", new SoftCrossEntropyLoss(), 1), ("total", new HuberLoss(), 1)), new AdamW(), new TrainingOptions {
+                Epochs = epochs, Schedule = Schedulers.WarmupCosine(0.003, 200), Metrics = [new OutputMetric("digit", new Accuracy()), new OutputMetric("digit", ConfusionMetric.MacroF1(10)), new OutputMetric("total", new MeanAbsoluteError())], Callbacks = hidden is null && !mix ? [new ProgressBar(), new HtmlReport(report, "Orders") { Examples = test }] : [new ProgressBar()]
             });
-            trainer.Fit(new DataLoader(training, 64, shuffle: true, workers: 4), new DataLoader(test, 256, workers: 4));
+            trainer.Fit(new DataLoader(training, 64, shuffle: true, workers: 4, batchTransform: mix ? new CutMix(10) { Image = "photo" }.Apply : null), new DataLoader(test, 256, workers: 4));
         }
+        Console.WriteLine($"\nReport: {report}");
     }
 
     /// <summary>Joins each digit with a random table row. The row of a digit is the same in every epoch.</summary>

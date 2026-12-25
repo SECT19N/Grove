@@ -16,10 +16,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 - [ ] `tokenizer.json` files of GPT-2, Llama 3 and Qwen (byte pairs) and of BERT (word pieces).
 
-## Training
-
-- [ ] Mixing batches and packed files for samples with named inputs.
-
 ## Speed
 
 - [ ] Reuse memory between training steps, mostly for transformers.

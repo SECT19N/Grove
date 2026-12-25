@@ -61,6 +61,9 @@ public sealed class HtmlReport : Callback {
     /// <summary>The same for a model with named inputs.</summary>
     public IReadOnlyDictionary<string, Tensor>? SampleInputs { get; init; }
 
+    /// <summary>Class names of single outputs, by output, for a model with named outputs. Outputs without an entry use <see cref="Classes"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? OutputClasses { get; init; }
+
     /// <summary>Epochs on a scale where equal steps multiply. For very long runs in which much happens at the start.</summary>
     public bool LogEpochs { get; init; }
 
@@ -250,7 +253,13 @@ public sealed class HtmlReport : Callback {
             yield return Chart.Lines("Learning rate", "update", [new Series("rate", [.. rates.Select(entry => entry.Step)], [.. rates.Select(entry => entry.Rate)])], LogEpochs);
         }
         if (shown.Length > 0 && trainer.Options.Metrics.OfType<ConfusionMetric>().FirstOrDefault() is ConfusionMetric confusion && confusion.Counts.GetLength(0) <= 60) {
-            yield return Confusion(confusion.Counts);
+            yield return Confusion(confusion.Counts, null);
+        }
+        foreach (OutputMetric metric in shown.Length > 0 ? trainer.Options.Metrics.OfType<OutputMetric>().Where(metric => metric.Inner is ConfusionMetric).DistinctBy(metric => metric.Output) : []) {
+            int[,] counts = ((ConfusionMetric) metric.Inner).Counts;
+            if (counts.GetLength(0) <= 60) {
+                yield return Confusion(counts, metric.Output);
+            }
         }
         if (gradients.Count > 0) {
             string[] names = [.. gradients.Values.SelectMany(sizes => sizes.Keys).Distinct()];
@@ -272,11 +281,14 @@ public sealed class HtmlReport : Callback {
         }
     }
 
-    private string ClassName(int index) => Classes is not null && index < Classes.Count ? Classes[index] : $"{index}";
+    private string ClassName(int index, string? output = null) {
+        IReadOnlyList<string>? names = output is not null && OutputClasses is not null && OutputClasses.TryGetValue(output, out IReadOnlyList<string>? own) ? own : Classes;
+        return names is not null && index < names.Count ? names[index] : $"{index}";
+    }
 
-    private Chart Confusion(int[,] counts) {
+    private Chart Confusion(int[,] counts, string? output) {
         int size = counts.GetLength(0);
-        string[] names = [.. Enumerable.Range(0, size).Select(ClassName)];
+        string[] names = [.. Enumerable.Range(0, size).Select(index => ClassName(index, output))];
         double[,] values = new double[size, size], shares = new double[size, size];
         for (int truth = 0; truth < size; truth++) {
             double total = Enumerable.Range(0, size).Sum(guess => counts[truth, guess]);
@@ -285,20 +297,21 @@ public sealed class HtmlReport : Callback {
                 shares[truth, guess] = total > 0 ? counts[truth, guess] / total : 0;
             }
         }
-        return Chart.HeatMap("Confusion matrix: color shows the share of each true class", names, names, values, "true class", "answer of the model", shares);
+        return Chart.HeatMap($"Confusion matrix{(output is null ? "" : $" of {output}")}: color shows the share of each true class", names, names, values, "true class", "answer of the model", shares);
     }
 
-    private readonly record struct Answer(Tensor Image, int Truth, int Guess, double Chance);
+    private readonly record struct Answer(Tensor Image, int Truth, int Guess, double Chance, string? Output);
 
     private List<Answer> Ask(Trainer trainer, IReadOnlyList<int> chosen) {
         List<Answer> answers = [];
         foreach (int[] group in chosen.Chunk(50)) {
             Sample[] samples = [.. group.Select(index => Examples![index])];
-            if (samples[0].Input.Rank is not 3 || samples[0].Input.Size(0) is not (1 or 3) || samples[0].Target.Rank is not 0) {
+            if (samples[0].Input.Rank is not 3 || samples[0].Input.Size(0) is not (1 or 3) || samples[0] is not MultiSample && samples[0].Target.Rank is not 0) {
                 throw new InvalidOperationException("Examples must be images shaped [1 or 3, height, width] with one class number each.");
             }
-            Tensor chances = Activations.Softmax(trainer.Predict(Collate.Stack(samples).Input), 1);
-            float[] values = chances.ToArray();
+            (Tensor scores, Tensor truths, string? output) = Scores(trainer, Collate.Stack(samples));
+            Tensor chances = Activations.Softmax(scores, 1);
+            float[] values = chances.ToArray(), real = truths.ToArray();
             int classes = chances.Size(1);
             for (int i = 0; i < samples.Length; i++) {
                 ReadOnlySpan<float> own = values.AsSpan(i * classes, classes);
@@ -306,20 +319,34 @@ public sealed class HtmlReport : Callback {
                 for (int option = 1; option < classes; option++) {
                     guess = own[option] > own[guess] ? option : guess;
                 }
-                answers.Add(new Answer(samples[i].Input, (int) samples[i].Target.Item(), guess, own[guess]));
+                answers.Add(new Answer(samples[i].Input, (int) real[i], guess, own[guess], output));
             }
         }
         return answers;
     }
 
+    /// <summary>Runs the model. Of several outputs, the first one with one class number per sample is shown.</summary>
+    private static (Tensor Scores, Tensor Truths, string? Output) Scores(Trainer trainer, Sample batch) {
+        if (batch is not MultiSample named) {
+            return (trainer.Predict(batch.Input), batch.Target, null);
+        }
+        IReadOnlyDictionary<string, Tensor> outputs = trainer.Predict(named.Inputs);
+        foreach ((string name, Tensor truths) in named.Targets) {
+            if (truths.Rank is 1 && outputs.TryGetValue(name, out Tensor? scores) && scores.Rank is 2) {
+                return (scores, truths, name);
+            }
+        }
+        throw new InvalidOperationException("The examples need a target with one class number each.");
+    }
+
     private Chart Answers(string heading, Trainer trainer, List<Answer> answers) => Chart.Images(heading, [.. answers.Select(answer => answer.Image)],
-        [.. answers.Select(answer => answer.Guess == answer.Truth ? $"{ClassName(answer.Guess)} {answer.Chance.ToString("P0", CultureInfo.InvariantCulture)}" : $"{ClassName(answer.Guess)}\nnot {ClassName(answer.Truth)}")],
+        [.. answers.Select(answer => answer.Guess == answer.Truth ? $"{ClassName(answer.Guess, answer.Output)} {answer.Chance.ToString("P0", CultureInfo.InvariantCulture)}" : $"{ClassName(answer.Guess, answer.Output)}\nnot {ClassName(answer.Truth, answer.Output)}")],
         [.. answers.Select(answer => answer.Guess == answer.Truth)]);
 
     /// <summary>Boxes come as rows of five numbers. A mask is as large as its image.</summary>
-    private bool HasBoxes => Examples![0] is { Target.Rank: 2 } sample && sample.Target.Size(1) is DetectionDataset.ObjectSize && !sample.Input.Shape.AsSpan(1).SequenceEqual(sample.Target.Shape);
+    private bool HasBoxes => Examples![0] is { Target.Rank: 2 } sample and not MultiSample && sample.Target.Size(1) is DetectionDataset.ObjectSize && !sample.Input.Shape.AsSpan(1).SequenceEqual(sample.Target.Shape);
 
-    private bool HasMasks => !HasBoxes && Examples![0].Target.Rank is 2;
+    private bool HasMasks => !HasBoxes && Examples![0] is { Target.Rank: 2 } and not MultiSample;
 
     private Chart BoxAnswers(Trainer trainer, IEnumerable<int> chosen) {
         const float LeastScore = 0.3f;

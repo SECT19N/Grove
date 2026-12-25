@@ -6,15 +6,19 @@ namespace Grove.Data;
 /// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
 /// <param name="Alpha">Small values keep one of the two samples dominant.</param>
 public sealed record MixUp(int ClassCount, float Alpha = 0.2f) {
+    /// <summary>Number of classes of further targets, by name, for a <see cref="MultiSample"/>. ClassCount is for the first target. Targets that are numbers, shaped [batch, numbers], are mixed as they are and need no entry.</summary>
+    public IReadOnlyDictionary<string, int>? OtherClasses { get; init; }
+
     /// <summary>Mixes a batch.</summary>
     /// <param name="batch">Inputs and class ids.</param>
     /// <param name="random">Random number source.</param>
     /// <returns>Mixed inputs, and targets shaped [batch, classes].</returns>
     public Sample Apply(Sample batch, Random random) {
         float share = RandomOps.Beta(Alpha, Alpha, random);
-        Tensor partner = BatchMixing.RandomOrder(batch.Input.Size(0), random), targets = BatchMixing.Shares(batch.Target, ClassCount);
-        return new Sample(share * batch.Input + (1 - share) * batch.Input.IndexSelect(0, partner),
-                          share * targets + (1 - share) * targets.IndexSelect(0, partner));
+        Tensor partner = BatchMixing.RandomOrder(batch.Input.Size(0), random);
+        return BatchMixing.Mix(batch, ClassCount, OtherClasses, null, Blend, Blend);
+
+        Tensor Blend(Tensor values) => share * values + (1 - share) * values.IndexSelect(0, partner);
     }
 }
 
@@ -22,50 +26,84 @@ public sealed record MixUp(int ClassCount, float Alpha = 0.2f) {
 /// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
 /// <param name="Alpha">1 makes every rectangle size equally likely.</param>
 public sealed record CutMix(int ClassCount, float Alpha = 1) {
+    /// <summary>Number of classes of further targets, by name, for a <see cref="MultiSample"/>. ClassCount is for the first target. Targets that are numbers, shaped [batch, numbers], are mixed as they are and need no entry.</summary>
+    public IReadOnlyDictionary<string, int>? OtherClasses { get; init; }
+
+    /// <summary>Name of the input that holds the images, for a <see cref="MultiSample"/>, or null for the first one. All other inputs are blended by the same share, so they must hold numbers and not ids.</summary>
+    public string? Image { get; init; }
+
     /// <summary>Mixes a batch.</summary>
     /// <param name="batch">Images [batch, channels, height, width] and class ids.</param>
     /// <param name="random">Random number source.</param>
     /// <returns>Mixed images, and targets shaped [batch, classes].</returns>
     public Sample Apply(Sample batch, Random random) {
-        int height = batch.Input.Size(2), width = batch.Input.Size(3);
+        Tensor images = BatchMixing.ImagesOf(batch, Image);
+        int height = images.Size(2), width = images.Size(3);
         double side = Math.Sqrt(1 - RandomOps.Beta(Alpha, Alpha, random));
         int centerY = random.Next(height), centerX = random.Next(width), halfHeight = (int) (side * height / 2), halfWidth = (int) (side * width / 2);
         int top = Math.Max(0, centerY - halfHeight), bottom = Math.Min(height, centerY + halfHeight);
         int left = Math.Max(0, centerX - halfWidth), right = Math.Min(width, centerX + halfWidth);
         Tensor pasted = BatchMixing.Inside(height, top, bottom).Unsqueeze(1) * BatchMixing.Inside(width, left, right);
         float share = 1 - (float) (bottom - top) * (right - left) / (height * width);
-        Tensor partner = BatchMixing.RandomOrder(batch.Input.Size(0), random), targets = BatchMixing.Shares(batch.Target, ClassCount);
-        return new Sample(Tensor.Where(pasted, batch.Input.IndexSelect(0, partner), batch.Input),
-                          share * targets + (1 - share) * targets.IndexSelect(0, partner));
+        Tensor partner = BatchMixing.RandomOrder(images.Size(0), random);
+        return BatchMixing.Mix(batch, ClassCount, OtherClasses, Image, own => Tensor.Where(pasted, own.IndexSelect(0, partner), own), values => share * values + (1 - share) * values.IndexSelect(0, partner));
     }
 }
 
 /// <summary>Joins four images around a random point and mixes the labels by area. Pass Apply to the loader as batch transform.</summary>
 /// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
 public sealed record MosaicMix(int ClassCount) {
+    /// <summary>Number of classes of further targets, by name, for a <see cref="MultiSample"/>. ClassCount is for the first target. Targets that are numbers, shaped [batch, numbers], are mixed as they are and need no entry.</summary>
+    public IReadOnlyDictionary<string, int>? OtherClasses { get; init; }
+
+    /// <summary>Name of the input that holds the images, for a <see cref="MultiSample"/>, or null for the first one. All other inputs are blended by the same share, so they must hold numbers and not ids.</summary>
+    public string? Image { get; init; }
+
     /// <summary>Mixes a batch.</summary>
     /// <param name="batch">Images [batch, channels, height, width] and class ids.</param>
     /// <param name="random">Random number source.</param>
     /// <returns>Mixed images, and targets shaped [batch, classes].</returns>
     public Sample Apply(Sample batch, Random random) {
-        int count = batch.Input.Size(0), height = batch.Input.Size(2), width = batch.Input.Size(3);
+        Tensor images = BatchMixing.ImagesOf(batch, Image);
+        int count = images.Size(0), height = images.Size(2), width = images.Size(3);
         int splitY = random.Next(height / 4, height * 3 / 4 + 1), splitX = random.Next(width / 4, width * 3 / 4 + 1);
-        Tensor targets = BatchMixing.Shares(batch.Target, ClassCount), images = batch.Input, labels = targets;
+        List<(Tensor Area, Tensor Partner, float Share)> parts = [];
         for (int part = 1; part < 4; part++) {
             (int top, int bottom) = part >= 2 ? (splitY, height) : (0, splitY);
             (int left, int right) = part % 2 is 1 ? (splitX, width) : (0, splitX);
             Tensor area = BatchMixing.Inside(height, top, bottom).Unsqueeze(1) * BatchMixing.Inside(width, left, right);
-            Tensor partner = BatchMixing.RandomOrder(count, random);
-            float share = (float) (bottom - top) * (right - left) / (height * width);
-            images = Tensor.Where(area, batch.Input.IndexSelect(0, partner), images);
-            labels = labels + share * (targets.IndexSelect(0, partner) - targets);
+            parts.Add((area, BatchMixing.RandomOrder(count, random), (float) (bottom - top) * (right - left) / (height * width)));
         }
-        return new Sample(images, labels);
+        return BatchMixing.Mix(batch, ClassCount, OtherClasses, Image,
+                               own => parts.Aggregate(own, (result, part) => Tensor.Where(part.Area, own.IndexSelect(0, part.Partner), result)),
+                               values => parts.Aggregate(values, (result, part) => result + part.Share * (values.IndexSelect(0, part.Partner) - values)));
     }
 }
 
 /// <summary>Helpers shared by the batch mixers.</summary>
 static class BatchMixing {
+    /// <summary>Mixes everything in a batch: the images in one way, and all other inputs and the targets in the other.</summary>
+    public static Sample Mix(Sample batch, int classCount, IReadOnlyDictionary<string, int>? otherClasses, string? image, Func<Tensor, Tensor> mixImages, Func<Tensor, Tensor> blend) {
+        if (batch is not MultiSample named) {
+            return new Sample(mixImages(batch.Input), blend(Shares(batch.Target, classCount)));
+        }
+        string firstInput = named.Inputs.Keys.First(), firstTarget = named.Targets.Keys.First();
+        return new MultiSample(named.Inputs.ToDictionary(entry => entry.Key, entry => entry.Key == (image ?? firstInput) ? mixImages(entry.Value) : blend(entry.Value)),
+                               named.Targets.ToDictionary(entry => entry.Key, entry => blend(Ready(entry.Key, entry.Value))));
+
+        Tensor Ready(string name, Tensor target) {
+            if (otherClasses is not null && otherClasses.TryGetValue(name, out int count)) {
+                return Shares(target, count);
+            }
+            return name == firstTarget ? Shares(target, classCount) : target.Rank > 1 ? target
+                : throw new ArgumentException($"The target '{name}' may be a class or a number. For a class, add its number of classes to OtherClasses. For a number, shape it [1] in each sample.");
+        }
+    }
+
+    /// <summary>The input with the given name, or the first one.</summary>
+    public static Tensor ImagesOf(Sample batch, string? name) => name is null ? batch.Input : batch is MultiSample named && named.Inputs.TryGetValue(name, out Tensor? images) ? images
+        : throw new ArgumentException($"The batch has no input called '{name}'.");
+
     /// <summary>A random partner for each sample.</summary>
     public static Tensor RandomOrder(int count, Random random) {
         float[] order = [.. Enumerable.Range(0, count).Select(i => (float) i)];

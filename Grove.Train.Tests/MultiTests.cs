@@ -54,6 +54,19 @@ public class MultiTests {
         Check.Close(last.Metrics["sign accuracy"], ClassificationMetrics.Accuracy(predicted["sign"], all.Targets["sign"]), 1e-6);
     }
 
+    /// <summary>The short form reports the accuracy of each class, and mixing works during training.</summary>
+    [Fact]
+    public void ShortFormAndMixing() {
+        Tensor.Seed(1);
+        ListDataset<Sample> data = CreateData(200);
+        MultiLoss loss = new(("sum", new MseLoss(), 1), ("sign", new SoftCrossEntropyLoss(), 0.3f));
+        DataLoader mixed = new(data, 20, shuffle: true, batchTransform: new MixUp(1) { OtherClasses = new Dictionary<string, int> { ["sign"] = 2 } }.Apply);
+        Adder model = new();
+        EpochResult last = model.Fit(mixed, loss, 30, new DataLoader(data, 50), new AdamW(0.02f), quiet: true)[^1];
+        Assert.True(last.Metrics["sign accuracy"] > 0.9, $"accuracy {last.Metrics["sign accuracy"]}");
+        Check.Close(last.Metrics["sign accuracy"], model.Evaluate(data, loss).Metrics["sign accuracy"], 1e-6);
+    }
+
     /// <summary>The loss is the weighted sum, and outputs without a loss do not count.</summary>
     [Fact]
     public void LossAddsUpWithWeights() {
