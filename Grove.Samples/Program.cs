@@ -1,1 +1,40 @@
-﻿Console.WriteLine("Hello, World!");
+﻿using Grove.Samples;
+
+// Run with: dotnet run -c Release --project Grove.Samples -- <name> [arguments]
+Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
+    ["spirals"] = ("                       small network on made-up points (seconds)", _ => SpiralSample.Run()),
+    ["mnist"] = ("[data folder] [epochs]   CNN on handwritten digits (downloads 12 MB once)", ImageSamples.Mnist),
+    ["short"] = ("[data folder]           the same in five lines, saved and loaded again without code", ShortSample.Run),
+    ["images"] = ("<folder> [size] [epochs] [top|last|path] CNN on your own images, one folder per class", ImageSamples.OwnImages),
+    ["finetune"] = ("<folder> [epochs] [size] [top|last|path] [networks|all] pretrained networks on your own images (downloads 15 to 102 MB once)", PretrainedSamples.FineTune),
+    ["segment"] = ("[epochs] [size] [photos] [masks] marks objects pixel by pixel (downloads 54 and 47 MB once)", SegmentationSample.Run),
+    ["detect"] = ("[epochs] [size] [photos] [YOLO files] [classes] finds objects and draws boxes (downloads 54 and 47 MB once)", DetectionSample.Run),
+    ["sounds"] = ("[epochs] [speaker or folder] sorts sounds into classes (downloads 16 MB once)", AudioSamples.RunSounds),
+    ["speech"] = ("[epochs] [speaker] reads spoken numbers as text (downloads 16 MB once)", AudioSamples.RunSpeech),
+    ["chat"] = ("[folder] [number type] [question] talks to a small language model (downloads 271 MB once)", ChatSamples.RunChat),
+    ["chat-finetune"] = ("[epochs] [number type] teaches the language model new facts with LoRA (downloads 271 MB once)", ChatSamples.RunFinetune),
+    ["recognize"] = ("[network|all] <image> ... names what is in photos (downloads 15 to 102 MB once)", PretrainedSamples.Recognize),
+    ["table"] = ("[csv or tsv] [column]    predicts a column of a raw table with gaps, dates and texts", TableSample.Run),
+    ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
+    ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
+    ["order"] = ("[data folder] [epochs]   a photo and a table row in, two answers out", SeveralInputsSample.Run),
+    ["match"] = ("[data folder] [epochs]   finds the right description for a picture, also for new ones, in mixed number types", MatchSample.Run),
+    ["search"] = ("[data folder] [runs]     finds good settings by trying many, with a report", SearchSample.Run),
+    ["gpu"] = ("[data folder] [epochs]   the same training on the CPU and on the graphics chip (downloads 170 MB once)", GraphicsSample.Run),
+    ["grokking"] = ("[epochs] [report file]  small network that learns by heart first and understands later", GrokkingSample.Run),
+    ["gpt"] = ("[text file] [epochs]     small language model that writes letter by letter", GptSample.Run)
+};
+if (args.Length is 0 || !samples.TryGetValue(args[0], out (string Help, Action<string[]> Run) sample)) {
+    Console.WriteLine("Samples:");
+    foreach ((string name, (string help, _)) in samples) {
+        Console.WriteLine($"  {name,-9} {help}");
+    }
+    return 1;
+}
+try {
+    sample.Run(args[1..]);
+    return 0;
+} catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or HttpRequestException) {
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

@@ -10,4 +10,15 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />
+    <ProjectReference Include="..\Grove.Metrics\Grove.Metrics.csproj" />
+    <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
+    <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Grove.Models.Tests" />
+  </ItemGroup>
+
 </Project>

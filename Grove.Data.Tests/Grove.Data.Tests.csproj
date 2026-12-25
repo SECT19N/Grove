@@ -24,4 +24,8 @@
     <ProjectReference Include="../Grove.Data/Grove.Data.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Images/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

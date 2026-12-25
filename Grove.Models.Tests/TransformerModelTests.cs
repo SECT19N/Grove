@@ -1,0 +1,193 @@
+using Grove.Nn;
+using Grove.Optim;
+
+namespace Grove.Models.Tests;
+
+/// <summary>Tests for the transformers and the models that make new samples.</summary>
+public class TransformerModelTests {
+    static readonly TransformerOptions Small = new() { Features = 32, Heads = 4, Layers = 2, MaxLength = 16 };
+
+    static float Train(Module model, Optimizer optimizer, int steps, Func<Tensor> loss) {
+        float last = 0;
+        for (int i = 0; i < steps; i++) {
+            Tensor value = loss();
+            model.ZeroGrad();
+            value.Backward();
+            optimizer.Step(model.Parameters());
+            last = value.Item();
+        }
+        return last;
+    }
+
+    static Tensor RandomIds(Random random, int low, int high, params int[] shape)
+        => Tensor.FromArray([.. Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(_ => (float) random.Next(low, high))], shape);
+
+    /// <summary>Layers with shared weights calculate the same as separate layers with equal weights, and each shared weight collects the gradients of all its uses.</summary>
+    /// <param name="distinct">Layers with weights of their own.</param>
+    /// <param name="order">Which of them runs at each place.</param>
+    [Theory]
+    [InlineData(1, new[] { 0, 0, 0, 0 }), InlineData(2, new[] { 0, 0, 1, 1 }), InlineData(3, new[] { 0, 0, 1, 2 })]
+    public void SharedLayersMatchEqualSeparateLayers(int distinct, int[] order) {
+        Tensor ids = Check.Of([1, 2, 3, 4, 5, 6], 2, 3);
+        Tensor.Seed(3);
+        Gpt shared = new(10, Small with { Layers = 4, DistinctLayers = distinct }, modern: true), separate = new(10, Small with { Layers = 4 }, modern: true);
+        shared.Build(ids);
+        separate.Build(ids);
+        Dictionary<string, Parameter> own = shared.NamedParameters().ToDictionary(entry => entry.Name, entry => entry.Value);
+        string Source(string name) => name.StartsWith("layer") ? $"layer{order[name[5] - '0']}{name[6..]}" : name;
+        foreach ((string name, Parameter value) in separate.NamedParameters()) {
+            value.Value = own[Source(name)].Value.Detach();
+        }
+        Assert.Equal(4, shared.LayerCount);
+        Assert.Equal(distinct, shared.NamedParameters().Where(entry => entry.Name.StartsWith("layer")).Select(entry => entry.Name.Split('.')[0]).Distinct().Count());
+        Tensor output = shared.Forward(ids), expected = separate.Forward(ids);
+        Check.Close(expected.ToArray(), output);
+        output.Square().Mean().Backward();
+        expected.Square().Mean().Backward();
+        foreach (IGrouping<string, (string Name, Parameter Value)> uses in separate.NamedParameters().GroupBy(entry => Source(entry.Name))) {
+            Check.Close(uses.Select(entry => entry.Value.Grad).Aggregate((sum, next) => sum + next).ToArray(), own[uses.Key].Grad);
+        }
+    }
+
+    /// <summary>Every transformer can share its layers, and learns with them.</summary>
+    [Fact]
+    public void AllTransformersCanShareLayers() {
+        TransformerOptions options = Small with { Layers = 3, DistinctLayers = 1 };
+        Tensor ids = Check.Of([1, 2, 3, 4, 5, 6], 2, 3);
+        int Count(Module model, Tensor sample) {
+            model.Build(sample);
+            return model.Parameters().Sum(parameter => parameter.Shape.Aggregate(1, (product, size) => product * size));
+        }
+        Assert.Equal(Count(new Bert(10, Small with { Layers = 1 }), ids), Count(new Bert(10, options), ids));
+        Assert.Equal(Count(new Seq2Seq(10, 2, Small with { Layers = 1 }), ids), Count(new Seq2Seq(10, 2, options), ids));
+        Tensor images = Tensor.Randn(2, 3, 8, 8);
+        Assert.Equal(Count(new VisionTransformer(3, 4, Small with { Layers = 1 }), images), Count(new VisionTransformer(3, 4, options), images));
+        foreach (int wrong in new[] { 0, 4, -1 }) {
+            Assert.Throws<ArgumentException>(() => new Gpt(10, options with { DistinctLayers = wrong }));
+        }
+        Gpt model = new(10, options, modern: true);
+        Tensor wanted = Check.Of([2, 3, 4, 5, 6, 7], 2, 3);
+        float loss = Train(model, new AdamW(0.003f), 60, () => Losses.MaskedCrossEntropy(model.Forward(ids), wanted));
+        Assert.True(loss < 0.1, $"loss {loss}");
+    }
+
+    /// <summary>A GPT learns to count upward, and later tokens never change earlier scores.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void GptLearnsToCount(bool modern) {
+        Tensor.Seed(1);
+        Random random = new(1);
+        Gpt model = new(10, Small, modern);
+        Tensor Rows(Tensor starts, int shift) {
+            float[] first = starts.ToArray();
+            return Tensor.FromArray([.. first.SelectMany(start => Enumerable.Range(0, 8).Select(i => (start + i + shift) % 10))], first.Length, 8);
+        }
+        float loss = Train(model, new AdamW(0.003f), 120, () => {
+            Tensor starts = RandomIds(random, 0, 10, 16);
+            return Losses.MaskedCrossEntropy(model.Forward(Rows(starts, 0)), Rows(starts, 1));
+        });
+        Assert.True(loss < 0.1, $"loss {loss}");
+        Tensor one = Check.Of([1, 2, 3, 4], 1, 4), other = Check.Of([1, 2, 3, 9], 1, 4);
+        Check.Close(model.Forward(one).Slice(1, 0, 3).ToArray(), model.Forward(other).Slice(1, 0, 3));
+        Assert.Throws<ArgumentException>(() => model.Forward(Tensor.Zeros(1, 17)));
+    }
+
+    /// <summary>Padding changes nothing, and the classifier learns from it.</summary>
+    [Fact]
+    public void BertIgnoresPadding() {
+        Tensor.Seed(2);
+        Bert model = new(20, Small);
+        float[] alone = model.Encode(Check.Of([5, 6, 7], 1, 3)).ToArray();
+        Check.Close(alone, model.Encode(Check.Of([5, 6, 7, 0, 0], 1, 5)).Slice(1, 0, 3));
+        Assert.Equal([1, 3, 20], model.Forward(Check.Of([5, 6, 7], 1, 3)).Shape);
+
+        // The class is whether token 7 appears anywhere.
+        Random random = new(2);
+        TextClassifier classifier = new(model, 2, dropout: 0);
+        float loss = Train(classifier, new AdamW(0.002f), 150, () => {
+            Tensor input = RandomIds(random, 0, 12, 32, 6);
+            Tensor text = Tensor.Where(input.Eq(7), Tensor.Full(8, 1), input).Slice(1, 0, 5);
+            Tensor label = RandomIds(random, 0, 2, 32);
+            Tensor last = Tensor.Where(label, Tensor.Full(7, 1), Tensor.Full(9, 1)).Unsqueeze(1);
+            return Losses.MaskedCrossEntropy(classifier.Forward(Tensor.Cat(1, text, last)), label);
+        });
+        Assert.True(loss < 0.1, $"loss {loss}");
+    }
+
+    /// <summary>A vision transformer learns which half of the image is bright.</summary>
+    [Fact]
+    public void VisionTransformerLearns() {
+        Tensor.Seed(3);
+        Random random = new(3);
+        VisionTransformer model = new(2, patchSize: 4, Small);
+        float loss = Train(model, new AdamW(0.002f), 60, () => {
+            Tensor label = RandomIds(random, 0, 2, 16);
+            Tensor bright = label.Reshape(16, 1, 1, 1) + Tensor.Zeros(16, 1, 4, 8);
+            return Losses.MaskedCrossEntropy(model.Forward(Tensor.Cat(2, bright, 1f - bright) + 0.3f * Tensor.Randn(16, 1, 8, 8)), label);
+        });
+        Assert.True(loss < 0.1, $"loss {loss}");
+    }
+
+    /// <summary>A sequence model learns to reverse, which needs attention to the source.</summary>
+    [Fact]
+    public void Seq2SeqLearnsToReverse() {
+        Tensor.Seed(4);
+        Random random = new(4);
+        Seq2Seq model = new(10, sourceLength: 5, Small with { Layers = 1 });
+        float loss = Train(model, new AdamW(0.005f), 250, () => {
+            (Tensor Input, Tensor Target)[] samples = [.. Enumerable.Range(0, 32).Select(_ => {
+                int[] source = [.. Enumerable.Range(0, random.Next(1, 6)).Select(_ => random.Next(3, 10))];
+                return model.CreateSample(source, [.. source.Reverse()], 6, startId: 1, endId: 2);
+            })];
+            return Losses.MaskedCrossEntropy(model.Forward(Tensor.Stack(0, [.. samples.Select(sample => sample.Input)])), Tensor.Stack(0, [.. samples.Select(sample => sample.Target)]));
+        });
+        Assert.True(loss < 0.15, $"loss {loss}");
+        Assert.Throws<ArgumentException>(() => model.CreateSample([1, 1, 1, 1, 1, 1], [], 6, 1, 2));
+    }
+
+    /// <summary>A GAN moves its samples toward the real ones.</summary>
+    [Fact]
+    public void GanFindsTheData() {
+        Tensor.Seed(5);
+        Gan model = new(Networks.Mlp([32], 2), Networks.Mlp([32], 1, () => new LeakyRelu(0.2f)), codeSize: 4);
+        AdamW generator = new(0.002f), discriminator = new(0.002f);
+        for (int i = 0; i < 500; i++) {
+            Tensor real = 0.3f * Tensor.Randn(64, 2) + Check.Of([2, -1], 1, 2);
+            model.TrainStep(real, generator, discriminator);
+        }
+        float[] center = model.Sample(500).Mean(0).ToArray();
+        Assert.True(MathF.Abs(center[0] - 2) < 0.6 && MathF.Abs(center[1] + 1) < 0.6, $"center {center[0]}, {center[1]}");
+    }
+
+    /// <summary>For data from a known normal distribution the perfect model is a formula. All samplers must then give that distribution back.</summary>
+    [Theory]
+    [InlineData(false, null, 0.0), InlineData(false, null, 1.0), InlineData(true, null, 1.0), InlineData(true, 100, 0.0)]
+    public void DiffusionSamplersAreExact(bool cosine, int? steps, double noise) {
+        Tensor.Seed(6);
+        const float Center = 0.5f, Spread = 0.2f;
+        Diffusion? process = null;
+        process = new Diffusion((noisy, times) => {
+            float kept = (float) process!.AlphaBar[(int) times.ToArray()[0]];
+            return MathF.Sqrt(1 - kept) * (noisy - MathF.Sqrt(kept) * Center) / (kept * Spread * Spread + 1 - kept);
+        }, 500, cosine);
+        Tensor samples = process.Sample([4000, 1], steps, noise, clip: false);
+        float mean = samples.Mean().Item(), deviation = MathF.Sqrt((samples - mean).Square().Mean().Item());
+        Assert.True(MathF.Abs(mean - Center) < 0.02 && MathF.Abs(deviation - Spread) < 0.02, $"mean {mean}, deviation {deviation}");
+    }
+
+    /// <summary>A diffusion model learns two points, and works on images too.</summary>
+    [Fact]
+    public void DiffusionLearns() {
+        Tensor.Seed(7);
+        Random random = new(7);
+        TimeConditioned model = new(Networks.Mlp([64, 64], 1));
+        Diffusion process = new(model.Forward, 50);
+        Train(model, new AdamW(0.003f), 800, () => process.Loss(RandomIds(random, 0, 2, 128, 1) * 1.6f - 0.8f, random));
+        float[] samples = process.Sample([300, 1]).ToArray();
+        Assert.True(samples.Count(value => MathF.Abs(MathF.Abs(value) - 0.8f) < 0.2f) > 240, "most samples should be near -0.8 or 0.8");
+        Assert.InRange(samples.Count(value => value > 0), 80, 220);
+
+        TimeConditioned images = new(new UNet(3, filters: 4, depth: 1), 4);
+        Assert.Equal([2, 3, 8, 8], new Diffusion(images.Forward, 5).Sample([2, 3, 8, 8], noise: 1).Shape);
+    }
+}

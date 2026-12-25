@@ -6,4 +6,12 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Grove.Backends.OpenCl" />
+    <InternalsVisibleTo Include="Grove.Backends.OpenCl.Tests" />
+    <InternalsVisibleTo Include="Grove.IO" />
+    <InternalsVisibleTo Include="Grove.Nn" />
+    <InternalsVisibleTo Include="Grove.Optim" />
+  </ItemGroup>
+
 </Project>

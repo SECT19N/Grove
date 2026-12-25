@@ -1,0 +1,137 @@
+using Grove.Core;
+using Grove.Models;
+
+namespace Grove.Generate;
+
+/// <summary>How new tokens are chosen and when to stop.</summary>
+public sealed record GenerationOptions {
+    /// <summary>Largest number of new tokens.</summary>
+    public int MaxTokens { get; init; } = 100;
+
+    /// <summary>Higher is more random. 0 always takes the best token.</summary>
+    public float Temperature { get; init; } = 1;
+
+    /// <summary>Choose only from this many best tokens. 0 allows all.</summary>
+    public int TopK { get; init; }
+
+    /// <summary>Choose only from the best tokens up to this total probability.</summary>
+    public float TopP { get; init; } = 1;
+
+    /// <summary>Above 1 makes tokens that already appeared less likely.</summary>
+    public float RepetitionPenalty { get; init; } = 1;
+
+    /// <summary>Tokens that end the text. They are not returned.</summary>
+    public IReadOnlyCollection<int> StopTokens { get; init; } = [];
+
+    /// <summary>Keep keys and values of earlier tokens. Turning it off gives the same text, only slower.</summary>
+    public bool UseCache { get; init; } = true;
+}
+
+/// <summary>Writes text with a trained language model.</summary>
+public static class Generator {
+    /// <summary>Continues a text.</summary>
+    /// <param name="model">Trained model.</param>
+    /// <param name="prompt">Token ids to continue. At least one.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="options">How to choose tokens, or null for the defaults.</param>
+    /// <returns>The new tokens.</returns>
+    public static int[] Generate(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions? options = null) => [.. Stream(model, prompt, random, options)];
+
+    /// <summary>Continues a text and gives each token as soon as it is chosen.</summary>
+    /// <param name="model">Trained model.</param>
+    /// <param name="prompt">Token ids to continue. At least one.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="options">How to choose tokens, or null for the defaults.</param>
+    /// <returns>The new tokens, one by one.</returns>
+    public static IEnumerable<int> Stream(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions? options = null) {
+        ModelReader.CheckPrompt(prompt);
+        return Run(model, prompt, random, options ?? new GenerationOptions());
+    }
+
+    /// <summary>Changes the scores of tokens that already appeared.</summary>
+    /// <param name="logits">Score of each token. Changed in place.</param>
+    /// <param name="tokens">Tokens so far.</param>
+    /// <param name="penalty">Above 1 makes them less likely.</param>
+    public static void PenalizeRepetition(float[] logits, IEnumerable<int> tokens, float penalty) {
+        foreach (int token in tokens.Distinct()) {
+            logits[token] = logits[token] > 0 ? logits[token] / penalty : logits[token] * penalty;
+        }
+    }
+
+    private static IEnumerable<int> Run(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions options) {
+        List<int> tokens = [.. prompt];
+        ModelReader reader = new(model, options.UseCache);
+        for (int i = 0; i < options.MaxTokens; i++) {
+            float[] logits = reader.Read(tokens, 1)[0];
+            if (options.RepetitionPenalty is not 1) {
+                PenalizeRepetition(logits, tokens, options.RepetitionPenalty);
+            }
+            int token = Sampling.Sample(logits, random, options.Temperature, options.TopK, options.TopP);
+            if (options.StopTokens.Contains(token)) {
+                yield break;
+            }
+            tokens.Add(token);
+            yield return token;
+        }
+    }
+}
+
+/// <summary>Feeds a growing token list to a model and runs only what is new.</summary>
+sealed class ModelReader {
+    private readonly Gpt model;
+    private readonly KvCache[]? caches;
+    private int start;                      // tokens before this no longer fit in the model
+    private int read;                       // tokens before this are in the caches
+
+    /// <summary>Creates the reader.</summary>
+    /// <param name="model">Model to run.</param>
+    /// <param name="useCache">Keep keys and values between calls.</param>
+    public ModelReader(Gpt model, bool useCache = true) {
+        this.model = model;
+        caches = useCache ? [.. Enumerable.Range(0, model.LayerCount).Select(_ => new KvCache())] : null;
+    }
+
+    /// <summary>Refuses an empty prompt.</summary>
+    /// <param name="prompt">Token ids.</param>
+    public static void CheckPrompt(IReadOnlyList<int> prompt) {
+        if (prompt.Count is 0) {
+            throw new ArgumentException("The prompt needs at least one token, for example a start token.", nameof(prompt));
+        }
+    }
+
+    /// <summary>Scores for the tokens after the last ones.</summary>
+    /// <param name="tokens">The whole list. Apart from <see cref="Forget"/>, it may only grow between calls.</param>
+    /// <param name="count">Number of positions wanted, counted from the end.</param>
+    /// <returns>One row of scores for each position.</returns>
+    public float[][] Read(List<int> tokens, int count) {
+        if (tokens.Count - start > model.MaxLength) {
+            // Keep the newer half. Dropping one token at a time would mean starting over at every step.
+            start = tokens.Count - Math.Max(count, model.MaxLength / 2);
+            Forget(0);
+        }
+        int first = caches is null ? start : Math.Max(read, start);
+        float[] ids = [.. tokens.Skip(first).Select(token => (float) token)];
+        bool wasTraining = model.IsTraining;
+        model.SetTraining(false);
+        try {
+            using IDisposable pause = Autograd.NoGrad();
+            float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches, count).ToArray();
+            read = tokens.Count;
+            return [.. Enumerable.Range(0, count).Select(row => logits[(row * model.VocabularySize)..((row + 1) * model.VocabularySize)])];
+        } finally {
+            model.SetTraining(wasTraining);
+        }
+    }
+
+    /// <summary>Takes back the last tokens.</summary>
+    /// <param name="count">Number of tokens at the start of the list that stay.</param>
+    public void Forget(int count) {
+        if (count >= read) {
+            return;
+        }
+        read = count;
+        foreach (KvCache cache in caches ?? []) {
+            cache.Truncate(Math.Max(0, count - start));
+        }
+    }
+}

@@ -1,10 +1,16 @@
 namespace Grove.Metrics;
 
+/// <summary>Scores for speech recognition and synthesis.</summary>
 public static class SpeechMetrics {
     /// <summary>Edit distance.</summary>
+    /// <param name="source">Sequence to change.</param>
+    /// <param name="target">Sequence to reach.</param>
+    /// <returns>Number of edits needed.</returns>
     public static int Levenshtein<T>(IReadOnlyList<T> source, IReadOnlyList<T> target) {
-        var previousRow = new int[target.Count + 1]; var currentRow = new int[target.Count + 1];
-        for (int j = 0; j <= target.Count; j++) previousRow[j] = j;
+        int[] previousRow = new int[target.Count + 1]; int[] currentRow = new int[target.Count + 1];
+        for (int j = 0; j <= target.Count; j++) {
+            previousRow[j] = j;
+        }
         for (int i = 1; i <= source.Count; i++) {
             currentRow[0] = i;
             for (int j = 1; j <= target.Count; j++) {
@@ -16,16 +22,27 @@ public static class SpeechMetrics {
         return previousRow[target.Count];
     }
 
+    /// <summary>Word error rate.</summary>
+    /// <param name="hypothesis">Recognized text.</param>
+    /// <param name="reference">Correct text.</param>
+    /// <returns>Word error rate.</returns>
     public static double Wer(string hypothesis, string reference) {
-        var hypothesisWords = hypothesis.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var referenceWords = reference.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] hypothesisWords = hypothesis.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] referenceWords = reference.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return (double) Levenshtein(hypothesisWords, referenceWords) / referenceWords.Length;
     }
 
+    /// <summary>Character error rate.</summary>
+    /// <param name="hypothesis">Recognized text.</param>
+    /// <param name="reference">Correct text.</param>
+    /// <returns>Character error rate.</returns>
     public static double Cer(string hypothesis, string reference)
         => (double) Levenshtein(hypothesis.ToCharArray(), reference.ToCharArray()) / reference.Length;
 
     /// <summary>Mel-cepstral distortion over aligned frames [frames, coefficients]. Column 0 is left out.</summary>
+    /// <param name="reference">Correct coefficients.</param>
+    /// <param name="predicted">Generated coefficients.</param>
+    /// <returns>Distortion in decibels.</returns>
     public static double Mcd(float[,] reference, float[,] predicted) {
         int frameCount = reference.GetLength(0), coefficientCount = reference.GetLength(1);
         double total = 0;

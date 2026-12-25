@@ -2,41 +2,120 @@ using Grove.Core;
 
 namespace Grove.Nn;
 
+/// <summary>Normalization functions.</summary>
 public static class Norms {
-    /// <summary>input [batch, channels, height, width]; scale, shift, runningMean, runningVariance are [1, channels, 1, 1].</summary>
+    /// <summary>Normalizes each channel over the batch.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="scale">Learned multiplier per channel.</param>
+    /// <param name="shift">Learned offset per channel.</param>
+    /// <param name="runningMean">Running mean, updated in training.</param>
+    /// <param name="runningVariance">Running variance, updated in training.</param>
+    /// <param name="training">True while training, false for evaluation.</param>
+    /// <param name="momentum">Share of the new batch in the running statistics.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
     public static Tensor BatchNorm2d(Tensor input, Tensor scale, Tensor shift, ref Tensor runningMean, ref Tensor runningVariance,
                                      bool training, float momentum = 0.1f, float epsilon = 1e-5f) {
-        Tensor mean, variance;
-        if (training) {
-            mean = input.Mean(0, true).Mean(2, true).Mean(3, true);
-            variance = (input - mean).Square().Mean(0, true).Mean(2, true).Mean(3, true);
-            int count = input.Size(0) * input.Size(2) * input.Size(3);
-            runningMean = (1 - momentum) * runningMean + momentum * mean.Detach();
-            runningVariance = (1 - momentum) * runningVariance + momentum * variance.Detach() * ((float) count / (count - 1));
-        } else { mean = runningMean; variance = runningVariance; }
-        return scale * (input - mean) / (variance + epsilon).Sqrt() + shift;
+        return BatchNorm(input, scale, shift, ref runningMean, ref runningVariance, training, momentum, epsilon);
     }
 
     /// <summary>Normalizes each token over its last dimension.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="scale">Learned multiplier.</param>
+    /// <param name="shift">Learned offset.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
     public static Tensor LayerNorm(Tensor input, Tensor scale, Tensor shift, float epsilon = 1e-5f) {
-        var mean = input.Mean(-1, keepDim: true);
-        var variance = (input - mean).Square().Mean(-1, keepDim: true);
+        Tensor mean = input.Mean(-1, keepDim: true);
+        Tensor variance = (input - mean).Square().Mean(-1, keepDim: true);
         return scale * (input - mean) / (variance + epsilon).Sqrt() + shift;
     }
 
+    /// <summary>Divides by the root mean square over the last dimension.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="scale">Learned multiplier.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
     public static Tensor RmsNorm(Tensor input, Tensor scale, float epsilon = 1e-6f)
         => scale * input / (input.Square().Mean(-1, keepDim: true) + epsilon).Sqrt();
 
-    /// <summary>scale, shift are [1, channels, 1, 1].</summary>
+    /// <summary>Normalizes groups of channels within each sample.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="groups">Number of channel groups.</param>
+    /// <param name="scale">Learned multiplier per channel.</param>
+    /// <param name="shift">Learned offset per channel.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
     public static Tensor GroupNorm(Tensor input, int groups, Tensor scale, Tensor shift, float epsilon = 1e-5f) {
-        int batch = input.Size(0), channels = input.Size(1), height = input.Size(2), width = input.Size(3);
-        var grouped = input.Reshape(batch, groups, -1);
-        var mean = grouped.Mean(-1, keepDim: true);
-        var variance = (grouped - mean).Square().Mean(-1, keepDim: true);
-        var normalized = ((grouped - mean) / (variance + epsilon).Sqrt()).Reshape(batch, channels, height, width);
+        int batch = input.Size(0);
+        Tensor grouped = input.Reshape(batch, groups, -1);
+        Tensor mean = grouped.Mean(-1, keepDim: true);
+        Tensor variance = (grouped - mean).Square().Mean(-1, keepDim: true);
+        Tensor normalized = ((grouped - mean) / (variance + epsilon).Sqrt()).Reshape(input.Shape);
         return scale * normalized + shift;
     }
 
+    /// <summary>Normalizes each channel of each sample on its own.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="scale">Learned multiplier per channel.</param>
+    /// <param name="shift">Learned offset per channel.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
     public static Tensor InstanceNorm(Tensor input, Tensor scale, Tensor shift, float epsilon = 1e-5f)
         => GroupNorm(input, input.Size(1), scale, shift, epsilon);
+
+    /// <summary>Normalizes each channel over the batch and every other dimension.</summary>
+    /// <param name="input">Tensor shaped [batch, channels, ...].</param>
+    /// <param name="scale">Learned multiplier, broadcast against the input.</param>
+    /// <param name="shift">Learned offset, broadcast against the input.</param>
+    /// <param name="runningMean">Mean used outside training. Updated during training.</param>
+    /// <param name="runningVariance">Variance used outside training. Updated during training.</param>
+    /// <param name="training">Use the statistics of this batch.</param>
+    /// <param name="momentum">Share of this batch in the running statistics.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <returns>The normalized tensor.</returns>
+    public static Tensor BatchNorm(Tensor input, Tensor scale, Tensor shift, ref Tensor runningMean, ref Tensor runningVariance,
+                                   bool training, float momentum = 0.1f, float epsilon = 1e-5f) {
+        if (!training) {
+            return (input - runningMean) * (scale / (runningVariance + epsilon).Sqrt()) + shift;      // the small tensors first, which is much faster
+        }
+        (Tensor output, Tensor mean, Tensor variance) = Tensor.NormalizeBatch(input, scale, shift, epsilon);
+        int count = input.Size(0);
+        for (int dim = 2; dim < input.Rank; dim++) {
+            count *= input.Size(dim);
+        }
+        float unbiasedCorrection = count > 1 ? (float) count / (count - 1) : 1f;
+        runningMean = (1 - momentum) * runningMean + momentum * mean;
+        runningVariance = (1 - momentum) * runningVariance + momentum * variance * unbiasedCorrection;
+        return output;
+    }
+
+    /// <summary>Splits each output's weights into a direction and a learned length.</summary>
+    /// <param name="direction">Weights shaped [outputs, inputs].</param>
+    /// <param name="magnitude">Length of each output's weights, shaped [outputs, 1].</param>
+    /// <returns>The rebuilt weights.</returns>
+    public static Tensor WeightNorm(Tensor direction, Tensor magnitude)
+        => magnitude * direction / direction.Square().Sum(1, keepDim: true).Sqrt();
+
+    /// <summary>Divides the weights by their largest singular value, found by power iteration.</summary>
+    /// <param name="weights">Weights shaped [outputs, ...].</param>
+    /// <param name="iterations">Number of power iteration steps.</param>
+    /// <returns>The rescaled weights.</returns>
+    public static Tensor SpectralNorm(Tensor weights, int iterations = 1) {
+        Tensor matrix = weights.Reshape(weights.Size(0), -1);
+        Tensor frozen = matrix.Detach();
+        Tensor left = UnitLength(Tensor.Randn(matrix.Size(0), 1));
+        Tensor right = UnitLength(frozen.T.MatMul(left));
+        for (int iteration = 0; iteration < iterations; iteration++) {
+            left = UnitLength(frozen.MatMul(right));
+            right = UnitLength(frozen.T.MatMul(left));
+        }
+        Tensor largest = left.T.MatMul(matrix).MatMul(right).Sum();
+        return weights / largest;
+    }
+
+    /// <summary>Scales a vector to length 1.</summary>
+    /// <param name="vector">Vector to scale.</param>
+    /// <returns>The scaled vector.</returns>
+    static Tensor UnitLength(Tensor vector) => vector / (vector.Square().Sum().Sqrt() + 1e-12f);
 }

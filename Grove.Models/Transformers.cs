@@ -1,0 +1,345 @@
+using Grove.Core;
+using Grove.Nn;
+
+namespace Grove.Models;
+
+/// <summary>Sizes of a transformer.</summary>
+public sealed record TransformerOptions {
+    /// <summary>Size of each token vector. Must divide by the number of heads.</summary>
+    public int Features { get; init; } = 128;
+
+    /// <summary>Number of attention heads.</summary>
+    public int Heads { get; init; } = 4;
+
+    /// <summary>Number of layers.</summary>
+    public int Layers { get; init; } = 4;
+
+    /// <summary>Longest sequence.</summary>
+    public int MaxLength { get; init; } = 256;
+
+    /// <summary>Chance of dropping each value while training.</summary>
+    public float Dropout { get; init; }
+
+    /// <summary>Hidden size of the feed-forward blocks, or null for the default.</summary>
+    public int? HiddenSize { get; init; }
+
+    /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/>.</summary>
+    public float RotaryBase { get; init; } = 10000;
+
+    /// <summary>Small number that keeps the norms of a <see cref="Gpt"/> from dividing by zero, or null for their default.</summary>
+    public float? NormEpsilon { get; init; }
+
+    /// <summary>Add learned offsets to the queries, keys and values of a <see cref="Gpt"/>, as Qwen 2 does.</summary>
+    public bool QueryBias { get; init; }
+
+    /// <summary>Give a <see cref="Gpt"/> a table of its own for writing tokens, instead of using the one for reading.</summary>
+    public bool SeparateOutput { get; init; }
+
+    /// <summary>How many layers have weights of their own, or null for all of them. With fewer, neighbouring layers use the same weights: 1 runs a single layer again and again.
+    /// This saves memory and shrinks the file, but not the time for a step.</summary>
+    public int? DistinctLayers { get; init; }
+}
+
+/// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
+public sealed class Gpt : Module {
+    private readonly Parameter table;
+    private readonly Parameter output;
+    private readonly PositionalEmbedding? positions;
+    private readonly Dropout dropout;
+    private readonly TransformerEncoderLayer[] layers;
+    private readonly Module norm;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="vocabularySize">Number of token ids.</param>
+    /// <param name="options">Sizes, or null for a small model.</param>
+    /// <param name="modern">Build it like Llama, with rotary positions, RMS norm and SwiGLU, instead of like GPT-2.</param>
+    /// <param name="keyValueHeads">Number of key and value heads, or null for the same as the query heads.</param>
+    public Gpt(int vocabularySize, TransformerOptions? options = null, bool modern = false, int? keyValueHeads = null) {
+        Remember(new { vocabularySize, options, modern, keyValueHeads });
+        options ??= new TransformerOptions();
+        VocabularySize = vocabularySize;
+        MaxLength = options.MaxLength;
+        table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
+        output = options.SeparateOutput ? AddParameter("output", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f)) : table;
+        positions = modern ? null : AddChild(new PositionalEmbedding(MaxLength), "positions");
+        dropout = AddChild(new Dropout(options.Dropout), "dropout");
+        layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
+                                                                                            gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
+                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}"));
+        norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
+    }
+
+    /// <summary>Number of token ids.</summary>
+    public int VocabularySize { get; }
+
+    /// <summary>Longest sequence.</summary>
+    public int MaxLength { get; }
+
+    /// <summary>Whether it has a table of its own for writing tokens.</summary>
+    public bool HasSeparateOutput => output != table;
+
+    /// <summary>Number of layers, which is also the number of caches it needs.</summary>
+    public int LayerCount => layers.Length;
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) => Run(input, null, null);
+
+    /// <summary>Continues a sequence whose earlier tokens are in the caches.</summary>
+    /// <param name="input">New token ids, [batch, time].</param>
+    /// <param name="caches">One cache per layer, or null to run without.</param>
+    /// <param name="last">Give scores only for this many positions at the end, or null for all. With a large vocabulary this saves much time and memory.</param>
+    /// <returns>Scores for the token after each new one.</returns>
+    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last = null) => Observe(input, () => Run(input, caches, last));
+
+    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last) {
+        if (caches is not null && caches.Count != layers.Length) {
+            throw new ArgumentException($"The model needs {layers.Length} caches, not {caches.Count}.", nameof(caches));
+        }
+        int past = caches is { Count: > 0 } ? caches[0].Length : 0;
+        TransformerParts.CheckLength(past + input.Size(1), MaxLength);
+        Tensor hidden = table.Lookup(input);
+        hidden = dropout.Forward(positions?.Forward(hidden, past) ?? hidden);
+        for (int i = 0; i < layers.Length; i++) {
+            hidden = layers[i].Forward(hidden, null, caches?[i]);
+        }
+        if (last < hidden.Size(1)) {
+            hidden = hidden.Slice(1, hidden.Size(1) - last.Value, hidden.Size(1));
+        }
+        return output.Multiply(norm.Forward(hidden));        // usually the same table reads and writes tokens
+    }
+}
+
+/// <summary>Model that sees the whole text at once. Train it to guess hidden tokens, then use its vectors for other tasks.</summary>
+public sealed class Bert : Module {
+    private readonly int paddingId;
+    private readonly int maxLength;
+    private readonly Parameter table;
+    private readonly Parameter segmentTable;
+    private readonly PositionalEmbedding positions;
+    private readonly Dropout dropout;
+    private readonly TransformerEncoderLayer[] layers;
+    private readonly LayerNorm norm;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="vocabularySize">Number of token ids.</param>
+    /// <param name="options">Sizes, or null for a small model.</param>
+    /// <param name="paddingId">Token id that is ignored everywhere.</param>
+    public Bert(int vocabularySize, TransformerOptions? options = null, int paddingId = 0) {
+        Remember(new { vocabularySize, options, paddingId });
+        options ??= new TransformerOptions();
+        this.paddingId = paddingId;
+        maxLength = options.MaxLength;
+        table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
+        segmentTable = AddParameter("segments", Initializers.Normal([2, options.Features], 0, 0.02f));
+        positions = AddChild(new PositionalEmbedding(maxLength), "positions");
+        dropout = AddChild(new Dropout(options.Dropout), "dropout");
+        layers = TransformerParts.Encoder(options, AddChild);
+        norm = AddChild(new LayerNorm(), "norm");
+    }
+
+    /// <summary>Scores for every token at every position. Train them with TokenTransforms.MaskForTraining and <see cref="CrossEntropyLoss"/>.</summary>
+    /// <param name="input">Token ids, [batch, time].</param>
+    /// <returns>Scores shaped [batch, time, vocabulary].</returns>
+    protected override Tensor Run(Tensor input) => table.Multiply(Encode(input));
+
+    /// <summary>Finds a vector for each token that depends on the whole text.</summary>
+    /// <param name="input">Token ids, [batch, time].</param>
+    /// <param name="segments">0 for tokens of the first text and 1 for the second, shaped like the input. Null means all 0.</param>
+    /// <returns>Vectors shaped [batch, time, features].</returns>
+    public Tensor Encode(Tensor input, Tensor? segments = null) {
+        TransformerParts.CheckLength(input.Size(1), maxLength);
+        Tensor hidden = table.Lookup(input) + segmentTable.Lookup(segments ?? Tensor.Zeros(input.Shape));
+        hidden = dropout.Forward(positions.Forward(hidden));
+        Tensor mask = Attention.PaddingMask(Keep(input));
+        foreach (TransformerEncoderLayer layer in layers) {
+            hidden = layer.Forward(hidden, mask);
+        }
+        return norm.Forward(hidden);
+    }
+
+    /// <summary>1 for real tokens and 0 for padding.</summary>
+    /// <param name="input">Token ids.</param>
+    /// <returns>A mask shaped like the input.</returns>
+    internal Tensor Keep(Tensor input) => 1f - input.Eq(paddingId);
+}
+
+/// <summary>Puts a whole text into a class, using the average of its token vectors.</summary>
+public sealed class TextClassifier : Module {
+    private readonly Bert encoder;
+    private readonly Dropout dropout;
+    private readonly Dense head;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="encoder">New or already trained text model.</param>
+    /// <param name="classCount">Number of classes.</param>
+    /// <param name="dropout">Chance of dropping each value before the last layer.</param>
+    public TextClassifier(Bert encoder, int classCount, float dropout = 0.1f) {
+        Remember(new { encoder, classCount, dropout });
+        this.encoder = AddChild(encoder, "encoder");
+        this.dropout = AddChild(new Dropout(dropout), "dropout");
+        head = AddChild(new Dense(classCount), "head");
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input)
+        => head.Forward(dropout.Forward(Bridges.MaskedMeanOverTime(encoder.Encode(input), encoder.Keep(input))));
+}
+
+/// <summary>Image classifier that treats square patches as tokens. All images must have the same size.</summary>
+public sealed class VisionTransformer : Module {
+    private readonly PatchEmbedding patches;
+    private readonly PositionalEmbedding positions;
+    private readonly Dropout dropout;
+    private readonly TransformerEncoderLayer[] layers;
+    private readonly LayerNorm norm;
+    private readonly Dense head;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    /// <param name="patchSize">Side of each patch. Height and width must divide by it.</param>
+    /// <param name="options">Sizes, or null for a small model. The maximum length is the largest number of patches.</param>
+    public VisionTransformer(int classCount, int patchSize, TransformerOptions? options = null) {
+        Remember(new { classCount, patchSize, options });
+        options ??= new TransformerOptions();
+        patches = AddChild(new PatchEmbedding(patchSize, options.Features), "patches");
+        positions = AddChild(new PositionalEmbedding(options.MaxLength), "positions");
+        dropout = AddChild(new Dropout(options.Dropout), "dropout");
+        layers = TransformerParts.Encoder(options, AddChild);
+        norm = AddChild(new LayerNorm(), "norm");
+        head = AddChild(new Dense(classCount), "head");
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) {
+        Tensor hidden = dropout.Forward(positions.Forward(patches.Forward(input)));
+        foreach (TransformerEncoderLayer layer in layers) {
+            hidden = layer.Forward(hidden);
+        }
+        return head.Forward(norm.Forward(hidden).Mean(1));
+    }
+}
+
+/// <summary>Turns one sequence into another, for example a translation.</summary>
+public sealed class Seq2Seq : Module {
+    private readonly int sourceLength;
+    private readonly int paddingId;
+    private readonly Parameter table;
+    private readonly PositionalEmbedding sourcePositions;
+    private readonly PositionalEmbedding targetPositions;
+    private readonly Dropout dropout;
+    private readonly TransformerEncoderLayer[] encoder;
+    private readonly TransformerDecoderLayer[] decoder;
+    private readonly LayerNorm encoderNorm;
+    private readonly LayerNorm decoderNorm;
+
+    /// <summary>Creates the network.</summary>
+    /// <param name="vocabularySize">Number of token ids, shared by both sides.</param>
+    /// <param name="sourceLength">Length that source sequences are padded to in training samples.</param>
+    /// <param name="options">Sizes, or null for a small model. Encoder and decoder both get this many layers.</param>
+    /// <param name="paddingId">Token id that is ignored in the source.</param>
+    public Seq2Seq(int vocabularySize, int sourceLength, TransformerOptions? options = null, int paddingId = 0) {
+        Remember(new { vocabularySize, sourceLength, options, paddingId });
+        options ??= new TransformerOptions();
+        this.sourceLength = sourceLength;
+        this.paddingId = paddingId;
+        table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
+        sourcePositions = AddChild(new PositionalEmbedding(options.MaxLength), "sourcePositions");
+        targetPositions = AddChild(new PositionalEmbedding(options.MaxLength), "targetPositions");
+        dropout = AddChild(new Dropout(options.Dropout), "dropout");
+        encoder = TransformerParts.Encoder(options, AddChild);
+        decoder = TransformerParts.Layers(options, i => AddChild(new TransformerDecoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"decoder{i}"));
+        encoderNorm = AddChild(new LayerNorm(), "encoderNorm");
+        decoderNorm = AddChild(new LayerNorm(), "decoderNorm");
+    }
+
+    /// <summary>Runs on samples made by <see cref="CreateSample"/>, so the normal trainer can be used.</summary>
+    /// <param name="input">Source and target ids side by side, [batch, sourceLength + targetTime].</param>
+    /// <returns>Scores shaped [batch, targetTime, vocabulary].</returns>
+    protected override Tensor Run(Tensor input)
+        => Decode(input.Slice(1, sourceLength, input.Size(1)), Encode(input.Slice(1, 0, sourceLength)), input.Slice(1, 0, sourceLength));
+
+    /// <summary>Reads the source.</summary>
+    /// <param name="source">Token ids, [batch, sourceTime].</param>
+    /// <returns>Vectors shaped [batch, sourceTime, features].</returns>
+    public Tensor Encode(Tensor source) {
+        Tensor hidden = dropout.Forward(sourcePositions.Forward(table.Lookup(source)));
+        foreach (TransformerEncoderLayer layer in encoder) {
+            hidden = layer.Forward(hidden, SourceMask(source));
+        }
+        return encoderNorm.Forward(hidden);
+    }
+
+    /// <summary>Predicts the next target tokens.</summary>
+    /// <param name="target">Target ids so far, starting with a start token, [batch, targetTime].</param>
+    /// <param name="encoded">Result of <see cref="Encode"/>.</param>
+    /// <param name="source">Source ids, to skip their padding.</param>
+    /// <returns>Scores shaped [batch, targetTime, vocabulary].</returns>
+    public Tensor Decode(Tensor target, Tensor encoded, Tensor source) {
+        Tensor hidden = dropout.Forward(targetPositions.Forward(table.Lookup(target)));
+        foreach (TransformerDecoderLayer layer in decoder) {
+            hidden = layer.Forward(hidden, encoded, SourceMask(source));
+        }
+        return table.Multiply(decoderNorm.Forward(hidden));
+    }
+
+    /// <summary>Makes input and target for one pair of sequences.</summary>
+    /// <param name="source">Source ids.</param>
+    /// <param name="target">Target ids without start and end.</param>
+    /// <param name="targetLength">Length to pad targets to. Must have room for one more token.</param>
+    /// <param name="startId">Token before the target.</param>
+    /// <param name="endId">Token after the target.</param>
+    /// <returns>Input for <see cref="Forward"/>, and the wanted next tokens with -100 for padding, which cross-entropy skips.</returns>
+    public (Tensor Input, Tensor Target) CreateSample(int[] source, int[] target, int targetLength, int startId, int endId) {
+        if (source.Length is 0 || source.Length > sourceLength || target.Length >= targetLength) {
+            throw new ArgumentException($"The source must have 1 to {sourceLength} tokens and the target at most {targetLength - 1}, got {source.Length} and {target.Length}.");
+        }
+        float[] input = new float[sourceLength + targetLength], wanted = new float[targetLength];
+        Array.Fill(input, paddingId);
+        Array.Fill(wanted, -100);
+        Array.Copy(source, input, source.Length);
+        input[sourceLength] = startId;
+        for (int i = 0; i < target.Length; i++) {
+            input[sourceLength + i + 1] = target[i];
+            wanted[i] = target[i];
+        }
+        wanted[target.Length] = endId;
+        return (Tensor.FromArray(input, input.Length), Tensor.FromArray(wanted, targetLength));
+    }
+
+    private Tensor SourceMask(Tensor source) => Attention.PaddingMask(1f - source.Eq(paddingId));
+}
+
+/// <summary>Parts shared by the transformers.</summary>
+static class TransformerParts {
+    /// <summary>Creates layers that see the whole sequence.</summary>
+    /// <param name="options">Sizes.</param>
+    /// <param name="register">Adds each layer to the model.</param>
+    /// <returns>The layers.</returns>
+    public static TransformerEncoderLayer[] Encoder(TransformerOptions options, Func<TransformerEncoderLayer, string?, TransformerEncoderLayer> register)
+        => Layers(options, i => register(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"layer{i}"));
+
+    /// <summary>Creates a stack of layers in the order in which they run. Layers that share their weights are the same object.</summary>
+    /// <param name="options">Sizes.</param>
+    /// <param name="create">Creates a layer with weights of its own and adds it to the model.</param>
+    /// <returns>As many entries as the stack has layers.</returns>
+    public static TLayer[] Layers<TLayer>(TransformerOptions options, Func<int, TLayer> create) {
+        int count = options.Layers, distinct = options.DistinctLayers ?? count;
+        if (distinct > count || distinct < 1 && count > 0) {
+            throw new ArgumentException($"{nameof(TransformerOptions.DistinctLayers)} must be between 1 and the number of layers ({count}), not {distinct}.", nameof(options));
+        }
+        TLayer[] own = new TLayer[distinct];
+        for (int i = 0; i < distinct; i++) {
+            own[i] = create(i);
+        }
+        return [.. Enumerable.Range(0, count).Select(i => own[(int) ((long) i * distinct / count)])];
+    }
+
+    /// <summary>Explains when a sequence is too long.</summary>
+    /// <param name="length">Its length.</param>
+    /// <param name="maxLength">Longest allowed length.</param>
+    public static void CheckLength(int length, int maxLength) {
+        if (length > maxLength) {
+            throw new ArgumentException($"The sequence has {length} tokens, but the model was made for at most {maxLength}.", nameof(length));
+        }
+    }
+}

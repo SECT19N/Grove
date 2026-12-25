@@ -1,131 +1,210 @@
 namespace Grove.Nn.Tests;
 
+/// <summary>Tests for stateless layer math.</summary>
 public class LayerTests {
+    /// <summary>Weighted sum plus bias.</summary>
     [Fact]
     public void Dense()
         => Check.Close([1, 1], [12], Layers.Dense(Check.Of([1, 2], 1, 2), Check.Of([3, 4], 1, 2), Check.Of([1], 1)));
 
+    /// <summary>Rows are looked up by id.</summary>
     [Fact]
     public void Embedding()
         => Check.Close([1, 2, 2], [3, 4, 1, 2], Layers.Embedding(Check.Of([1, 0], 1, 2), Check.Of([1, 2, 3, 4], 2, 2)));
 
+    /// <summary>Averages over all positions.</summary>
     [Fact]
     public void GlobalAvgPool()
         => Check.Close([1, 1], [2.5f], Layers.GlobalAvgPool(Check.Of([1, 2, 3, 4], 1, 1, 2, 2)));
 
+    /// <summary>A lone node only transforms itself.</summary>
     [Fact]
     public void GcnOfOneIsolatedNodeIsReluOfLinear()
         => Check.Close([1, 1], [6], Graph.GcnLayer(Tensor.Zeros(1, 1), Check.Of([2], 1, 1), Check.Of([3], 1, 1)));
 }
 
+/// <summary>Tests for activation functions.</summary>
 public class ActivationTests {
+    /// <summary>Sample input shared by the tests.</summary>
+    /// <returns>The tensor.</returns>
     static Tensor MakeInput() => Check.Of([-1, 0, 2], 3);
 
+    /// <summary>ReLU values.</summary>
     [Fact] public void Relu() => Check.Close([0, 0, 2], Activations.Relu(MakeInput()));
+
+    /// <summary>Leaky ReLU values.</summary>
     [Fact] public void LeakyRelu() => Check.Close([-0.1f, 0, 2], Activations.LeakyRelu(MakeInput(), 0.1f));
+
+    /// <summary>GELU values.</summary>
     [Fact] public void Gelu() => Check.Close([-0.158655f, 0, 1.954500f], Activations.Gelu(MakeInput()));
+
+    /// <summary>The tanh form of GELU.</summary>
     [Fact] public void GeluTanh() => Check.Close([-0.158808f, 0, 1.954598f], Activations.GeluTanh(MakeInput()), 1e-3);
+
+    /// <summary>SiLU values.</summary>
     [Fact] public void Silu() => Check.Close([-0.268941f, 0, 1.761594f], Activations.Silu(MakeInput()));
+
+    /// <summary>Sigmoid values.</summary>
     [Fact] public void Sigmoid() => Check.Close([0.268941f, 0.5f, 0.880797f], Activations.Sigmoid(MakeInput()));
+
+    /// <summary>Tanh values.</summary>
     [Fact] public void Tanh() => Check.Close([-0.761594f, 0, 0.964028f], Activations.Tanh(MakeInput()));
 
+    /// <summary>Large logits stay finite.</summary>
     [Fact] public void SoftmaxDoesNotOverflow() => Check.Close([0.5f, 0.5f], Activations.Softmax(Check.Of([1000, 1000], 2)));
+
+    /// <summary>Log-probabilities.</summary>
     [Fact] public void LogSoftmax() => Check.Close([-0.693147f, -0.693147f], Activations.LogSoftmax(Check.Of([5, 5], 2)));
 
+    /// <summary>The fast way over the last dimension gives the same values and gradients as the single steps, also with masked scores.</summary>
+    /// <param name="size">Number of scores in a row.</param>
+    [Theory]
+    [InlineData(1)] [InlineData(5)] [InlineData(8)] [InlineData(19)] [InlineData(700)]
+    public void SoftmaxMatchesItsSteps(int size) {
+        Tensor.Seed(size);
+        Tensor scores = 3 * Tensor.Randn(40, size), wanted = Tensor.Randn(40, size);
+        if (size > 2) {
+            scores = scores.MaskedFill(Tensor.Arange(size).Eq(1f), float.NegativeInfinity);
+        }
+        Tensor fast = scores.TrackGradient(), turned = scores.T.TrackGradient();
+        Tensor output = Activations.Softmax(fast), other = Activations.Softmax(turned, 0);
+        output.Backward(wanted);
+        other.Backward(wanted.T);
+        Check.Close(other.T.ToArray(), output, 1e-5);
+        Check.Close(turned.Grad!.T.ToArray(), fast.Grad!, 1e-5);
+
+        scores = 3 * Tensor.Randn(40, size);
+        fast = scores.TrackGradient();
+        turned = scores.T.TrackGradient();
+        output = Activations.LogSoftmax(fast);
+        other = Activations.LogSoftmax(turned, 0);
+        output.Backward(wanted);
+        other.Backward(wanted.T);
+        Check.Close(other.T.ToArray(), output, 1e-4);
+        Check.Close(turned.Grad!.T.ToArray(), fast.Grad!, 1e-4);
+    }
+
+    /// <summary>Gradient of softmax.</summary>
     [Fact]
     public void SoftmaxBackward()
         => Check.Close([0.25f, -0.25f], Activations.SoftmaxBackward(Check.Of([0.5f, 0.5f], 2), Check.Of([1, 0], 2)));
 }
 
+/// <summary>Tests for normalization functions.</summary>
 public class NormTests {
+    /// <summary>Sample input shared by the tests.</summary>
+    /// <returns>The tensor.</returns>
     static Tensor MakeInput() => Check.Of([1, 3], 1, 2, 1, 1);
 
+    /// <summary>Layer normalization.</summary>
     [Fact]
     public void LayerNorm()
         => Check.Close([-1, 1], Norms.LayerNorm(Check.Of([1, 3], 1, 2), Tensor.Ones(2), Tensor.Zeros(2)));
 
+    /// <summary>Root mean square normalization.</summary>
     [Fact]
     public void RmsNorm()
         => Check.Close([0.848528f, 1.131371f], Norms.RmsNorm(Check.Of([3, 4], 1, 2), Tensor.Ones(2)));
 
+    /// <summary>Group normalization.</summary>
     [Fact]
     public void GroupNorm()
         => Check.Close([-1, 1], Norms.GroupNorm(MakeInput(), 1, Tensor.Ones(1, 2, 1, 1), Tensor.Zeros(1, 2, 1, 1)));
 
+    /// <summary>One value minus its own mean is 0.</summary>
     [Fact]
     public void InstanceNormOfOnePixelIsZero()
         => Check.Close([0, 0], Norms.InstanceNorm(MakeInput(), Tensor.Ones(1, 2, 1, 1), Tensor.Zeros(1, 2, 1, 1)));
 
+    /// <summary>Training moves the running statistics.</summary>
     [Fact]
     public void BatchNormTrainingUpdatesRunningStats() {
-        var input = Check.Of([1, 3], 2, 1, 1, 1);
-        var mean = Tensor.Zeros(1, 1, 1, 1); var variance = Tensor.Ones(1, 1, 1, 1);
-        var output = Norms.BatchNorm2d(input, Tensor.Ones(1, 1, 1, 1), Tensor.Zeros(1, 1, 1, 1), ref mean, ref variance, training: true);
+        Tensor input = Check.Of([1, 3], 2, 1, 1, 1);
+        Tensor mean = Tensor.Zeros(1, 1, 1, 1); Tensor variance = Tensor.Ones(1, 1, 1, 1);
+        Tensor output = Norms.BatchNorm2d(input, Tensor.Ones(1, 1, 1, 1), Tensor.Zeros(1, 1, 1, 1), ref mean, ref variance, training: true);
         Check.Close([-1, 1], output);
         Check.Close([0.2f], mean);
         Check.Close([1.1f], variance);
     }
 
+    /// <summary>Evaluation uses the stored statistics.</summary>
     [Fact]
     public void BatchNormEvalUsesRunningStats() {
-        var mean = Check.Of([1], 1, 1, 1, 1); var variance = Check.Of([4], 1, 1, 1, 1);
-        var output = Norms.BatchNorm2d(Check.Of([5], 1, 1, 1, 1), Tensor.Ones(1, 1, 1, 1), Tensor.Zeros(1, 1, 1, 1),
+        Tensor mean = Check.Of([1], 1, 1, 1, 1); Tensor variance = Check.Of([4], 1, 1, 1, 1);
+        Tensor output = Norms.BatchNorm2d(Check.Of([5], 1, 1, 1, 1), Tensor.Ones(1, 1, 1, 1), Tensor.Zeros(1, 1, 1, 1),
                                   ref mean, ref variance, training: false);
         Check.Close([2], output);
     }
 }
 
+/// <summary>Tests for dropout.</summary>
 public class RegularizationTests {
+    /// <summary>Evaluation leaves the input unchanged.</summary>
     [Fact]
     public void DropoutIsIdentityInEval() {
-        var input = Tensor.Ones(4);
+        Tensor input = Tensor.Ones(4);
         Assert.Same(input, Regularization.Dropout(input, 0.5f, training: false));
     }
 
+    /// <summary>Kept values are scaled up.</summary>
     [Fact]
     public void DropoutScalesKeptValues() {
-        var output = Regularization.Dropout(Tensor.Ones(10_000), 0.5f, training: true).ToArray();
-        Assert.All(output, value => Assert.True(value == 0 || value == 2));
+        float[] output = Regularization.Dropout(Tensor.Ones(10_000), 0.5f, training: true).ToArray();
+        Assert.All(output, value => Assert.True(value is 0 or 2));
         Check.Close(1, output.Average(), 0.06);
     }
 
+    /// <summary>A sample is kept or dropped as a whole.</summary>
     [Fact]
     public void DropPathDropsWholeSamples() {
-        var output = Regularization.DropPath(Tensor.Ones(64, 3), 0.5f, training: true).ToArray();
-        for (int sample = 0; sample < 64; sample++) Assert.True(output[3 * sample] == output[3 * sample + 1] && output[3 * sample] == output[3 * sample + 2]);
+        float[] output = Regularization.DropPath(Tensor.Ones(64, 3), 0.5f, training: true).ToArray();
+        for (int sample = 0; sample < 64; sample++) {
+            Assert.True(output[3 * sample] == output[3 * sample + 1] && output[3 * sample] == output[3 * sample + 2]);
+        }
     }
 }
 
+/// <summary>Tests for recurrent cells.</summary>
 public class RecurrentTests {
+    /// <summary>A matrix of zeros.</summary>
+    /// <returns>The tensor.</returns>
+    /// <param name="rows">Number of rows.</param>
+    /// <param name="columns">Number of columns.</param>
     static Tensor Zeros(int rows, int columns) => Tensor.Zeros(rows, columns);
 
+    /// <summary>One plain recurrent step.</summary>
     [Fact]
     public void RnnCell() {
-        var hidden = Recurrent.RnnCell(Check.Of([1], 1, 1), Zeros(1, 1), Check.Of([1], 1, 1), Tensor.Zeros(1), Zeros(1, 1), Tensor.Zeros(1));
+        Tensor hidden = Recurrent.RnnCell(Check.Of([1], 1, 1), Zeros(1, 1), Check.Of([1], 1, 1), Tensor.Zeros(1), Zeros(1, 1), Tensor.Zeros(1));
         Check.Close([0.761594f], hidden);
     }
 
+    /// <summary>Gates at one half keep half the cell.</summary>
     [Fact]
     public void LstmCellWithZeroWeightsHalvesTheCell() {
-        var (hidden, columns) = Recurrent.LstmCell(Zeros(1, 1), Zeros(1, 1), Check.Of([2], 1, 1), Zeros(4, 1), Zeros(4, 1), Tensor.Zeros(4));
+        (Tensor? hidden, Tensor? columns) = Recurrent.LstmCell(Zeros(1, 1), Zeros(1, 1), Check.Of([2], 1, 1), Zeros(4, 1), Zeros(4, 1), Tensor.Zeros(4));
         Check.Close([1], columns);
         Check.Close([0.380797f], hidden);
     }
 
+    /// <summary>Gates at one half keep half the state.</summary>
     [Fact]
     public void GruCellWithZeroWeightsHalvesTheState() {
-        var hidden = Recurrent.GruCell(Zeros(1, 1), Check.Of([2], 1, 1), Zeros(3, 1), Tensor.Zeros(3), Zeros(3, 1), Tensor.Zeros(3));
+        Tensor hidden = Recurrent.GruCell(Zeros(1, 1), Check.Of([2], 1, 1), Zeros(3, 1), Tensor.Zeros(3), Zeros(3, 1), Tensor.Zeros(3));
         Check.Close([1], hidden);
     }
 }
 
+/// <summary>Tests for attention.</summary>
 public class AttentionTests {
+    /// <summary>Equal scores give the average value.</summary>
     [Fact]
     public void EqualScoresAverageTheValues() {
-        var output = Attention.ScaledDotProduct(Tensor.Zeros(1, 2), Tensor.Zeros(2, 2), Check.Of([1, 3, 5, 7], 2, 2));
+        Tensor output = Attention.ScaledDotProduct(Tensor.Zeros(1, 2), Tensor.Zeros(2, 2), Check.Of([1, 3, 5, 7], 2, 2));
         Check.Close([1, 2], [3, 5], output);
     }
 
+    /// <summary>Later positions are blocked.</summary>
     [Fact]
     public void CausalMask() {
         float blocked = float.NegativeInfinity;
@@ -133,169 +212,205 @@ public class AttentionTests {
         Check.Close([3, 3], [0, blocked, blocked, 0, 0, blocked, blocked, 0, 0], Attention.CausalMask(3, window: 2));
     }
 
+    /// <summary>The output has the shape of the input.</summary>
+    /// <param name="groups">Number of key and value heads.</param>
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(4)]
     public void MultiHeadKeepsShape(int groups) {
-        var input = Tensor.Randn(2, 3, 8);
-        var output = Attention.MultiHead(input, Tensor.Eye(8), Tensor.Zeros(8, groups * 2), Tensor.Zeros(8, groups * 2), Tensor.Eye(8),
+        Tensor input = Tensor.Randn(2, 3, 8);
+        Tensor output = Attention.MultiHead(input, Tensor.Eye(8), Tensor.Zeros(8, groups * 2), Tensor.Zeros(8, groups * 2), Tensor.Eye(8),
                                     queryHeads: 4, keyValueHeads: groups);
-        Assert.Equal(new[] { 2, 3, 8 }, output.Shape);
+        Assert.Equal([2, 3, 8], output.Shape);
     }
 
+    /// <summary>Reading keys in blocks gives the same result.</summary>
+    /// <param name="blockSize">Number of keys read at a time.</param>
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(5)]
     public void OnlineSoftmaxMatchesPlainAttention(int blockSize) {
-        var queries = Check.Of([1, 0, 0, 1], 2, 2);
-        var keys = Check.Of([1, 0, 0, 1, 1, 1, 2, 0, 0, 2], 5, 2);
-        var values = Check.Of([1, 2, 3, 4, 5], 5, 1);
+        Tensor queries = Check.Of([1, 0, 0, 1], 2, 2);
+        Tensor keys = Check.Of([1, 0, 0, 1, 1, 1, 2, 0, 0, 2], 5, 2);
+        Tensor values = Check.Of([1, 2, 3, 4, 5], 5, 1);
         Check.Close(Attention.ScaledDotProduct(queries, keys, values).ToArray(), Attention.OnlineSoftmax(queries, keys, values, blockSize));
     }
 }
 
+/// <summary>Tests for position information.</summary>
 public class PositionTests {
+    /// <summary>Sine and cosine position table.</summary>
     [Fact]
     public void Sinusoidal() {
-        var encoding = Positions.Sinusoidal(2, 4);
+        float[,] encoding = Positions.Sinusoidal(2, 4);
         Check.Close(0, encoding[0, 0]); Check.Close(1, encoding[0, 1]);
         Check.Close(Math.Sin(1), encoding[1, 0]); Check.Close(Math.Cos(1), encoding[1, 1]);
         Check.Close(Math.Sin(0.01), encoding[1, 2]);
     }
 
+    /// <summary>Learned positions are added.</summary>
     [Fact]
     public void AddLearned()
         => Check.Close([1, 1, 2], [11, 22], Positions.AddLearned(Check.Of([1, 2], 1, 1, 2), Check.Of([10, 20, 30, 40], 2, 2)));
 
+    /// <summary>The rotation grows with position.</summary>
     [Fact]
     public void RopeRotatesByPosition() {
-        var output = Positions.Rope(Check.Of([1, 0, 1, 0], 1, 1, 2, 2));
+        Tensor output = Positions.Rope(Check.Of([1, 0, 1, 0], 1, 1, 2, 2));
         Check.Close([1, 0, 0.540302f, 0.841471f], output);
     }
 
+    /// <summary>An offset starts later in the sequence.</summary>
     [Fact]
     public void RopeOffsetShiftsPositions()
         => Check.Close([0.540302f, 0.841471f], Positions.Rope(Check.Of([1, 0], 1, 1, 1, 2), offset: 1));
 
+    /// <summary>Farther positions get a larger penalty.</summary>
     [Fact]
     public void AlibiPenalizesByDistance() {
-        var bias = Positions.AlibiBias(2, 2);
-        Assert.Equal(new[] { 2, 2, 2 }, bias.Shape);
+        Tensor bias = Positions.AlibiBias(2, 2);
+        Assert.Equal([2, 2, 2], bias.Shape);
         Check.Close([0, 0.0625f, -0.0625f, 0, 0, 0.00390625f, -0.00390625f, 0], bias);
     }
 }
 
+/// <summary>Tests for state space and related models.</summary>
 public class SequenceModelTests {
+    /// <summary>Without decay the state adds up.</summary>
     [Fact]
     public void SelectiveScanAccumulatesWithZeroDecay() {
-        var output = SequenceModels.SelectiveScan(new float[,] { { 1 }, { 1 } }, new float[,] { { 1 }, { 1 } },
+        float[,] output = SequenceModels.SelectiveScan(new float[,] { { 1 }, { 1 } }, new float[,] { { 1 }, { 1 } },
             new float[,] { { 0 } }, new float[,] { { 1 }, { 1 } }, new float[,] { { 1 }, { 1 } }, [0]);
         Check.Close(1, output[0, 0]); Check.Close(2, output[1, 0]);
     }
 
+    /// <summary>The result is a weighted average of past values.</summary>
     [Fact] public void WkvIsAWeightedAverage() => Check.Close([2, 3], SequenceModels.Wkv([0, 0], [2, 4], decay: 0, currentBonus: 0));
 
+    /// <summary>Older tokens count less.</summary>
     [Fact]
     public void RetentionDecaysPastTokens() {
-        var one = Tensor.Ones(2, 1);
+        Tensor one = Tensor.Ones(2, 1);
         Check.Close([2, 1], [1, 1.5f], SequenceModels.Retention(one, one, one, 0.5f));
     }
 
+    /// <summary>One matrix memory step.</summary>
     [Fact]
     public void MlstmStep() {
-        var (memory, normalizer, hidden) = SequenceModels.MlstmStep(Tensor.Zeros(1, 1), Tensor.Zeros(1, 1),
+        (Tensor? memory, Tensor? normalizer, Tensor? hidden) = SequenceModels.MlstmStep(Tensor.Zeros(1, 1), Tensor.Zeros(1, 1),
             Check.Of([1], 1, 1), Check.Of([2], 1, 1), Check.Of([3], 1, 1), inputGate: 1, forgetGate: 0.5f, Tensor.Ones(1, 1));
         Check.Close([6], memory); Check.Close([2], normalizer); Check.Close([3], hidden);
     }
 }
 
+/// <summary>Tests for mixture of experts and blocks.</summary>
 public class ExpertAndBlockTests {
     static readonly Func<Tensor, Tensor> Same = input => input, Twice = input => input * 2;
 
+    /// <summary>An even router gives the expected balance loss.</summary>
     [Fact]
     public void MoeWithOneExpertPerTokenAndEvenRouter() {
-        var (output, auxiliaryLoss) = Experts.MoE(Tensor.Ones(2, 2), Tensor.Zeros(2, 2), [Same, Same], topCount: 1);
+        (Tensor? output, Tensor? auxiliaryLoss) = Experts.MoE(Tensor.Ones(2, 2), Tensor.Zeros(2, 2), [Same, Same], topCount: 1);
         Check.Close([2, 2], [1, 1, 1, 1], output);
         Check.Close(0.01, auxiliaryLoss.Item());
     }
 
+    /// <summary>The input is added to the layer output.</summary>
     [Fact] public void Residual() => Check.Close([3], Blocks.Residual(Tensor.Ones(1), Twice));
 
+    /// <summary>The feed-forward variants.</summary>
     [Fact]
     public void FeedForwards() {
-        var input = Check.Of([1], 1, 1); var weights = Tensor.Ones(1, 1);
+        Tensor input = Check.Of([1], 1, 1); Tensor weights = Tensor.Ones(1, 1);
         Check.Close([0.841345f], Blocks.Mlp(input, weights, weights));
         Check.Close([0.731059f], Blocks.SwiGlu(input, weights, weights, weights));
         Check.Close([0.841345f], Blocks.GeGlu(input, weights, weights, weights));
     }
 
+    /// <summary>Attention then feed-forward, each with a residual.</summary>
     [Fact] public void EncoderLayer() => Check.Close([6], Blocks.EncoderLayer(Tensor.Ones(1), Same, Twice, Same, Same));
 
+    /// <summary>Self-attention, cross-attention and feed-forward.</summary>
     [Fact]
     public void DecoderLayer()
         => Check.Close([10], Blocks.DecoderLayer(Tensor.Ones(1), Tensor.Full(3, 1), Same, (hidden, context) => context, Same, Same, Same, Same));
 
+    /// <summary>Convolution, norm and activation.</summary>
     [Fact] public void ConvBlock() => Check.Close([0], Blocks.ConvBlock(Tensor.Ones(1), Twice, input => -input));
 
+    /// <summary>Two convolutions with a shortcut.</summary>
     [Fact]
     public void ResBlock() {
         Check.Close([2], Blocks.ResBlock(Tensor.Ones(1), Same, Same, Same, Same));
         Check.Close([3], Blocks.ResBlock(Tensor.Ones(1), Same, Same, Same, Same, Twice));
     }
 
+    /// <summary>Each channel is rescaled.</summary>
     [Fact]
     public void SeBlockScalesChannels()
         => Check.Close([1, 1, 1, 1], [1], Blocks.SeBlock(Check.Of([2], 1, 1, 1, 1), Tensor.Zeros(1, 1), Tensor.Zeros(1, 1)));
 
+    /// <summary>Branches are joined along the channels.</summary>
     [Fact]
     public void InceptionAndUnetConcatenateChannels() {
-        var input = Tensor.Ones(1, 1);
+        Tensor input = Tensor.Ones(1, 1);
         Check.Close([1, 2], [1, 2], Blocks.Inception(input, Same, Twice));
         Check.Close([1, 2], [2, 1], Blocks.UnetUp(input, input, Twice, Same));
     }
 
+    /// <summary>Order of the conformer parts.</summary>
     [Fact] public void Conformer() => Check.Close([9], Blocks.Conformer(Tensor.Ones(1), Same, Same, Same, Same, Same));
 
+    /// <summary>The gate multiplies the state space output.</summary>
     [Fact]
     public void MambaBlockGatesTheStateSpaceOutput() {
-        var output = Blocks.MambaBlock(Check.Of([1], 1, 1, 1), Check.Of([1, 0], 1, 2), Tensor.Ones(1, 1), Same, Same);
+        Tensor output = Blocks.MambaBlock(Check.Of([1], 1, 1, 1), Check.Of([1, 0], 1, 2), Tensor.Ones(1, 1), Same, Same);
         Check.Close([0], output);
     }
 
+    /// <summary>Zero gates pass the input through.</summary>
     [Fact]
     public void DitBlockWithZeroConditioningIsIdentity() {
-        var output = Blocks.DitBlock(Tensor.Ones(1, 2, 3), Tensor.Zeros(1, 4), context => Tensor.Zeros(1, 18), Same, Same, Same);
+        Tensor output = Blocks.DitBlock(Tensor.Ones(1, 2, 3), Tensor.Zeros(1, 4), context => Tensor.Zeros(1, 18), Same, Same, Same);
         Check.Close([1, 1, 1, 1, 1, 1], output);
     }
 }
 
+/// <summary>Tests for reshaping between data layouts.</summary>
 public class BridgeTests {
+    /// <summary>Sample image shared by the tests.</summary>
+    /// <returns>The tensor.</returns>
     static Tensor Image() => Tensor.Arange(16).Reshape(1, 1, 4, 4);
 
+    /// <summary>An image is cut into patches.</summary>
     [Fact]
     public void Patchify() {
-        var patches = Bridges.Patchify(Image(), 2);
+        Tensor patches = Bridges.Patchify(Image(), 2);
         Check.Close([1, 4, 4], [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15], patches);
     }
 
+    /// <summary>Patches rebuild the image.</summary>
     [Fact]
     public void UnpatchifyInvertsPatchify()
         => Check.Close(Image().ToArray(), Bridges.Unpatchify(Bridges.Patchify(Image(), 2), 1, 4, 4, 2));
 
+    /// <summary>Converting to a sequence and back.</summary>
     [Fact]
     public void SequenceAndImage() {
-        var images = Tensor.Arange(8).Reshape(1, 2, 2, 2);
-        var sequence = Bridges.ToSequence(images);
+        Tensor images = Tensor.Arange(8).Reshape(1, 2, 2, 2);
+        Tensor sequence = Bridges.ToSequence(images);
         Check.Close([1, 4, 2], [0, 4, 1, 5, 2, 6, 3, 7], sequence);
         Check.Close(images.ToArray(), Bridges.ToImage(sequence, 2, 2));
     }
 
+    /// <summary>Padding does not enter the average.</summary>
     [Fact]
     public void MaskedMeanSkipsPadding()
         => Check.Close([1, 1], [2], Bridges.MaskedMeanOverTime(Check.Of([2, 100], 1, 2, 1), Check.Of([1, 0], 1, 2)));
 
+    /// <summary>Two feature sets are combined.</summary>
     [Fact]
     public void Fuse()
         => Check.Close([1, 1], [21], Bridges.Fuse(Check.Of([1], 1, 1), Check.Of([2], 1, 1), Check.Of([1, 10], 2, 1)));

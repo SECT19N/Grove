@@ -7,4 +7,23 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Backends.OpenCl\Grove.Backends.OpenCl.csproj" />
+    <ProjectReference Include="..\Grove.Data\Grove.Data.csproj" />
+    <ProjectReference Include="..\Grove.Diagnostics\Grove.Diagnostics.csproj" />
+    <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />
+    <ProjectReference Include="..\Grove.Metrics\Grove.Metrics.csproj" />
+    <ProjectReference Include="..\Grove.Models\Grove.Models.csproj" />
+    <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
+    <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
+    <ProjectReference Include="..\Grove.Train\Grove.Train.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Grove.Generate\Grove.Generate.csproj" />
+    <ProjectReference Include="..\Grove.Reports\Grove.Reports.csproj" />
+    <ProjectReference Include="..\Grove.Text\Grove.Text.csproj" />
+  </ItemGroup>
+
 </Project>
