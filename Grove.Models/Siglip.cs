@@ -46,6 +46,7 @@ public sealed class Siglip : MultiModule {
     /// <param name="options">Sizes, or null for those of SigLIP 2 Base.</param>
     public Siglip(SiglipOptions? options = null) {
         Options = options ?? new SiglipOptions();
+        Remember(new { options = Options });
         vision = AddChild(new VisionPart(Options), "vision");
         text = AddChild(new TextPart(Options), "text");
     }

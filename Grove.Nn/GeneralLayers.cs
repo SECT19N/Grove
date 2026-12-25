@@ -108,6 +108,7 @@ public sealed class MixtureOfExperts : Module {
     public MixtureOfExperts(int expertCount, int topCount, Func<Module> createExpert) {
         this.topCount = topCount;
         experts = [.. Enumerable.Range(0, expertCount).Select(i => AddChild(createExpert(), $"expert{i}"))];
+        Remember(new { expertCount, topCount, createExpert = experts });
     }
 
     /// <summary>Penalty for using the experts unevenly, from the last run. Add it to the training loss.</summary>
@@ -259,6 +260,7 @@ public sealed class Mamba : Module {
     /// <param name="kernelSize">Tokens seen by the short convolution.</param>
     /// <param name="expansion">How many times wider the inside is.</param>
     public Mamba(int features, int stateSize = 16, int kernelSize = 4, int expansion = 2) {
+        Remember(new { features, stateSize, kernelSize, expansion });
         this.features = features;
         this.stateSize = stateSize;
         this.kernelSize = kernelSize;
@@ -281,4 +283,25 @@ public sealed class Mamba : Module {
             signal => SequenceModels.SelectiveScan(signal, (stepSize.Forward(signal) - 4f).Softplus(), -logDecay.Value.Exp(),
                                                    inputMatrix.Forward(signal), outputMatrix.Forward(signal), passThrough.Value));
     }
+}
+
+/// <summary>Shifts and scales each channel by fixed numbers. As a part of the model, the preparation that a pretrained network needs cannot be forgotten.</summary>
+public sealed class NormalizeChannels : Module {
+    private readonly float[] mean;
+    private readonly float[] deviation;
+    private readonly Tensor offset;
+    private readonly Tensor scale;
+
+    /// <summary>Creates the layer.</summary>
+    /// <param name="mean">Mean of each channel, which is taken away.</param>
+    /// <param name="deviation">Standard deviation of each channel, by which the rest is divided.</param>
+    public NormalizeChannels(float[] mean, float[] deviation) {
+        this.mean = [.. mean];
+        this.deviation = [.. deviation];
+        offset = Tensor.FromArray([.. mean], mean.Length, 1, 1);
+        scale = Tensor.FromArray([.. deviation], deviation.Length, 1, 1);
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor Run(Tensor input) => (input - offset) / scale;
 }

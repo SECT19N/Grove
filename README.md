@@ -7,6 +7,7 @@ A machine learning library in plain C#, with no third-party packages. It covers 
 ```
 dotnet run -c Release --project Grove.Samples -- spirals
 dotnet run -c Release --project Grove.Samples -- mnist
+dotnet run -c Release --project Grove.Samples -- short
 dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
@@ -33,6 +34,22 @@ using Grove.Models;
 Console.WriteLine(Networks.Mlp([8], 3).Forward(Tensor.Randn(2, 4)).Argmax(1).ToArray().Length);
 ```
 
+## The short way
+
+```csharp
+Module model = Networks.Cnn(10);
+model.Fit(training, new CrossEntropyLoss(), epochs: 5, validation: test);          // datasets, or tensors with validationShare: 0.2
+Console.WriteLine(model.Evaluate(test, new CrossEntropyLoss()));
+ModelFile.Save("digits.safetensors", model);                                       // weights and structure in one file
+
+Module loaded = ModelFile.Load("digits.safetensors");                              // no code for the network needed
+Tensor scores = loaded.Predict(images);
+```
+
+`Fit` uses AdamW with a rate that rises and then falls, and shows a progress bar. Everything can be replaced: optimizer, metrics, augmentation, callbacks. `Trainer` below offers more, such as checkpoints and gradient clipping.
+
+`ModelFile` can also keep texts, such as class names: `ModelFile.Save(path, model, notes)` and `ModelFile.Open(path).Notes`.
+
 ## Your own images
 
 Make one folder per class, with JPEG, PNG or BMP files inside.
@@ -57,7 +74,7 @@ Tensor.Seed(1);
 ImageFolder images = new("images");
 Subset<Sample>[] parts = DatasetSplit.Random(images, new Random(1), 0.7, 0.15, 0.15);     // training, validation, test
 
-ITransform augment = new Compose(new RandomResizedCrop(64, 64, SmallestShare: 0.5f), new RandomRandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
+ITransform augment = new Compose(new RandomResizedCrop(64, 64, SmallestShare: 0.5f), new RandomHorizontalFlip(), new ColorJitter(0.2f, 0.2f, 0.2f));
 ITransform plain = new Resize(64, 64);
 DataLoader training = new(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4);
 DataLoader validation = new(parts[1], 32, transform: plain.OnInput(), workers: 4);
@@ -363,6 +380,7 @@ sealed class TwoPaths : Module {
     private readonly Dense head;
 
     public TwoPaths(int classes) {
+        Remember(new { classes });                    // lets ModelFile save the structure
         fine = AddChild(new Conv2D(16, 3, padding: 1));
         coarse = AddChild(new Conv2D(16, 7, padding: 3));
         head = AddChild(new Dense(classes));
@@ -374,6 +392,8 @@ sealed class TwoPaths : Module {
     }
 }
 ```
+
+`ModelFile` makes a model again by calling the constructors with the same settings. It needs `Remember` with all constructor parameters, or private fields with the same names. A `Lambda` and functions of your own cannot be saved.
 
 Layers find out their input size on the first call. Call `model.Build(sample)` when the weights must exist earlier: before `Checkpoint.Load`, and before `Optimizer.SetGroup`.
 

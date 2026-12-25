@@ -84,7 +84,8 @@ public sealed class Rnn : RecurrentLayer {
     /// <param name="units">Size of the hidden state.</param>
     /// <param name="layers">Number of stacked layers.</param>
     /// <param name="bidirectional">Also read the sequence from the end.</param>
-    public Rnn(int units, int layers = 1, bool bidirectional = false) : base(1, units, layers, bidirectional) { }
+    public Rnn(int units, int layers = 1, bool bidirectional = false) : base(1, units, layers, bidirectional) {
+        Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
     private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
@@ -98,7 +99,8 @@ public sealed class Lstm : RecurrentLayer {
     /// <param name="units">Size of the hidden state.</param>
     /// <param name="layers">Number of stacked layers.</param>
     /// <param name="bidirectional">Also read the sequence from the end.</param>
-    public Lstm(int units, int layers = 1, bool bidirectional = false) : base(4, units, layers, bidirectional) { }
+    public Lstm(int units, int layers = 1, bool bidirectional = false) : base(4, units, layers, bidirectional) {
+        Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
     private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,
@@ -115,7 +117,8 @@ public sealed class Gru : RecurrentLayer {
     /// <param name="units">Size of the hidden state.</param>
     /// <param name="layers">Number of stacked layers.</param>
     /// <param name="bidirectional">Also read the sequence from the end.</param>
-    public Gru(int units, int layers = 1, bool bidirectional = false) : base(3, units, layers, bidirectional) { }
+    public Gru(int units, int layers = 1, bool bidirectional = false) : base(3, units, layers, bidirectional) {
+        Remember(new { units, layers, bidirectional }); }
 
     /// <inheritdoc/>
     private protected override Tensor Step(Tensor input, Tensor hidden, ref Tensor cell, Tensor inputWeights, Tensor hiddenWeights,

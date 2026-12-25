@@ -17,6 +17,7 @@ public sealed class LoraLayer : Module {
     /// <param name="rank">Size of the correction. Small numbers such as 8 are usual.</param>
     /// <param name="alpha">Strength of the correction.</param>
     public LoraLayer(Module layer, int rank = 8, float alpha = 16) {
+        Remember(new { layer, rank, alpha });
         this.layer = AddChild(layer, "layer");
         this.rank = rank;
         scale = alpha / rank;
@@ -58,6 +59,7 @@ public sealed class QuantizationAware : Module {
     /// <param name="layer">Layer with a weight called "weights", such as Dense or Conv2D.</param>
     /// <param name="bits">Bits per weight.</param>
     public QuantizationAware(Module layer, int bits = 8) {
+        Remember(new { layer, bits });
         this.layer = AddChild(layer, "layer");
         round = (values, _) => Round(values, bits);
     }
@@ -66,6 +68,7 @@ public sealed class QuantizationAware : Module {
     /// <param name="layer">Layer with a weight called "weights", such as Dense or Conv2D.</param>
     /// <param name="type">The type that <see cref="Compression"/> will use after training.</param>
     public QuantizationAware(Module layer, NumberType type) {
+        Remember(new { layer, type });
         this.layer = AddChild(layer, "layer");
         round = (values, outputsLast) => type is NumberType.Float32 ? values : values + (PackedWeights.Pack(values.Detach(), type, outputsLast).Unpack() - values.Detach());
     }

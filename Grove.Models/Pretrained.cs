@@ -40,11 +40,11 @@ public static class Pretrained {
     /// <summary>Builds the network and fills it from a file with torchvision's names.</summary>
     internal static Sequential ResNet(int[] blocks, bool head, string path, int filters = 64, int classCount = 1000) {
         // The network was trained on colors shifted and scaled like this. As a layer, it cannot be forgotten.
-        Tensor mean = Tensor.FromArray([0.485f, 0.456f, 0.406f], 3, 1, 1), deviation = Tensor.FromArray([0.229f, 0.224f, 0.225f], 3, 1, 1);
+        Module colors = new NormalizeChannels([0.485f, 0.456f, 0.406f], [0.229f, 0.224f, 0.225f]);
         Sequential plain = Networks.ResNet(classCount, blocks, filters, smallImages: false);
         Module[] layers = [.. plain.Children.Select(child => child.Value)];
         const int StemLength = 4;
-        List<(string Name, Module Layer)> parts = [("colors", new Lambda(input => (input - mean) / deviation)), ("stem", new Sequential(layers[..StemLength]))];
+        List<(string Name, Module Layer)> parts = [("colors", colors), ("stem", new Sequential(layers[..StemLength]))];
         int next = StemLength;
         for (int stage = 0; stage < blocks.Length; stage++) {
             parts.Add(($"stage{stage + 1}", new Sequential(layers[next..(next + blocks[stage])])));

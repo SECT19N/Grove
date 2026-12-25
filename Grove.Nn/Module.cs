@@ -20,6 +20,7 @@ public abstract class Module {
     private readonly List<Watcher> watchers = [];
     private readonly List<(string Name, Parameter Target, WeightAdapter Adapter)> adapters = [];
     private bool isFrozen;
+    private int[]? inputShape;
 
     /// <summary>True while training. Dropout and batch norm behave differently then.</summary>
     public bool IsTraining { get; private set; } = true;
@@ -27,13 +28,27 @@ public abstract class Module {
     /// <summary>True after <see cref="Freeze"/>. Batch norm then also keeps its saved averages while training.</summary>
     public bool IsFrozen => isFrozen;
 
+    /// <summary>Shape of the first input it saw, by name. The only input of a plain module is called "input". Empty before the first run.</summary>
+    public virtual IReadOnlyDictionary<string, int[]> InputShapes => inputShape is null ? new Dictionary<string, int[]>() : new Dictionary<string, int[]> { ["input"] = inputShape };
+
+    /// <summary>What <see cref="Remember"/> was told, or null.</summary>
+    internal object? Remembered { get; private set; }
+
+    /// <summary>Keeps the constructor arguments, so that a file can hold the structure of a model. Call it in the constructor of your own layers, such as <c>Remember(new { units, dropout })</c>.
+    /// It is not needed if private fields with the names of the parameters keep the same values.</summary>
+    /// <param name="settings">An object with one property for each constructor parameter, with the same names.</param>
+    protected void Remember(object settings) => Remembered = settings;
+
     /// <summary>The modules directly inside this one, with their names.</summary>
     public IReadOnlyList<(string Name, Module Value)> Children => children;
 
     /// <summary>Runs the module.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <returns>The module output.</returns>
-    public Tensor Forward(Tensor input) => watchers.Count is 0 && adapters.Count is 0 ? Run(input) : Observe(input, () => Run(input));
+    public Tensor Forward(Tensor input) {
+        inputShape ??= input.Shape;
+        return watchers.Count is 0 && adapters.Count is 0 ? Run(input) : Observe(input, () => Run(input));
+    }
 
     /// <summary>The work of the module. Write this for your own layers, and call Forward on the modules inside.</summary>
     /// <param name="input">The tensor to work on.</param>
@@ -45,6 +60,7 @@ public abstract class Module {
     /// <param name="run">The work to do.</param>
     /// <returns>What the function returned.</returns>
     protected Tensor Observe(Tensor input, Func<Tensor> run) {
+        inputShape ??= input.Shape;
         foreach ((_, Parameter target, WeightAdapter adapter) in adapters) {
             Func<Tensor> inner = run;
             run = () => adapter.Run(target, inner);

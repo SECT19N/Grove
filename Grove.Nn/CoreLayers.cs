@@ -166,6 +166,7 @@ public sealed class Repeat : Module {
             blocks[i] = createBlock();
         }
         copies = AddChild(new Sequential(blocks));
+        Remember(new { count, createBlock = blocks });
     }
 
     /// <inheritdoc/>

@@ -121,6 +121,7 @@ public sealed class AttentionPooling : Module {
     /// <param name="activation">Function in the feed-forward block, or null for GELU.</param>
     /// <param name="epsilon">Small number that keeps the norm from dividing by zero.</param>
     public AttentionPooling(int features, int heads, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null, float epsilon = 1e-5f) {
+        Remember(new { features, heads, hiddenSize, activation, epsilon });
         this.features = features;
         attention = AddChild(new MultiHeadAttention(features, heads, useBias: true), "attention");
         norm = AddChild(new LayerNorm(epsilon), "norm");
@@ -151,8 +152,10 @@ public sealed class FeedForward : Module {
     /// <param name="features">Size of the input and output.</param>
     /// <param name="hiddenSize">Size in between, or null for four times the features.</param>
     /// <param name="activation">Function in between, or null for GELU.</param>
-    public FeedForward(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null)
-        => layers = AddChild(new Sequential(new Dense(hiddenSize ?? 4 * features, activation ?? Activations.Gelu), new Dense(features)), "layers");
+    public FeedForward(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null) {
+        Remember(new { features, hiddenSize, activation });
+        layers = AddChild(new Sequential(new Dense(hiddenSize ?? 4 * features, activation ?? Activations.Gelu), new Dense(features)), "layers");
+    }
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => layers.Forward(input);
@@ -207,6 +210,7 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="epsilon">Small number that keeps the norms from dividing by zero, or null for their default. It matters for weights from elsewhere.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
                                    bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null) {
+        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon });
         if (gated && activation is not null) {
             throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
         }
@@ -250,6 +254,7 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="hiddenSize">Hidden size of the feed-forward block, or null for its default.</param>
     /// <param name="dropout">Chance of dropping each value after each part.</param>
     public TransformerDecoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0) {
+        Remember(new { features, heads, hiddenSize, dropout });
         selfAttention = AddChild(new MultiHeadAttention(features, heads, causal: true), "selfAttention");
         crossAttention = AddChild(new MultiHeadAttention(features, heads), "crossAttention");
         feedForward = AddChild(new FeedForward(features, hiddenSize), "feedForward");
@@ -329,6 +334,7 @@ public sealed class PatchEmbedding : Module {
     /// <param name="patchSize">Side of each patch. Height and width must divide by it.</param>
     /// <param name="features">Size of each patch vector.</param>
     public PatchEmbedding(int patchSize, int features) {
+        Remember(new { patchSize, features });
         this.patchSize = patchSize;
         projection = AddChild(new Dense(features), "projection");
     }

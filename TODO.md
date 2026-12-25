@@ -16,11 +16,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 - [ ] `tokenizer.json` files of GPT-2, Llama 3 and Qwen (byte pairs) and of BERT (word pieces).
 
-## Easier API
-
-- [ ] Short form on top of `Trainer`, similar to Keras: `model.Fit(...)`, `model.Evaluate(...)`, `model.Predict(...)` with sensible defaults.
-- [ ] Save the network structure together with the weights, so loading needs no code.
-
 ## Training
 
 - [ ] Mixing batches and packed files for samples with named inputs.

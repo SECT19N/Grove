@@ -4,10 +4,16 @@ namespace Grove.Nn;
 
 /// <summary>A model with several named inputs or outputs, such as a photo and a table row that lead to a price and a class.</summary>
 public abstract class MultiModule : Module {
+    private Dictionary<string, int[]>? inputShapes;
+
+    /// <inheritdoc/>
+    public sealed override IReadOnlyDictionary<string, int[]> InputShapes => inputShapes ?? [];
+
     /// <summary>Runs the model.</summary>
     /// <param name="inputs">Inputs by name.</param>
     /// <returns>Outputs by name.</returns>
     public IReadOnlyDictionary<string, Tensor> Forward(IReadOnlyDictionary<string, Tensor> inputs) {
+        inputShapes ??= inputs.ToDictionary(entry => entry.Key, entry => entry.Value.Shape);
         IReadOnlyDictionary<string, Tensor> outputs = null!;
         Observe(inputs.Values.First(), () => {
             outputs = Run(inputs);

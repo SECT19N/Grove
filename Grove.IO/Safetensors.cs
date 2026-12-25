@@ -95,21 +95,26 @@ public static class Safetensors {
         return Open(path, stored => stored.ToTensor());           // one at a time, so a large file is never in memory twice
     }
 
+    /// <summary>Reads only the extra text, which is fast even for large files.</summary>
+    /// <param name="path">File to read.</param>
+    /// <returns>Texts by name.</returns>
+    public static Dictionary<string, string> LoadMetadata(string path) => Open(path, stored => stored, onlyMetadata: true).Item2;
+
     /// <summary>Reads all numbers in the types of the file.</summary>
     /// <param name="path">File to read.</param>
     /// <returns>Numbers by name, and the extra text.</returns>
     public static (Dictionary<string, StoredArray> Tensors, Dictionary<string, string> Metadata) LoadStored(string path) => Open(path, stored => stored);
 
-    static (Dictionary<string, T>, Dictionary<string, string>) Open<T>(string path, Func<StoredArray, T> convert) {
+    static (Dictionary<string, T>, Dictionary<string, string>) Open<T>(string path, Func<StoredArray, T> convert, bool onlyMetadata = false) {
         using FileStream file = File.OpenRead(path);
         try {
-            return Read(file, convert);
+            return Read(file, convert, onlyMetadata);
         } catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or EndOfStreamException or OverflowException) {
             throw new InvalidDataException($"{path} is not a valid safetensors file: {error.Message}", error);
         }
     }
 
-    static (Dictionary<string, T>, Dictionary<string, string>) Read<T>(FileStream file, Func<StoredArray, T> convert) {
+    static (Dictionary<string, T>, Dictionary<string, string>) Read<T>(FileStream file, Func<StoredArray, T> convert, bool onlyMetadata) {
         byte[] lengthBytes = new byte[8];
         file.ReadExactly(lengthBytes);
         long headerLength = BinaryPrimitives.ReadInt64LittleEndian(lengthBytes), dataStart = 8 + headerLength;
@@ -126,6 +131,9 @@ public static class Safetensors {
                 foreach (JsonProperty text in entry.Value.EnumerateObject()) {
                     metadata[text.Name] = text.Value.GetString() ?? "";
                 }
+                continue;
+            }
+            if (onlyMetadata) {
                 continue;
             }
             int[] shape = [.. entry.Value.GetProperty("shape").EnumerateArray().Select(length => length.GetInt32())];

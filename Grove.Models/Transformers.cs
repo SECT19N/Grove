@@ -38,6 +38,7 @@ public sealed class Gpt : Module {
     /// <param name="modern">Build it like Llama, with rotary positions, RMS norm and SwiGLU, instead of like GPT-2.</param>
     /// <param name="keyValueHeads">Number of key and value heads, or null for the same as the query heads.</param>
     public Gpt(int vocabularySize, TransformerOptions? options = null, bool modern = false, int? keyValueHeads = null) {
+        Remember(new { vocabularySize, options, modern, keyValueHeads });
         options ??= new TransformerOptions();
         VocabularySize = vocabularySize;
         MaxLength = options.MaxLength;
@@ -101,6 +102,7 @@ public sealed class Bert : Module {
     /// <param name="options">Sizes, or null for a small model.</param>
     /// <param name="paddingId">Token id that is ignored everywhere.</param>
     public Bert(int vocabularySize, TransformerOptions? options = null, int paddingId = 0) {
+        Remember(new { vocabularySize, options, paddingId });
         options ??= new TransformerOptions();
         this.paddingId = paddingId;
         maxLength = options.MaxLength;
@@ -149,6 +151,7 @@ public sealed class TextClassifier : Module {
     /// <param name="classCount">Number of classes.</param>
     /// <param name="dropout">Chance of dropping each value before the last layer.</param>
     public TextClassifier(Bert encoder, int classCount, float dropout = 0.1f) {
+        Remember(new { encoder, classCount, dropout });
         this.encoder = AddChild(encoder, "encoder");
         this.dropout = AddChild(new Dropout(dropout), "dropout");
         head = AddChild(new Dense(classCount), "head");
@@ -173,6 +176,7 @@ public sealed class VisionTransformer : Module {
     /// <param name="patchSize">Side of each patch. Height and width must divide by it.</param>
     /// <param name="options">Sizes, or null for a small model. The maximum length is the largest number of patches.</param>
     public VisionTransformer(int classCount, int patchSize, TransformerOptions? options = null) {
+        Remember(new { classCount, patchSize, options });
         options ??= new TransformerOptions();
         patches = AddChild(new PatchEmbedding(patchSize, options.Features), "patches");
         positions = AddChild(new PositionalEmbedding(options.MaxLength), "positions");
@@ -211,6 +215,7 @@ public sealed class Seq2Seq : Module {
     /// <param name="options">Sizes, or null for a small model. Encoder and decoder both get this many layers.</param>
     /// <param name="paddingId">Token id that is ignored in the source.</param>
     public Seq2Seq(int vocabularySize, int sourceLength, TransformerOptions? options = null, int paddingId = 0) {
+        Remember(new { vocabularySize, sourceLength, options, paddingId });
         options ??= new TransformerOptions();
         this.sourceLength = sourceLength;
         this.paddingId = paddingId;

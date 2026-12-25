@@ -81,6 +81,7 @@ public sealed class UNet : Module {
     /// <param name="filters">Channels of the first level. They double at every level.</param>
     /// <param name="depth">How often the image is halved.</param>
     public UNet(int classCount, int filters = 32, int depth = 4) {
+        Remember(new { classCount, filters, depth });
         down = new Module[depth];
         grow = new Module[depth];
         up = new Module[depth];

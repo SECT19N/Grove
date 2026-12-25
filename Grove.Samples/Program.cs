@@ -4,6 +4,7 @@
 Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["spirals"] = ("                       small network on made-up points (seconds)", _ => SpiralSample.Run()),
     ["mnist"] = ("[data folder] [epochs]   CNN on handwritten digits (downloads 12 MB once)", ImageSamples.Mnist),
+    ["short"] = ("[data folder]           the same in five lines, saved and loaded again without code", ShortSample.Run),
     ["images"] = ("<folder> [size] [epochs] [top|last|path] CNN on your own images, one folder per class", ImageSamples.OwnImages),
     ["finetune"] = ("<folder> [epochs] [size] [top|last|path] pretrained ResNet-18 on your own images (downloads 47 MB once)", PretrainedSamples.FineTune),
     ["recognize"] = ("<image> ...           names what is in photos (downloads 47 MB once)", PretrainedSamples.Recognize),
