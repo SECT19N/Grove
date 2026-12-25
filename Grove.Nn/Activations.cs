@@ -46,6 +46,9 @@ public static class Activations {
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <returns>Probabilities that add to 1 along the dimension.</returns>
     public static Tensor Softmax(Tensor input, int dim = -1) {
+        if (IsLast(input, dim)) {
+            return Tensor.SoftmaxOverLast(input, isLogarithm: false);
+        }
         Tensor exponentials = (input - input.Max(dim, keepDim: true).Detach()).Exp();
         return exponentials / exponentials.Sum(dim, keepDim: true);
     }
@@ -54,7 +57,10 @@ public static class Activations {
     /// <param name="input">The tensor to work on.</param>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <returns>Log-probabilities.</returns>
-    public static Tensor LogSoftmax(Tensor input, int dim = -1) => input - MathOps.LogSumExp(input, dim, keepDim: true);
+    public static Tensor LogSoftmax(Tensor input, int dim = -1)
+        => IsLast(input, dim) ? Tensor.SoftmaxOverLast(input, isLogarithm: true) : input - MathOps.LogSumExp(input, dim, keepDim: true);
+
+    private static bool IsLast(Tensor input, int dim) => input.Shape.Length > 0 && (dim is -1 || dim == input.Shape.Length - 1);
 
     /// <summary>probabilities = Softmax(input). outputGradient is the gradient of the loss with respect to them.</summary>
     /// <param name="probabilities">Output of the softmax.</param>

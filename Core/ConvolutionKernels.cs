@@ -321,6 +321,9 @@ static class ConvolutionKernels {
                     for (; x <= length - 2 * width; x += 2 * width) {
                         AddFourFilters(ref Unsafe.Add(ref row, x), part, ref filters, terms, ref sums[y * length + x], planeLength);
                     }
+                    for (; x < length; x += width) {
+                        AddFourFiltersNarrow(ref Unsafe.Add(ref row, x), part, ref filters, terms, ref sums[y * length + x], planeLength);
+                    }
                 }
                 if (x < length) {
                     for (int i = 0; i < block.Count; i++) {
@@ -373,6 +376,41 @@ static class ConvolutionKernels {
         b2.StoreUnsafe(ref sums2, second);
         a3.StoreUnsafe(ref sums3);
         b3.StoreUnsafe(ref sums3, second);
+    }
+
+    /// <summary>Four filters on one vector of neighbouring output positions, for the end of a row and for small images. Two sums per filter take turns, so that the processor need not wait for the last result.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void AddFourFiltersNarrow(ref float input, ReadOnlySpan<int> offsets, ref float weights, int terms, ref float sums, int planeLength) {
+        ref float sums1 = ref Unsafe.Add(ref sums, planeLength);
+        ref float sums2 = ref Unsafe.Add(ref sums1, planeLength);
+        ref float sums3 = ref Unsafe.Add(ref sums2, planeLength);
+        ref float weights1 = ref Unsafe.Add(ref weights, terms);
+        ref float weights2 = ref Unsafe.Add(ref weights1, terms);
+        ref float weights3 = ref Unsafe.Add(ref weights2, terms);
+        Vector<float> a0 = Vector.LoadUnsafe(ref sums), a1 = Vector.LoadUnsafe(ref sums1), a2 = Vector.LoadUnsafe(ref sums2), a3 = Vector.LoadUnsafe(ref sums3), b0 = default, b1 = default, b2 = default, b3 = default;
+        int term = 0;
+        for (; term + 1 < offsets.Length; term += 2) {
+            Vector<float> a = Vector.LoadUnsafe(ref Unsafe.Add(ref input, offsets[term])), b = Vector.LoadUnsafe(ref Unsafe.Add(ref input, offsets[term + 1]));
+            a0 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights, term)), a, a0);
+            b0 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights, term + 1)), b, b0);
+            a1 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights1, term)), a, a1);
+            b1 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights1, term + 1)), b, b1);
+            a2 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights2, term)), a, a2);
+            b2 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights2, term + 1)), b, b2);
+            a3 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights3, term)), a, a3);
+            b3 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights3, term + 1)), b, b3);
+        }
+        if (term < offsets.Length) {
+            Vector<float> a = Vector.LoadUnsafe(ref Unsafe.Add(ref input, offsets[term]));
+            a0 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights, term)), a, a0);
+            a1 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights1, term)), a, a1);
+            a2 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights2, term)), a, a2);
+            a3 = Vector.FusedMultiplyAdd(new Vector<float>(Unsafe.Add(ref weights3, term)), a, a3);
+        }
+        (a0 + b0).StoreUnsafe(ref sums);
+        (a1 + b1).StoreUnsafe(ref sums1);
+        (a2 + b2).StoreUnsafe(ref sums2);
+        (a3 + b3).StoreUnsafe(ref sums3);
     }
 
     /// <summary>One filter on one vector of neighbouring output positions.</summary>

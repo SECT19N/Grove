@@ -94,6 +94,38 @@ public class GradientTests {
 
 /// <summary>Tests for the values that operations compute.</summary>
 public class TensorValueTests {
+    /// <summary>Products and both of their gradients equal plain loops for random sizes, so that all remainders of the fast blocks occur. Batches use another way over the threads.</summary>
+    [Fact]
+    public void ProductsAndGradientsMatchPlainLoops() {
+        Random random = new(12);
+        for (int round = 0; round < 60; round++) {
+            int batch = round % 3 is 0 ? random.Next(2, 40) : 1, rows = random.Next(1, 40), inner = round % 10 is 0 ? random.Next(250, 600) : random.Next(1, 40), columns = round % 7 is 0 ? random.Next(200, 700) : random.Next(1, 60);
+            bool isShared = random.Next(2) is 0;
+            Tensor.Seed(round);
+            Tensor left = Tensor.Randn(batch, rows, inner).TrackGradient(), right = Tensor.Randn(isShared ? [inner, columns] : [batch, inner, columns]).TrackGradient(), wanted = Tensor.Randn(batch, rows, columns);
+            Tensor output = left.MatMul(right);
+            output.Backward(wanted);
+            float[] a = left.ToArray(), b = right.ToArray(), g = wanted.ToArray(), product = new float[batch * rows * columns], leftGradient = new float[a.Length], rightGradient = new float[b.Length];
+            for (int i = 0; i < batch; i++) {
+                for (int row = 0; row < rows; row++) {
+                    for (int k = 0; k < inner; k++) {
+                        for (int column = 0; column < columns; column++) {
+                            int x = (i * rows + row) * inner + k, y = ((isShared ? 0 : i) * inner + k) * columns + column, z = (i * rows + row) * columns + column;
+                            product[z] += a[x] * b[y];
+                            leftGradient[x] += g[z] * b[y];
+                            rightGradient[y] += a[x] * g[z];
+                        }
+                    }
+                }
+            }
+            Check.Close([batch, rows, columns], product, output, 1e-3);
+            Check.Close(left.Shape, leftGradient, left.Grad!, 1e-3);
+            Check.Close(right.Shape, rightGradient, right.Grad!, 2e-3);
+            Parameter turned = new() { Value = right.Detach().Reshape(-1, columns).Slice(0, 0, inner).T };
+            Check.Close(left.Detach().MatMul(right.Detach().Reshape(-1, columns).Slice(0, 0, inner)).ToArray(), turned.Multiply(left.Detach()), 1e-3);
+        }
+    }
+
     /// <summary>All matrix multiply paths agree with the plain triple loop.</summary>
     /// <param name="rows">Rows of the left side.</param>
     /// <param name="inner">Shared size.</param>

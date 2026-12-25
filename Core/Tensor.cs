@@ -212,7 +212,7 @@ public sealed partial class Tensor {
 
     /// <summary>Error function of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Erf() => Map("Erf", Erf, gradient => gradient * (2f / MathF.Sqrt(MathF.PI)) * (-Square()).Exp());
+    public Tensor Erf() => ErfOf(gradient => gradient * (2f / MathF.Sqrt(MathF.PI)) * (-Square()).Exp());
 
     /// <summary>Limits every element to a range.</summary>
     /// <param name="min">Lowest allowed value.</param>

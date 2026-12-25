@@ -59,15 +59,7 @@ public static class Optimizers {
         if (weightDecay is not 0 && !decoupled) {
             gradient = gradient + weightDecay * parameter.Value;
         }
-        firstMoment = beta1 * (firstMoment ?? Tensor.Zeros(gradient.Shape)) + (1 - beta1) * gradient;
-        secondMoment = beta2 * (secondMoment ?? Tensor.Zeros(gradient.Shape)) + (1 - beta2) * gradient.Square();
-        Tensor correctedFirst = firstMoment / (1 - MathF.Pow(beta1, step));
-        Tensor correctedSecond = secondMoment / (1 - MathF.Pow(beta2, step));
-        Tensor update = correctedFirst / (correctedSecond.Sqrt() + epsilon);
-        if (weightDecay is not 0 && decoupled) {
-            update = update + weightDecay * parameter.Value;
-        }
-        parameter.Value = parameter.Value - learningRate * update;
+        (parameter.Value, firstMoment, secondMoment) = Tensor.AdamStep(parameter.Value, gradient, firstMoment, secondMoment, step, learningRate, beta1, beta2, epsilon, decoupled ? weightDecay : 0);
     }
 
     /// <summary>Lion update, which moves by the sign of the gradient average.</summary>

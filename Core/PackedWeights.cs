@@ -232,6 +232,16 @@ public sealed class PackedWeights {
         const int Together = 16, Block = 32;
         int inputs = shape[0], outputs = shape[1];
         float[] output = new float[checked(rows * outputs)];
+        if (MatrixKernels.IsWorth(rows, outputs)) {
+            MatrixKernels.Multiply(new MatrixView(input, 0, inputs, 1), (first, count, target) => {
+                int panel = target.Length / inputs;
+                target.Clear();
+                for (int i = 0; i < inputs; i++) {
+                    ToFloats(i * outputs + first, target.Slice(i * panel, count));
+                }
+            }, rows, inputs, outputs, output, 0);
+            return output;
+        }
         Kernels.Split((outputs + Together - 1) / Together, (long) rows * inputs * outputs / 4, (start, end) => {
             int from = start * Together, count = Math.Min(end * Together, outputs) - from;
             float[] part = ArrayPool<float>.Shared.Rent(Block * count);
@@ -254,6 +264,15 @@ public sealed class PackedWeights {
         const int Together = 8;
         int inputs = shape[1], outputs = shape[0];
         float[] output = new float[checked(rows * outputs)];
+        if (MatrixKernels.IsWorth(rows, outputs)) {
+            MatrixKernels.Multiply(new MatrixView(input, 0, inputs, 1), (first, count, target) => {
+                float[] part = ArrayPool<float>.Shared.Rent(count * inputs);
+                ToFloats(first * inputs, part.AsSpan(0, count * inputs));
+                MatrixKernels.Copy(new MatrixView(part, 0, 1, inputs), inputs, 0, count, target);
+                ArrayPool<float>.Shared.Return(part);
+            }, rows, inputs, outputs, output, 0);
+            return output;
+        }
         Kernels.Split((outputs + Together - 1) / Together, (long) rows * inputs * outputs / 4, (start, end) => {
             float[] part = ArrayPool<float>.Shared.Rent(Together * inputs);
             for (int first = start * Together; first < Math.Min(end * Together, outputs); first += Together) {

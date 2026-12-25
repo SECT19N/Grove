@@ -18,5 +18,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Speed
 
-- [ ] Reuse memory between training steps, mostly for transformers.
+- [ ] Reuse memory between training steps of transformers. Collecting garbage takes 10 to 20 % of a SmolLM2 step, and next to nothing for CNNs. Settings of the garbage collector did not help.
+- [ ] A faster kernel on the graphics chip for one filter per channel.
 - [ ] Attention and other batched matrix products on the graphics chip.

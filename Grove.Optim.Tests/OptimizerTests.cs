@@ -55,6 +55,33 @@ public class OptimizerTests {
         Check.Close([0.9f, -1.9f], parameter.Value);
     }
 
+    /// <summary>Several steps equal the formula, and neither old weights nor old averages that someone kept are changed.</summary>
+    [Fact]
+    public void AdamMatchesTheFormulaAndKeepsOldTensors() {
+        const int Count = 37;
+        const double Rate = 0.01, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8, Decay = 0.1;
+        Tensor.Seed(4);
+        Parameter parameter = new() { Value = Tensor.Randn(Count) };
+        Tensor? first = null, second = null;
+        double[] value = [.. parameter.Value.ToArray().Select(number => (double) number)], average = new double[Count], square = new double[Count];
+        for (int step = 1; step <= 5; step++) {
+            parameter.Grad = Tensor.Randn(Count);
+            Tensor?[] kept = [parameter.Value, first, second];
+            float[]?[] before = [.. kept.Select(tensor => tensor?.ToArray().ToArray())];
+            Optimizers.AdamStep(parameter, ref first, ref second, step, (float) Rate, weightDecay: (float) Decay);
+            float[] gradient = parameter.Grad.ToArray();
+            for (int i = 0; i < Count; i++) {
+                average[i] = Beta1 * average[i] + (1 - Beta1) * gradient[i];
+                square[i] = Beta2 * square[i] + (1 - Beta2) * gradient[i] * gradient[i];
+                value[i] -= Rate * (average[i] / (1 - Math.Pow(Beta1, step)) / (Math.Sqrt(square[i] / (1 - Math.Pow(Beta2, step))) + Epsilon) + Decay * value[i]);
+            }
+            for (int i = 0; i < kept.Length; i++) {
+                Assert.Equal(before[i], kept[i]?.ToArray());
+            }
+        }
+        Check.Close([.. value.Select(number => (float) number)], parameter.Value, 1e-4);
+    }
+
     /// <summary>Decay is applied apart from the gradient.</summary>
     [Fact]
     public void AdamWDecaysWeightsDirectly() {

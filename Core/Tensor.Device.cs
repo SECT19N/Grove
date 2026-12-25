@@ -6,7 +6,7 @@ public sealed partial class Tensor {
     const int SmallestDeviceTensor = 4096;
 
     /// <summary>Multiplications from which a device beats the CPU although everything has to be copied. Measured on an Iris Xe.</summary>
-    const long WorthCopying = 100_000_000;
+    const long WorthCopying = 30_000_000;
 
     /// <summary>The same for matrix products.</summary>
     const long WorthCopyingMatrix = 16_000_000;
@@ -45,11 +45,14 @@ public sealed partial class Tensor {
         return operation is PairOperation known ? On(device.Pair(known, a.storage, b.storage, sizes, aStrides, bStrides), result) : null;
     }
 
-    private Tensor? SqrtOnDevice() => On(DeviceWith(this)?.Pair(PairOperation.Root, storage, Scalar(0).storage, [storage.Length], [1], [0]), shape);
+    private Tensor? OnDevice(PairOperation operation) => On(DeviceWith(this)?.Pair(operation, storage, Scalar(0).storage, [storage.Length], [1], [0]), shape);
 
     private static Device? DeviceForConvolution(Tensor input, int batch, WindowShape shape) {
+        if (shape.Groups > 1) {
+            return shape.Groups == shape.Channels && shape.Channels == shape.Filters ? DeviceWith(input) : null;
+        }
         long work = (long) batch * shape.Filters * shape.OutputHeight * shape.OutputWidth * shape.Terms;
-        return Device.Current is Device device && shape.Groups is 1 && work >= (input.storage.IsOnlyOnDevice ? WorthCopying / 10 : WorthCopying) ? device : null;
+        return Device.Current is Device device && work >= (input.storage.IsOnlyOnDevice ? WorthCopying / 10 : WorthCopying) ? device : null;
     }
 
     private static Tensor ConvolveForward(Tensor input, Tensor weights, int batch, WindowShape shape, int[] outputShape)

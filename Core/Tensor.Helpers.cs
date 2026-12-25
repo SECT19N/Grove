@@ -88,7 +88,7 @@ public sealed partial class Tensor {
         new Edge(b, gradient => Broadcasting.SumToShape(gradient * b.Lt(a), b.shape))), a, b);
 
     private Tensor ExpOf() {
-        Tensor result = new(Kernels.Unary<ExpOperation>(data), shape);
+        Tensor result = OnDevice(PairOperation.Exponential) ?? new Tensor(Kernels.Unary<ExpOperation>(data), shape);
         return OperationTrace.Add("Exp", Record(result, gradient => gradient * result), this);
     }
 
@@ -96,7 +96,7 @@ public sealed partial class Tensor {
 
     // The slope of a root is infinite at 0. Using 0 there keeps norms of zero vectors trainable.
     private Tensor SqrtOf() {
-        Tensor result = SqrtOnDevice() ?? new Tensor(Kernels.Unary<SqrtOperation>(data), shape);
+        Tensor result = OnDevice(PairOperation.Root) ?? new Tensor(Kernels.Unary<SqrtOperation>(data), shape);
         return OperationTrace.Add("Sqrt", Record(result, gradient => gradient * result.MapFlat(root => root is 0 ? 0 : 0.5f / root)), this);
     }
 
@@ -104,12 +104,12 @@ public sealed partial class Tensor {
         gradient => gradient * MapFlat(value => value is 0 && power < 1 ? 0 : power * MathF.Pow(value, power - 1))), this, Scalar(power));
 
     private Tensor TanhOf() {
-        Tensor result = new(Kernels.Map(data, MathF.Tanh), shape);
+        Tensor result = OnDevice(PairOperation.HyperbolicTangent) ?? new Tensor(Kernels.Map(data, MathF.Tanh), shape);
         return OperationTrace.Add("Tanh", Record(result, gradient => gradient * (1f - result * result)), this);
     }
 
     private Tensor SigmoidOf() {
-        Tensor result = new(Kernels.Unary<SigmoidOperation>(data), shape);
+        Tensor result = OnDevice(PairOperation.Sigmoid) ?? new Tensor(Kernels.Unary<SigmoidOperation>(data), shape);
         return OperationTrace.Add("Sigmoid", Record(result, gradient => gradient * result * (1f - result)), this);
     }
 
@@ -119,6 +119,8 @@ public sealed partial class Tensor {
         double tail = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
         return (float) (Math.Sign(value) * (1 - tail * Math.Exp(-x * x)));
     }
+
+    private Tensor ErfOf(Func<Tensor, Tensor> backward) => OperationTrace.Add("Erf", Record(OnDevice(PairOperation.ErrorFunction) ?? new Tensor(Kernels.Map(data, Erf), shape), backward), this);
 
     private Tensor ClampTo(float min, float max) => OperationTrace.Add("Clip", Record(On(DeviceWith(this)?.Clamp(storage, min, max), shape) ?? new Tensor(Kernels.Clamp(data, min, max), shape),
         new Edge(this, gradient => On(DeviceWith(this, gradient)?.KeepInside(gradient.storage, storage, min, max), shape)
@@ -279,11 +281,14 @@ public sealed partial class Tensor {
             throw new ArgumentOutOfRangeException(nameof(start), $"Range {start}..{end} does not fit a dimension of size {size}.");
         }
         int run = (end - start) * inner;
-        float[] output = new float[outer * run];
-        for (int block = 0; block < outer; block++) {
-            data.AsSpan((block * size + start) * inner, run).CopyTo(output.AsSpan(block * run));
+        if (outer * run < SmallestDeviceTensor || On(DeviceWith(this)?.CopyBlocks(storage, start * inner, size * inner, null, outer * run, 0, run, outer, run), ShapeWith(dim, end - start)) is not Tensor part) {
+            float[] output = new float[outer * run];
+            for (int block = 0; block < outer; block++) {
+                data.AsSpan((block * size + start) * inner, run).CopyTo(output.AsSpan(block * run));
+            }
+            part = new Tensor(output, ShapeWith(dim, end - start));
         }
-        return OperationTrace.Add("Slice", Record(new Tensor(output, ShapeWith(dim, end - start)), new Edge(this, null, (gradient, target) => {
+        return OperationTrace.Add("Slice", Record(part, new Edge(this, null, (gradient, target) => {
             for (int block = 0; block < outer; block++) {
                 Kernels.AddInto(target.AsSpan((block * size + start) * inner, run), gradient.data.AsSpan(block * run, run));
             }
@@ -374,6 +379,12 @@ public sealed partial class Tensor {
             return this;
         }
         dim = Resolve(dim);
+        if (DeviceWith(this) is not null) {
+            // Repeating is a broadcast over a new dimension, which the device can do both ways.
+            (int outer, int size, int inner) = Around(dim);
+            Tensor repeated = OperationTrace.Hidden(() => Reshape(outer * size, 1, inner).Expand(outer * size, repeats, inner).Reshape(ShapeWith(dim, size * repeats)));
+            return OperationTrace.Add("Gather", repeated, this, new Tensor([.. Enumerable.Range(0, size * repeats).Select(i => (float) (i / repeats))], [size * repeats]), dim);
+        }
         int[] index = new int[shape[dim] * repeats];
         for (int i = 0; i < index.Length; i++) {
             index[i] = i / repeats;
@@ -398,21 +409,27 @@ public sealed partial class Tensor {
             }
             result[dim] += part.shape[dim];
         }
-        float[] output = new float[Kernels.Count(result)];
+        Device? device = DeviceWith(parts);
+        DeviceArray? remote = null;
+        float[] output = new float[device is null ? Kernels.Count(result) : 0];
         Edge[] inputs = new Edge[parts.Length];
         int outer = Kernels.Count(result.AsSpan(0, dim)), row = Kernels.Count(result.AsSpan(dim)), offset = 0, start = 0;
         for (int i = 0; i < parts.Length; i++) {
-            float[] values = parts[i].data;
-            int run = outer is 0 ? 0 : values.Length / outer;
-            for (int block = 0; block < outer; block++) {
-                values.AsSpan(block * run, run).CopyTo(output.AsSpan(block * row + offset));
+            int run = outer is 0 ? 0 : parts[i].storage.Length / outer;
+            if (device is not null) {
+                remote = run is 0 ? remote : device.CopyBlocks(parts[i].storage, 0, run, remote, outer * row, offset, row, outer, run);
+            } else {
+                float[] values = parts[i].data;
+                for (int block = 0; block < outer; block++) {
+                    values.AsSpan(block * run, run).CopyTo(output.AsSpan(block * row + offset));
+                }
             }
             int from = start, to = start + parts[i].shape[dim];
             inputs[i] = new Edge(parts[i], gradient => gradient.Slice(dim, from, to));
             start = to;
             offset += run;
         }
-        return OperationTrace.Add("Concat", Record(new Tensor(output, result), inputs), parts, dim);
+        return OperationTrace.Add("Concat", Record(On(remote, result) ?? new Tensor(output, result), inputs), parts, dim);
     }
 
     private Tensor Product(Tensor other) {
@@ -436,8 +453,22 @@ public sealed partial class Tensor {
         int[] result = [.. batchShape, rows, columns];
         return OperationTrace.Add("MatMul", Record(MatMulOnDevice(this, other, rows, inner, columns, result)
                 ?? new Tensor(Kernels.MatMul(data, MatrixOffsets(shape, batchShape), other.data, MatrixOffsets(other.shape, batchShape), rows, inner, columns), result),
-            new Edge(this, gradient => Broadcasting.SumToShape(gradient.MatMul(other.T), shape)),
-            new Edge(other, gradient => Broadcasting.SumToShape(T.MatMul(gradient), other.shape))), this, other);
+            new Edge(this, gradient => Broadcasting.SumToShape(ProductOfTurned(gradient, false, other, true), shape)),
+            new Edge(other, gradient => Broadcasting.SumToShape(ProductOfTurned(this, true, gradient, false), other.shape))), this, other);
+    }
+
+    /// <summary>Matrix product in which either side may be turned, without copying it and without recording it. Both need at least two dimensions.</summary>
+    private static Tensor ProductOfTurned(Tensor a, bool turnA, Tensor b, bool turnB) {
+        if (Device.Current is not null) {
+            return (turnA ? a.T : a).MatMul(turnB ? b.T : b);
+        }
+        int[] batchShape = Broadcasting.Shape(a.shape[..^2], b.shape[..^2]);
+        (int rows, int inner) = turnA ? (a.shape[^1], a.shape[^2]) : (a.shape[^2], a.shape[^1]);
+        int columns = turnB ? b.shape[^2] : b.shape[^1];
+        return new Tensor(MatrixKernels.Multiply(Views(a, turnA), Views(b, turnB), rows, inner, columns), [.. batchShape, rows, columns]);
+
+        MatrixView[] Views(Tensor tensor, bool isTurned) => Array.ConvertAll(MatrixOffsets(tensor.shape, batchShape),
+            offset => isTurned ? new MatrixView(tensor.data, offset, 1, tensor.shape[^1]) : new MatrixView(tensor.data, offset, tensor.shape[^1], 1));
     }
 
     /// <summary>Where the matrix for each batch entry starts, with batches of size 1 repeated.</summary>

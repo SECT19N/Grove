@@ -1,7 +1,7 @@
 namespace Grove.Core;
 
 /// <summary>Operations on pairs of numbers that a device can do. The square root ignores the second number.</summary>
-enum PairOperation { Add, Subtract, Multiply, Divide, Left, Root, Maximum, Minimum, Greater, GreaterOrEqual, Equal }
+enum PairOperation { Add, Subtract, Multiply, Divide, Left, Root, Maximum, Minimum, Greater, GreaterOrEqual, Equal, Exponential, Sigmoid, HyperbolicTangent, ErrorFunction }
 
 /// <summary>A processor for large tensor operations, such as a graphics chip. Whatever it cannot do runs on the CPU, and tensors move between the two by themselves.</summary>
 public abstract class Device {
@@ -35,6 +35,13 @@ public abstract class Device {
     internal abstract DeviceArray? Pair(PairOperation operation, Storage a, Storage b, int[] sizes, int[] aStrides, int[] bStrides);
     internal abstract DeviceArray? Clamp(Storage values, float low, float high);
     internal abstract DeviceArray? KeepInside(Storage gradient, Storage values, float low, float high);
+
+    /// <summary>Copies blocks of neighbouring numbers: block i starts at sourceStart + i * sourceStep and goes to targetStart + i * targetStep. The target is new if it is null.</summary>
+    internal abstract DeviceArray CopyBlocks(Storage source, int sourceStart, int sourceStep, DeviceArray? target, int targetLength, int targetStart, int targetStep, int blocks, int length);
+
+    /// <summary>One step of Adam: new weights and new averages.</summary>
+    internal abstract (DeviceArray Weights, DeviceArray First, DeviceArray Second) AdamStep(Storage weights, Storage gradient, Storage? first, Storage? second, float scale1, float scale2, float rate, float beta1, float beta2, float epsilon, float decay);
+
     internal abstract DeviceArray? SumMiddle(Storage values, int outer, int size, int inner);
     internal abstract (DeviceArray Values, DeviceArray Positions)? MaxPool(Storage images, int planes, WindowShape shape);
     internal abstract DeviceArray? MaxPoolGradient(Storage gradient, DeviceArray positions, int planes, WindowShape shape);

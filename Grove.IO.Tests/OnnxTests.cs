@@ -69,6 +69,7 @@ public sealed class OnnxTests : IDisposable {
                 "Add" => first + input[1]!, "Sub" => first - input[1]!, "Mul" => first * input[1]!, "Div" => first / input[1]!, "MatMul" => first.MatMul(input[1]!),
                 "Relu" => first.Clamp(0, float.PositiveInfinity), "Clip" => first.Clamp(input[1]?.Item() ?? float.NegativeInfinity, input.Length > 2 ? input[2]!.Item() : float.PositiveInfinity),
                 "Exp" => first.Exp(), "Sqrt" => first.Sqrt(), "Sigmoid" => first.Sigmoid(), "Erf" => first.Erf(), "Identity" or "Cast" => first,
+                "Softmax" => Activations.Softmax(first, settings["axis"][0]), "LogSoftmax" => Activations.LogSoftmax(first, settings["axis"][0]),
                 "ReduceMax" => first.Max(settings["axes"][0], settings["keepdims"][0] is 1), "ReduceSum" => first.Sum(Whole(1)[0], settings["keepdims"][0] is 1),
                 "Reshape" => first.Reshape(Whole(1)), "Expand" => first.Expand(Whole(1)), "Transpose" => first.Permute(settings["perm"]), "Shape" => Tensor.FromArray([.. first.Shape.Select(size => (float) size)], first.Rank),
                 "Slice" => first.Slice(Whole(3)[0], Whole(1)[0], Whole(2)[0]), "Concat" => Tensor.Cat(settings["axis"][0], [.. input.Select(part => part!)]),

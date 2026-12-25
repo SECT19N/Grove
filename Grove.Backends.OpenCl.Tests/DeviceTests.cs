@@ -102,6 +102,68 @@ public class DeviceTests {
     }
 
     [GraphicsFact]
+    public void OneFilterPerChannelMatchesTheCpu() {
+        for (int round = 0; round < 40; round++) {
+            WindowShape window = RandomWindow(), shape = window with { Channels = window.Channels + 1, Filters = window.Channels + 1, Groups = window.Channels + 1 };
+            int batch = random.Next(1, 6);
+            float[] images = Values(batch * shape.Channels * shape.Height * shape.Width), weights = Values(shape.Filters * shape.Terms), gradient = Values(batch * shape.Filters * shape.OutputHeight * shape.OutputWidth);
+            Same(ConvolutionKernels.Forward(images, weights, batch, shape), OpenCl.Default.Convolve(new Storage(images), new Storage(weights), batch, shape));
+            Same(ConvolutionKernels.InputGradient(gradient, weights, batch, shape), OpenCl.Default.ConvolveInputGradient(new Storage(gradient), new Storage(weights), batch, shape));
+            Same(ConvolutionKernels.WeightGradient(images, gradient, batch, shape), OpenCl.Default.ConvolveWeightGradient(new Storage(images), new Storage(gradient), batch, shape));
+        }
+        Assert.Null(OpenCl.Default.Convolve(new Storage(Values(400)), new Storage(Values(4)), 1, new WindowShape(4, 10, 10, 4, 10, 10, 1, 1, 0, 0, 1, 1, 1, 2)));
+    }
+
+    [GraphicsFact]
+    public void CurvesAndLongSumsMatchTheCpu() {
+        float[] values = Values(3 * 4096, 6);
+        float[] On(PairOperation operation) => OpenCl.Default.Pair(operation, new Storage(values), new Storage([0]), [values.Length], [1], [0])!.Read(values.Length);
+        Same([.. values.Select(MathF.Exp)], On(PairOperation.Exponential));
+        Same([.. values.Select(value => 1 / (1 + MathF.Exp(-value)))], On(PairOperation.Sigmoid));
+        Same([.. values.Select(MathF.Tanh)], On(PairOperation.HyperbolicTangent));
+        Same(Tensor.FromArray(values, values.Length).Erf().ToArray(), On(PairOperation.ErrorFunction));
+        Same(Kernels.SumMiddle(values, 48, 256, 1), OpenCl.Default.SumMiddle(new Storage(values), 48, 256, 1) ?? OpenCl.Default.Upload(Kernels.SumMiddle(values, 48, 256, 1)));
+        float[] longer = Values(48 * 1024);
+        Same(Kernels.SumMiddle(longer, 48, 1024, 1), OpenCl.Default.SumMiddle(new Storage(longer), 48, 1024, 1));
+    }
+
+    /// <summary>Upsampling, joining, cutting and the activation functions stay on the device, also on the way back.</summary>
+    [GraphicsFact]
+    public void DecoderBlockMatchesTheCpuWithAllGradients() {
+        Tensor.Seed(8);
+        SameWithGradients(tensors => {
+            Tensor small = Tensor.Convolve(tensors[0], tensors[1], 1, 1), large = Tensor.Convolve(tensors[2], tensors[3], 1, 1);
+            Tensor joined = Tensor.Cat(1, small.RepeatInterleave(2, 2).RepeatInterleave(2, 3), large);
+            joined = joined * joined.Sigmoid();
+            return joined.Slice(1, 8, 40).Tanh() + joined.Slice(1, 0, 32).Erf();
+        }, 1e-4, Tensor.Randn(8, 16, 32, 32), 0.1f * Tensor.Randn(32, 16, 3, 3), Tensor.Randn(8, 16, 64, 64), 0.1f * Tensor.Randn(16, 16, 3, 3));
+    }
+
+    [GraphicsFact]
+    public void AdamMatchesTheCpuAndKeepsOldTensors() {
+        Tensor.Seed(9);
+        Tensor start = Tensor.Randn(5000);
+        Tensor[] gradients = [Tensor.Randn(5000), Tensor.Randn(5000), Tensor.Randn(5000)];
+        float[][] Steps(bool isRemote) {
+            Tensor Place(Tensor tensor) => isRemote ? new Tensor(new Storage(OpenCl.Default.Upload(tensor.ToArray()), 5000), (int[]) [5000]) : tensor;
+            Tensor weights = Place(start);
+            Tensor? first = null, second = null;
+            List<Tensor> all = [weights];
+            for (int step = 1; step <= 3; step++) {
+                (weights, first, second) = Tensor.AdamStep(weights, Place(gradients[step - 1]), first, second, step, 0.01f, 0.9f, 0.999f, 1e-8f, 0.1f);
+                all.AddRange([weights, first, second]);
+            }
+            return [.. all.Select(tensor => tensor.ToArray())];          // read at the end, so that a changed tensor would show
+        }
+        float[][] expected = Steps(false);
+        using IDisposable use = Device.Use(OpenCl.Default);
+        float[][] actual = Steps(true);
+        for (int i = 0; i < expected.Length; i++) {
+            Same(expected[i], actual[i]);
+        }
+    }
+
+    [GraphicsFact]
     public void MaxPoolingMatchesTheCpu() {
         for (int round = 0; round < 30; round++) {
             WindowShape shape = RandomWindow();

@@ -239,6 +239,8 @@ public static class Onnx {
                     return Node("Where", [Node("Cast", [Input(0)], ("to", 9)), Input(1), Input(2)]);
                 case "ReduceSum":
                     return Node("ReduceSum", [Input(0), List(numbers[0])], ("keepdims", numbers[1]));
+                case "Softmax" or "LogSoftmax":
+                    return Node(operation.Name, [Input(0)], ("axis", -1));
                 case "SumAll":
                     return Node("ReduceSum", [Input(0)], ("keepdims", 0));
                 case "ReduceMax" or "ReduceMin" or "ReduceProd":

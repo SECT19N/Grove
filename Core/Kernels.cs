@@ -405,6 +405,9 @@ static class Kernels {
         if (output.Length is 0 || inner is 0) {
             return output;
         }
+        if (MatrixKernels.IsWorth(rows, columns)) {
+            return MatrixKernels.Multiply(Views(leftOffsets, left, inner), Views(rightOffsets, right, columns), rows, inner, columns);
+        }
         long work = (long) batch * rows * inner * columns / 4;
         if (columns < Vector<float>.Count) {
             // Too narrow for whole vectors: line up the right columns as rows and take dot products.
@@ -455,6 +458,9 @@ static class Kernels {
         return output;
     }
 
+    /// <summary>Matrices that lie one after another, row by row.</summary>
+    static MatrixView[] Views(int[] offsets, float[] values, int rowLength) => Array.ConvertAll(offsets, offset => new MatrixView(values, offset, rowLength, 1));
+
     /// <summary>Multiplies a matrix with the transposed right matrix, without building it: every result is the product of two rows.</summary>
     /// <param name="left">Values shaped [rows, inner].</param>
     /// <param name="right">Values shaped [outputs, inner].</param>
@@ -466,6 +472,9 @@ static class Kernels {
         float[] output = new float[checked(rows * outputs)];
         if (output.Length is 0 || inner is 0) {
             return output;
+        }
+        if (MatrixKernels.IsWorth(rows, outputs)) {
+            return MatrixKernels.Multiply([new MatrixView(left, 0, inner, 1)], [new MatrixView(right, 0, 1, inner)], rows, inner, outputs);
         }
         const int Together = 8;
         int blocks = (outputs + Together - 1) / Together;

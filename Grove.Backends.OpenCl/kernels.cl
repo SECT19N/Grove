@@ -200,3 +200,74 @@ __kernel void rescale_gradient(__global const float* values, __global const floa
     float4 own = vload4(get_global_id(1) % channels, table);
     output[place] = (gradient[place] + own.z - (values[place] - own.x) * own.w) * own.y;
 }
+__kernel void copy_blocks(__global const float* source, __global float* target, int sourceStart, int sourceStep, int targetStart, int targetStep) {
+    long i = get_global_id(0), block = get_global_id(1);
+    target[targetStart + block * targetStep + i] = source[sourceStart + block * sourceStep + i];
+}
+
+__kernel void adam(__global const float* weights, __global const float* gradient, __global const float* first, __global const float* second, __global float* newWeights, __global float* newFirst, __global float* newSecond,
+                   float beta1, float beta2, float rest1, float rest2, float scale1, float scale2, float rate, float epsilon, float decay) {
+    size_t i = get_global_id(0);
+    float slope = gradient[i], weight = weights[i], average = rest1 * slope, square = rest2 * slope * slope;
+    if (beta1 != 0) average += beta1 * first[i];
+    if (beta2 != 0) square += beta2 * second[i];
+    newFirst[i] = average;
+    newSecond[i] = square;
+    newWeights[i] = weight - rate * (scale1 * average / (sqrt(scale2 * square) + epsilon) + decay * weight);
+}
+
+#ifdef KW
+// One filter for each channel. Places outside of the image count as zero.
+__kernel void channel_convolve(__global const float* images, __global const float* weights, __global float* output, int channels, int height, int width, int outputHeight, int outputWidth, int top, int left, int batch) {
+    int x = get_global_id(0), y = get_global_id(1), plane = get_global_id(2);
+    __global const float* source = images + (long) plane * height * width;
+    __global const float* own = weights + plane % channels * KH * KW;
+    float sum = 0;
+    for (int ky = 0; ky < KH; ky++) {
+        int row = y * STRIDE + ky * DILATION - top;
+        if (row < 0 || row >= height) continue;
+        __attribute__((opencl_unroll_hint(KW)))
+        for (int kx = 0; kx < KW; kx++) {
+            int column = x * STRIDE + kx * DILATION - left;
+            if (column >= 0 && column < width) sum = mad(own[ky * KW + kx], source[row * width + column], sum);
+        }
+    }
+    output[((long) plane * outputHeight + y) * outputWidth + x] = sum;
+}
+
+__kernel void channel_input_gradient(__global const float* gradient, __global const float* weights, __global float* output, int channels, int height, int width, int outputHeight, int outputWidth, int top, int left, int batch) {
+    int x = get_global_id(0), y = get_global_id(1), plane = get_global_id(2);
+    __global const float* source = gradient + (long) plane * outputHeight * outputWidth;
+    __global const float* own = weights + plane % channels * KH * KW;
+    float sum = 0;
+    for (int ky = 0; ky < KH; ky++) {
+        int row = y + top - ky * DILATION;
+        if (row < 0 || row % STRIDE != 0 || row / STRIDE >= outputHeight) continue;
+        __attribute__((opencl_unroll_hint(KW)))
+        for (int kx = 0; kx < KW; kx++) {
+            int column = x + left - kx * DILATION;
+            if (column >= 0 && column % STRIDE == 0 && column / STRIDE < outputWidth) sum = mad(own[ky * KW + kx], source[row / STRIDE * outputWidth + column / STRIDE], sum);
+        }
+    }
+    output[((long) plane * height + y) * width + x] = sum;
+}
+
+// One sum for each image, channel and weight.
+__kernel void channel_weight_gradient(__global const float* images, __global const float* gradient, __global float* output, int channels, int height, int width, int outputHeight, int outputWidth, int top, int left, int batch) {
+    int term = get_global_id(0), channel = get_global_id(1), image = get_global_id(2), plane = image * channels + channel, down = term / KW * DILATION - top, right = term % KW * DILATION - left;
+    __global const float* source = images + (long) plane * height * width;
+    __global const float* own = gradient + (long) plane * outputHeight * outputWidth;
+    float sum = 0;
+    for (int y = 0; y < outputHeight; y++) {
+        int row = y * STRIDE + down;
+        if (row < 0 || row >= height) continue;
+        float line = 0;
+        for (int x = 0; x < outputWidth; x++) {
+            int column = x * STRIDE + right;
+            if (column >= 0 && column < width) line = mad(source[row * width + column], own[y * outputWidth + x], line);
+        }
+        sum += line;
+    }
+    output[(long) plane * KH * KW + term] = sum;
+}
+#endif

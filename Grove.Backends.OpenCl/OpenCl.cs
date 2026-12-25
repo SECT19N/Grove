@@ -308,6 +308,17 @@ public sealed unsafe class OpenCl : Device {
         return framed;
     }
 
+    /// <summary>One filter per channel, forwards or for one of the two gradients.</summary>
+    private Block? ConvolveChannels(string kernel, Storage first, Storage second, int batch, WindowShape shape, long outputLength, (long, long, long) size) {
+        if (shape.Groups != shape.Channels || shape.Channels != shape.Filters || shape.Spacing is not 1 || !Fits(outputLength)) {
+            return null;
+        }
+        Block output = Rent(outputLength);
+        Run(kernel, $"-DKH={shape.KernelHeight} -DKW={shape.KernelWidth} -DSTRIDE={shape.Stride} -DDILATION={shape.Dilation} -DPOSITIONS=1 -DCHANNELS=1", size, false,
+            On(first), On(second), output, shape.Channels, shape.Height, shape.Width, shape.OutputHeight, shape.OutputWidth, shape.Top, shape.Left, batch);
+        return output;
+    }
+
     private DeviceArray? Convolve(Storage images, Storage weights, int batch, WindowShape shape, bool mirrored) {
         if (!hasSubgroups || Plan.Of(shape) is not Plan plan || !Fits((long) batch * shape.Channels * plan.FrameHeight * plan.FrameWidth, (long) batch * shape.Filters * shape.OutputHeight * shape.OutputWidth)) {
             return null;
@@ -320,15 +331,29 @@ public sealed unsafe class OpenCl : Device {
         return output;
     }
 
-    internal override DeviceArray? Convolve(Storage images, Storage weights, int batch, WindowShape shape) => Convolve(images, weights, batch, shape, mirrored: false);
+    internal override DeviceArray? Convolve(Storage images, Storage weights, int batch, WindowShape shape) => shape.Groups > 1
+        ? ConvolveChannels("channel_convolve", images, weights, batch, shape, (long) batch * shape.Filters * shape.OutputHeight * shape.OutputWidth, (shape.OutputWidth, shape.OutputHeight, batch * shape.Channels))
+        : Convolve(images, weights, batch, shape, mirrored: false);
 
     internal override DeviceArray? ConvolveInputGradient(Storage gradient, Storage weights, int batch, WindowShape shape)
-        => shape.Spacing is not 1 ? null : Convolve(gradient, weights, batch, shape with {
+        => shape.Groups > 1
+        ? ConvolveChannels("channel_input_gradient", gradient, weights, batch, shape, (long) batch * shape.Channels * shape.Height * shape.Width, (shape.Width, shape.Height, batch * shape.Channels))
+        : shape.Spacing is not 1 ? null : Convolve(gradient, weights, batch, shape with {
             Channels = shape.Filters, Height = shape.OutputHeight, Width = shape.OutputWidth, Filters = shape.Channels, OutputHeight = shape.Height, OutputWidth = shape.Width,
             Top = shape.Dilation * (shape.KernelHeight - 1) - shape.Top, Left = shape.Dilation * (shape.KernelWidth - 1) - shape.Left, Stride = 1, Spacing = shape.Stride
         }, mirrored: true);
 
     internal override DeviceArray? ConvolveWeightGradient(Storage images, Storage gradient, int batch, WindowShape shape) {
+        if (shape.Groups > 1) {
+            int terms = shape.KernelHeight * shape.KernelWidth, count = shape.Channels * terms;
+            // One sum per image first, which gives every thread of the chip something to do.
+            if (ConvolveChannels("channel_weight_gradient", images, gradient, batch, shape, (long) batch * count, (terms, shape.Channels, batch)) is not Block each) {
+                return null;
+            }
+            Block all = Rent(count);
+            Run("sum_middle", "", (count, 1, 1), false, each, all, batch, count);
+            return all;
+        }
         if (!hasSubgroups || shape.Spacing is not 1 || Plan.Of(shape) is not Plan plan || !Fits((long) batch * shape.Channels * plan.FrameHeight * plan.FrameWidth, (long) batch * plan.Blocks * 16 * shape.OutputHeight * plan.Wide)) {
             return null;
         }
@@ -375,7 +400,8 @@ public sealed unsafe class OpenCl : Device {
         int[] size = [.. Enumerable.Repeat(1, missing), .. sizes], first = [.. new int[missing], .. aStrides], second = [.. new int[missing], .. bStrides];
         string formula = operation switch {
             PairOperation.Add => "a+b", PairOperation.Subtract => "a-b", PairOperation.Multiply => "a*b", PairOperation.Divide => "a/b", PairOperation.Left => "a", PairOperation.Root => "sqrt(a)", PairOperation.Maximum => "(a>=b?a:b)",
-            PairOperation.Minimum => "(a<=b?a:b)", PairOperation.Greater => "(a>b?1.0f:0.0f)", PairOperation.GreaterOrEqual => "(a>=b?1.0f:0.0f)", _ => "(a==b?1.0f:0.0f)"
+            PairOperation.Minimum => "(a<=b?a:b)", PairOperation.Greater => "(a>b?1.0f:0.0f)", PairOperation.GreaterOrEqual => "(a>=b?1.0f:0.0f)", PairOperation.Exponential => "exp(a)",
+            PairOperation.Sigmoid => "(1.0f/(1.0f+exp(-a)))", PairOperation.HyperbolicTangent => "tanh(a)", PairOperation.ErrorFunction => "erf(a)", _ => "(a==b?1.0f:0.0f)"
         };
         Block output = Rent(sizes.Aggregate(1L, (product, length) => product * length));
         Run("pair", $"-DPAIR={formula}", (size[3], size[2], (long) size[1] * size[0]), false, On(a), On(b), output, first[0], first[1], first[2], first[3], second[0], second[1], second[2], second[3], size[1]);
@@ -394,8 +420,32 @@ public sealed unsafe class OpenCl : Device {
         return output;
     }
 
+    /// <inheritdoc/>
+    internal override DeviceArray CopyBlocks(Storage source, int sourceStart, int sourceStep, DeviceArray? target, int targetLength, int targetStart, int targetStep, int blocks, int length) {
+        Block output = (Block?) target ?? Rent(targetLength);
+        Run("copy_blocks", "", (length, blocks, 1), false, On(source), output, sourceStart, sourceStep, targetStart, targetStep);
+        return output;
+    }
+
+    /// <inheritdoc/>
+    internal override (DeviceArray Weights, DeviceArray First, DeviceArray Second) AdamStep(Storage weights, Storage gradient, Storage? first, Storage? second, float scale1, float scale2, float rate, float beta1, float beta2, float epsilon, float decay) {
+        // Without old averages, a factor of 0 makes the kernel ignore whatever it reads.
+        Block own = On(weights), newWeights = Rent(weights.Length), newFirst = Rent(weights.Length), newSecond = Rent(weights.Length);
+        Run("adam", "", (weights.Length, 1, 1), false, own, On(gradient), first is null ? own : On(first), second is null ? own : On(second), newWeights, newFirst, newSecond,
+            first is null ? 0f : beta1, second is null ? 0f : beta2, 1 - beta1, 1 - beta2, scale1, scale2, rate, epsilon, decay);
+        return (newWeights, newFirst, newSecond);
+    }
+
     internal override DeviceArray? SumMiddle(Storage values, int outer, int size, int inner) {
         if ((long) outer * inner < EnoughTasks) {
+            // Few long sums are added up in parts first, so that there is work for all threads of the chip.
+            const int Parts = 16;
+            if (size % Parts is 0 && size > Parts * Parts && (long) outer * inner * Parts >= EnoughTasks) {
+                Block parts = Rent((long) outer * Parts * inner), total = Rent((long) outer * inner);
+                Run("sum_middle", "", (inner, outer * Parts, 1), false, On(values), parts, size / Parts, inner);
+                Run("sum_middle", "", (inner, outer, 1), false, parts, total, Parts, inner);
+                return total;
+            }
             return null;                                         // a few long sums are faster and more exact on the CPU
         }
         Block output = Rent((long) outer * inner);

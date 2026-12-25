@@ -56,6 +56,34 @@ public class ActivationTests {
     /// <summary>Log-probabilities.</summary>
     [Fact] public void LogSoftmax() => Check.Close([-0.693147f, -0.693147f], Activations.LogSoftmax(Check.Of([5, 5], 2)));
 
+    /// <summary>The fast way over the last dimension gives the same values and gradients as the single steps, also with masked scores.</summary>
+    /// <param name="size">Number of scores in a row.</param>
+    [Theory]
+    [InlineData(1)] [InlineData(5)] [InlineData(8)] [InlineData(19)] [InlineData(700)]
+    public void SoftmaxMatchesItsSteps(int size) {
+        Tensor.Seed(size);
+        Tensor scores = 3 * Tensor.Randn(40, size), wanted = Tensor.Randn(40, size);
+        if (size > 2) {
+            scores = scores.MaskedFill(Tensor.Arange(size).Eq(1f), float.NegativeInfinity);
+        }
+        Tensor fast = scores.TrackGradient(), turned = scores.T.TrackGradient();
+        Tensor output = Activations.Softmax(fast), other = Activations.Softmax(turned, 0);
+        output.Backward(wanted);
+        other.Backward(wanted.T);
+        Check.Close(other.T.ToArray(), output, 1e-5);
+        Check.Close(turned.Grad!.T.ToArray(), fast.Grad!, 1e-5);
+
+        scores = 3 * Tensor.Randn(40, size);
+        fast = scores.TrackGradient();
+        turned = scores.T.TrackGradient();
+        output = Activations.LogSoftmax(fast);
+        other = Activations.LogSoftmax(turned, 0);
+        output.Backward(wanted);
+        other.Backward(wanted.T);
+        Check.Close(other.T.ToArray(), output, 1e-4);
+        Check.Close(turned.Grad!.T.ToArray(), fast.Grad!, 1e-4);
+    }
+
     /// <summary>Gradient of softmax.</summary>
     [Fact]
     public void SoftmaxBackward()

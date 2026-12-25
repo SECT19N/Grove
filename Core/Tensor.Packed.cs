@@ -14,7 +14,7 @@ public sealed partial class Tensor {
         int[] result = [.. input.shape[..^1], outputs];
         return OperationTrace.Add("MultiplyRows", Record(MultiplyRowsOnDevice(input, weights, rows, result) ?? new Tensor(Kernels.MatMulTransposed(input.data, weights.data, rows, inputs, outputs), result),
             new Edge(input, gradient => gradient.MatMul(weights)),
-            new Edge(weights, gradient => gradient.Reshape(-1, outputs).T.MatMul(input.Reshape(-1, inputs)))), input, weights);
+            new Edge(weights, gradient => ProductOfTurned(gradient.Reshape(-1, outputs), true, input.Reshape(-1, inputs), false))), input, weights);
     }
 
     /// <summary>Multiplies with packed weights. The gradient passes as if nothing had been rounded, and unpacks the weights again, so nothing large is kept in between.</summary>
