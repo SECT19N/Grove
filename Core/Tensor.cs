@@ -179,7 +179,7 @@ public sealed partial class Tensor {
 
     /// <summary>Absolute value of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Abs() => Record(new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign());
+    public Tensor Abs() => OperationTrace.Add("Abs", Record(new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign()), this);
 
     /// <summary>Each element raised to a power.</summary>
     /// <param name="p">The exponent.</param>
@@ -192,15 +192,15 @@ public sealed partial class Tensor {
 
     /// <summary>-1, 0 or 1 for the sign of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Sign() => MapFlat(value => value > 0 ? 1 : value < 0 ? -1 : 0);
+    public Tensor Sign() => MapFlat(value => value > 0 ? 1 : value < 0 ? -1 : 0, "Sign");
 
     /// <summary>Sine of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Sin() => Map(MathF.Sin, gradient => gradient * Cos());
+    public Tensor Sin() => Map("Sin", MathF.Sin, gradient => gradient * Cos());
 
     /// <summary>Cosine of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Cos() => Map(MathF.Cos, gradient => -(gradient * Sin()));
+    public Tensor Cos() => Map("Cos", MathF.Cos, gradient => -(gradient * Sin()));
 
     /// <summary>Hyperbolic tangent of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
@@ -212,7 +212,7 @@ public sealed partial class Tensor {
 
     /// <summary>Error function of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Erf() => Map(Erf, gradient => gradient * (2f / MathF.Sqrt(MathF.PI)) * (-Square()).Exp());
+    public Tensor Erf() => Map("Erf", Erf, gradient => gradient * (2f / MathF.Sqrt(MathF.PI)) * (-Square()).Exp());
 
     /// <summary>Limits every element to a range.</summary>
     /// <param name="min">Lowest allowed value.</param>
@@ -233,52 +233,52 @@ public sealed partial class Tensor {
     /// <summary>1 where this is greater than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Gt(Tensor other) => Combine<GreaterOperation>(this, other);
+    public Tensor Gt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(this, other), this, other);
 
     /// <summary>1 where this is greater than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Gt(float other) => Combine<GreaterOperation>(this, Scalar(other));
+    public Tensor Gt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(this, Scalar(other)), this, Scalar(other));
 
     /// <summary>1 where this is greater than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Ge(Tensor other) => Combine<GreaterOrEqualOperation>(this, other);
+    public Tensor Ge(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(this, other), this, other);
 
     /// <summary>1 where this is greater than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Ge(float other) => Combine<GreaterOrEqualOperation>(this, Scalar(other));
+    public Tensor Ge(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(this, Scalar(other)), this, Scalar(other));
 
     /// <summary>1 where this is less than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Lt(Tensor other) => Combine<GreaterOperation>(other, this);
+    public Tensor Lt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(other, this), other, this);
 
     /// <summary>1 where this is less than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Lt(float other) => Combine<GreaterOperation>(Scalar(other), this);
+    public Tensor Lt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(Scalar(other), this), Scalar(other), this);
 
     /// <summary>1 where this is less than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Le(Tensor other) => Combine<GreaterOrEqualOperation>(other, this);
+    public Tensor Le(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(other, this), other, this);
 
     /// <summary>1 where this is less than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Le(float other) => Combine<GreaterOrEqualOperation>(Scalar(other), this);
+    public Tensor Le(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(Scalar(other), this), Scalar(other), this);
 
     /// <summary>1 where this equals other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Eq(Tensor other) => Combine<EqualOperation>(this, other);
+    public Tensor Eq(Tensor other) => OperationTrace.Add("Equal", Combine<EqualOperation>(this, other), this, other);
 
     /// <summary>1 where this equals other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Eq(float other) => Combine<EqualOperation>(this, Scalar(other));
+    public Tensor Eq(float other) => OperationTrace.Add("Equal", Combine<EqualOperation>(this, Scalar(other)), this, Scalar(other));
 
     /// <summary>Picks each element from one of two tensors.</summary>
     /// <param name="cond">Where this is not 0, a is used.</param>
@@ -393,7 +393,7 @@ public sealed partial class Tensor {
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <param name="index">Indices of the slices to take.</param>
     /// <returns>The selected slices, in the order of the index.</returns>
-    public Tensor IndexSelect(int dim, Tensor index) => PickSlices(dim, index.AsIndices(Size(dim)));
+    public Tensor IndexSelect(int dim, Tensor index) => PickSlices(dim, index.AsIndices(Size(dim)), index);
 
     /// <summary>Repeats each element in place along a dimension.</summary>
     /// <param name="repeats">Copies of each element.</param>

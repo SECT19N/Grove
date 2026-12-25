@@ -395,6 +395,20 @@ WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_b
 - `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
 - `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2 and similar models. Files with other rules, such as those of GPT-2 and BERT, are refused.
 
+## Using networks in other programs
+
+`Onnx` saves a trained network as an ONNX file, which ONNX Runtime, OpenVINO and many other programs can run without Grove:
+
+```csharp
+OnnxFile file = Onnx.Save("network.onnx", model, Tensor.Zeros(1, 3, 224, 224));      // an example input; wholeNumbers: true for tokens
+Console.WriteLine($"{file.Operations} steps, any batch size: {file.AnyBatchSize} {file.Reason}");
+```
+
+- It writes down what a network calculates instead of asking each layer, so networks of your own work too. All sizes except the batch are fixed in the file.
+- Compared with ONNX Runtime: the pretrained image networks, U-Net, the detector, the transformers, the speech reader and SmolLM2 give the same outputs. The speech reader keeps the batch size of the example.
+- An operation that ONNX does not have, or a network that reads values with `ToArray` or `Item`, gives an error. A decision such as "if the largest value is above 1" cannot always be noticed, so compare a few outputs if your network has one.
+- On a processor, ONNX Runtime was 1.2 to 3 times as fast as Grove for the pretrained networks, and the difference is larger for small ones. Use it if a finished network has to be quick.
+
 ## Several inputs and outputs
 
 Derive the model from `MultiModule` if it sees, for example, a photo and a table row, or gives more than one answer:
@@ -576,7 +590,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
-| `Grove.IO` | Checkpoints in the safetensors format, `.npy` and GGUF files |
+| `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
 | `Grove.Generate` | Published language models, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |

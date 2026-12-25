@@ -16,7 +16,7 @@ public sealed partial class Tensor {
 
     /// <summary>Same values with no gradient.</summary>
     /// <returns>The same values, cut off from gradient tracking.</returns>
-    public Tensor Detach() => new(storage, shape);
+    public Tensor Detach() => OperationTrace.Add("Identity", new Tensor(storage, shape), this);
 
     /// <summary>Computes the gradient of this one-element tensor for every weight that was used. Gradients add up until they are cleared.</summary>
     public void Backward() {

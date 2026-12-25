@@ -1,0 +1,153 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Grove.Nn;
+
+namespace Grove.IO.Tests;
+
+/// <summary>Tests for ONNX files. A small reader takes them apart and calculates their steps, so they are checked without other programs.</summary>
+public sealed class OnnxTests : IDisposable {
+    private readonly string path = Path.GetTempFileName();
+
+    /// <inheritdoc/>
+    public void Dispose() => File.Delete(path);
+
+    /// <summary>One field of a message: a whole number, or bytes.</summary>
+    private readonly record struct Field(int Number, long Value, byte[] Bytes) {
+        public string Text => Encoding.UTF8.GetString(Bytes);
+
+        public Field[] Inner => [.. Parse(Bytes)];
+    }
+
+    private static IEnumerable<Field> Parse(byte[] bytes) {
+        int position = 0;
+        while (position < bytes.Length) {
+            long key = Next();
+            if ((key & 7) is 0) {
+                yield return new Field((int) (key >> 3), Next(), []);
+                continue;
+            }
+            Assert.Equal(2, key & 7);
+            int length = (int) Next();
+            yield return new Field((int) (key >> 3), 0, bytes[position..(position += length)]);
+        }
+
+        long Next() {
+            long value = 0;
+            for (int shift = 0; ; shift += 7) {
+                byte own = bytes[position++];
+                value |= (long) (own & 127) << shift;
+                if (own < 128) {
+                    return value;
+                }
+            }
+        }
+    }
+
+    private Field[] Graph() {
+        Field[] model = [.. Parse(File.ReadAllBytes(path))];
+        Assert.Equal(17, model.Single(field => field.Number is 8).Inner.Single(field => field.Number is 2).Value);
+        return model.Single(field => field.Number is 7).Inner;
+    }
+
+    /// <summary>Calculates the steps of the file. Only the operations of the networks in these tests are known.</summary>
+    private Dictionary<string, Tensor> Run(params (string Name, Tensor Value)[] inputs) {
+        Field[] graph = Graph();
+        Dictionary<string, Tensor> known = inputs.ToDictionary(input => input.Name, input => input.Value);
+        foreach (Field[] stored in graph.Where(field => field.Number is 5).Select(field => field.Inner)) {
+            int[] shape = [.. stored.Where(field => field.Number is 1).Select(field => (int) field.Value)];
+            byte[] raw = stored.Single(field => field.Number is 9).Bytes;
+            float[] values = stored.Single(field => field.Number is 2).Value is 1 ? MemoryMarshal.Cast<byte, float>(raw).ToArray() : [.. MemoryMarshal.Cast<byte, long>(raw).ToArray().Select(value => (float) value)];
+            known.Add(stored.Single(field => field.Number is 8).Text, Tensor.FromArray(values, shape));
+        }
+        foreach (Field[] node in graph.Where(field => field.Number is 1).Select(field => field.Inner)) {
+            Tensor?[] input = [.. node.Where(field => field.Number is 1).Select(field => field.Text is "" ? null : known[field.Text])];         // every name must be known by now
+            Dictionary<string, int[]> settings = node.Where(field => field.Number is 5).Select(field => field.Inner).ToDictionary(setting => setting.Single(field => field.Number is 1).Text,
+                setting => setting.Where(field => field.Number is 3 or 8).Select(field => (int) field.Value).ToArray());
+            Tensor first = input[0]!;
+            int[] Whole(int index) => Array.ConvertAll(input[index]!.ToArray(), value => (int) value);
+            known.Add(node.Single(field => field.Number is 2).Text, node.Single(field => field.Number is 4).Text switch {
+                "Add" => first + input[1]!, "Sub" => first - input[1]!, "Mul" => first * input[1]!, "Div" => first / input[1]!, "MatMul" => first.MatMul(input[1]!),
+                "Relu" => first.Clamp(0, float.PositiveInfinity), "Clip" => first.Clamp(input[1]?.Item() ?? float.NegativeInfinity, input.Length > 2 ? input[2]!.Item() : float.PositiveInfinity),
+                "Exp" => first.Exp(), "Sqrt" => first.Sqrt(), "Sigmoid" => first.Sigmoid(), "Erf" => first.Erf(), "Identity" or "Cast" => first,
+                "ReduceMax" => first.Max(settings["axes"][0], settings["keepdims"][0] is 1), "ReduceSum" => first.Sum(Whole(1)[0], settings["keepdims"][0] is 1),
+                "Reshape" => first.Reshape(Whole(1)), "Expand" => first.Expand(Whole(1)), "Transpose" => first.Permute(settings["perm"]), "Shape" => Tensor.FromArray([.. first.Shape.Select(size => (float) size)], first.Rank),
+                "Slice" => first.Slice(Whole(3)[0], Whole(1)[0], Whole(2)[0]), "Concat" => Tensor.Cat(settings["axis"][0], [.. input.Select(part => part!)]),
+                "Gather" => Gather(first, settings["axis"][0], input[1]!),
+                "Conv" => Tensor.Convolve(first, input[1]!, settings["strides"][0], settings["pads"][3], settings["dilations"][1], settings["group"][0]),
+                "MaxPool" => Tensor.SlidingMax(first, settings["kernel_shape"][1], settings["strides"][1], settings["pads"][0]),
+                string kind => throw new NotSupportedException(kind)
+            });
+        }
+        return known;
+
+        static Tensor Gather(Tensor table, int axis, Tensor index) => table.IndexSelect(axis, index.Reshape(-1)).Reshape([.. table.Shape[..axis], .. index.Shape, .. table.Shape[(axis + 1)..]]);
+    }
+
+    private static string[] Sizes(Field description)
+        => [.. description.Inner.Single(field => field.Number is 2).Inner.Single().Inner.Single(field => field.Number is 2).Inner.Select(dim => dim.Inner[0].Number is 1 ? dim.Inner[0].Value.ToString() : dim.Inner[0].Text)];
+
+    /// <summary>Networks give the same answers from the file, also with another number of samples, and with the sizes they were saved with.</summary>
+    [Fact]
+    public void NetworksComeBack() {
+        Tensor.Seed(4);
+        Sequential images = new(new Conv2D(8, 3, padding: 1), new BatchNorm(), new Relu(), new MaxPool2D(2), new ResidualBlock(8), new SqueezeExcite(2), new Conv2D(8, 3, groups: 8), new Relu6(), new GlobalAvgPool(), new Dense(3), new Softmax());
+        OnnxFile file = Onnx.Save(path, images, Tensor.Randn(2, 3, 12, 14));
+        Assert.True(file.AnyBatchSize);
+        Assert.True(images.IsTraining);
+        Assert.Equal(["batch", "3", "12", "14"], Sizes(Graph().Single(field => field.Number is 11)));
+        Assert.Equal(["batch", "3"], Sizes(Graph().Single(field => field.Number is 12)));
+        images.SetTraining(false);
+        Tensor input = Tensor.Randn(5, 3, 12, 14);
+        Check.Close(images.Forward(input).ToArray(), Run(("input", input))["output"], 1e-5);
+
+        Sequential words = new(new Embedding(20, 8), new PositionalEmbedding(6), new TransformerEncoderLayer(8, 2, 16, causal: true), new LayerNorm(), new Dense(4));
+        Assert.True(Onnx.Save(path, words, Tensor.FromArray([3, 1, 4, 1, 5, 9], 1, 6), wholeNumbers: true).AnyBatchSize);
+        words.SetTraining(false);
+        input = Tensor.FromArray([.. Enumerable.Range(0, 18).Select(i => (float) i)], 3, 6);
+        Check.Close(words.Forward(input).ToArray(), Run(("input", input))["output"], 1e-5);
+        Assert.Contains(Graph().Where(field => field.Number is 5), stored => stored.Inner.Single(field => field.Number is 8).Text == words.NamedParameters().First().Name);
+    }
+
+    /// <summary>Has a price and a photo as inputs, and two outputs.</summary>
+    private sealed class Offer : MultiModule {
+        private readonly Dense price, photo;
+
+        public Offer() => (price, photo) = (AddChild(new Dense(4)), AddChild(new Dense(4)));
+
+        protected override IReadOnlyDictionary<string, Tensor> Run(IReadOnlyDictionary<string, Tensor> inputs) {
+            Tensor hidden = price.Forward(inputs["price"]) + photo.Forward(inputs["photo"]);
+            return new Dictionary<string, Tensor> { ["good"] = hidden.Sigmoid(), ["best"] = hidden.Max(1) };
+        }
+    }
+
+    /// <summary>Names of inputs and outputs are kept.</summary>
+    [Fact]
+    public void SeveralInputs() {
+        Offer model = new();
+        Tensor price = Tensor.Randn(2, 1), photo = Tensor.Randn(2, 7);
+        Onnx.Save(path, model, new Dictionary<string, Tensor> { ["price"] = price, ["photo"] = photo });
+        Dictionary<string, Tensor> found = Run(("price", price), ("photo", photo));
+        IReadOnlyDictionary<string, Tensor> expected = model.Forward(new Dictionary<string, Tensor> { ["price"] = price, ["photo"] = photo });
+        Check.Close(expected["good"].ToArray(), found["good"], 1e-6);
+        Check.Close(expected["best"].ToArray(), found["best"], 1e-6);
+    }
+
+    /// <summary>What a file cannot hold gives an error instead of a wrong file, and a fixed batch size is reported with its reason.</summary>
+    [Fact]
+    public void RefusesWhatItCannotWrite() {
+        Tensor sample = Tensor.Randn(2, 4);
+        Assert.Contains("ToArray", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input * input.ToArray()[0]), sample)).Message);
+        Assert.Contains("does not depend", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => Tensor.FromArray(input.ToArray(), input.Shape)), sample)).Message);
+        Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input.Argsort()), sample));
+        Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input.Max().Item() > 1.5f ? input : input + 1f), Tensor.FromArray([2.5f, 0.5f], 2, 1)));
+        Assert.Throws<ArgumentException>(() => Onnx.Save(path, new Dense(2), Tensor.Zeros(0, 4)));
+        OnnxFile file = Onnx.Save(path, new Lambda(input => input - input.Mean(0, keepDim: true)), sample);
+        Assert.False(file.AnyBatchSize);
+        Assert.NotEmpty(file.Reason);
+        Assert.Equal(["2", "4"], Sizes(Graph().Single(field => field.Number is 11)));
+        Dense small = new(3);
+        small.Build(sample);
+        small.Quantize(NumberType.Int8);
+        Assert.Contains("Quantize", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, small, sample)).Message);
+    }
+}

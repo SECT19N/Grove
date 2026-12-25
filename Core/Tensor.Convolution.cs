@@ -18,9 +18,9 @@ public sealed partial class Tensor {
                                 kernelHeight, weights.Size(-1), top, padding, stride, dilation, 1, groups);
         int batch = input.Size(0);
         int[] outputShape = flat ? [batch, shape.Filters, shape.OutputWidth] : [batch, shape.Filters, shape.OutputHeight, shape.OutputWidth];
-        return Record(ConvolveForward(input, weights, batch, shape, outputShape),
+        return OperationTrace.Add("Conv", Record(ConvolveForward(input, weights, batch, shape, outputShape),
             new Edge(input, gradient => ConvolveInputGradient(gradient, weights, batch, shape, input.shape)),
-            new Edge(weights, gradient => ConvolveWeightGradient(input, gradient, batch, shape, weights.shape)));
+            new Edge(weights, gradient => ConvolveWeightGradient(input, gradient, batch, shape, weights.shape))), input, weights, stride, padding, dilation, groups);
     }
 
     /// <summary>Transposed convolution: spreads every input value over the output through a filter.</summary>
@@ -41,9 +41,9 @@ public sealed partial class Tensor {
                                   height, input.Size(-1), kernelHeight, weights.Size(-1), top, padding, stride, dilation, 1, groups);
         int batch = input.Size(0);
         int[] outputShape = flat ? [batch, reverse.Channels, reverse.Width] : [batch, reverse.Channels, reverse.Height, reverse.Width];
-        return Record(ConvolveInputGradient(input, weights, batch, reverse, outputShape),
+        return OperationTrace.Add("ConvTranspose", Record(ConvolveInputGradient(input, weights, batch, reverse, outputShape),
             new Edge(input, gradient => ConvolveForward(gradient, weights, batch, reverse, input.shape)),
-            new Edge(weights, gradient => ConvolveWeightGradient(gradient, input, batch, reverse, weights.shape)));
+            new Edge(weights, gradient => ConvolveWeightGradient(gradient, input, batch, reverse, weights.shape))), input, weights, stride, padding, dilation, groups);
     }
 
     /// <summary>Largest value in each window. Padding never wins, and of equal values the first gets the gradient.</summary>
@@ -62,12 +62,12 @@ public sealed partial class Tensor {
             return onDevice;
         }
         (float[] values, int[] positions) = ConvolutionKernels.MaxPool(input.data, planes, shape);
-        return Record(new Tensor(values, outputShape), new Edge(input, null, (gradient, total) => {
+        return OperationTrace.Add("MaxPool", Record(new Tensor(values, outputShape), new Edge(input, null, (gradient, total) => {
             float[] own = gradient.data;
             for (int i = 0; i < positions.Length; i++) {
                 total[positions[i]] += own[i];
             }
-        }));
+        })), input, size, stride, padding);
     }
 
     /// <summary>Output length of a sliding window, or 0 when it does not fit.</summary>

@@ -9,6 +9,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Grove.Backends.OpenCl" />
     <InternalsVisibleTo Include="Grove.Backends.OpenCl.Tests" />
+    <InternalsVisibleTo Include="Grove.IO" />
   </ItemGroup>
 
 </Project>

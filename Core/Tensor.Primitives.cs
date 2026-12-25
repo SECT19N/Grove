@@ -124,7 +124,7 @@ public sealed partial class Tensor {
         if (missing < 0 || !Broadcasting.Shape(shape, target).AsSpan().SequenceEqual(target)) {
             throw new ArgumentException($"Cannot expand [{string.Join(", ", shape)}] to [{string.Join(", ", sizes)}].", nameof(sizes));
         }
-        return Record(new Tensor(StretchTo(target).storage, target), gradient => Broadcasting.SumToShape(gradient, shape));
+        return OperationTrace.Add("Expand", Record(new Tensor(StretchTo(target).storage, target), gradient => Broadcasting.SumToShape(gradient, shape)), this, target);
     }
 
     /// <summary>Keeps the lower triangle of each matrix and zeros the rest.</summary>
@@ -179,7 +179,7 @@ public sealed partial class Tensor {
                 output[block * size * inner + i] += output[block * size * inner + i - inner];
             }
         }
-        return Record(new Tensor(output, shape), gradient => gradient.Flip(dim).CumSum(dim).Flip(dim));
+        return OperationTrace.Add("CumSum", Record(new Tensor(output, shape), gradient => gradient.Flip(dim).CumSum(dim).Flip(dim)), this, dim);
     }
 
     /// <summary>Product of elements.</summary>
@@ -206,7 +206,7 @@ public sealed partial class Tensor {
             }
         }
         int[] kept = ShapeWith(dim, 1);
-        return Record(new Tensor(output, ReducedShape(dim, keepDim)), gradient => gradient.Reshape(kept) * new Tensor(others, shape));
+        return OperationTrace.Add("ReduceProd", Record(new Tensor(output, ReducedShape(dim, keepDim)), gradient => gradient.Reshape(kept) * new Tensor(others, shape)), this, dim, keepDim ? 1 : 0);
     }
 
     /// <summary>Sum over several dimensions.</summary>
@@ -242,15 +242,15 @@ public sealed partial class Tensor {
 
     /// <summary>Rounds down. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Floor() => MapFlat(MathF.Floor);
+    public Tensor Floor() => MapFlat(MathF.Floor, "Floor");
 
     /// <summary>Rounds up. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Ceil() => MapFlat(MathF.Ceiling);
+    public Tensor Ceil() => MapFlat(MathF.Ceiling, "Ceil");
 
     /// <summary>Rounds to the nearest whole number, halves to the even one. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Round() => MapFlat(MathF.Round);
+    public Tensor Round() => MapFlat(MathF.Round, "Round");
 
     /// <summary>1 where an element is not a number, else 0.</summary>
     /// <returns>A tensor of zeros and ones.</returns>
@@ -258,20 +258,20 @@ public sealed partial class Tensor {
 
     /// <summary>log(1 + x), exact for small values.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Log1p() => Map(value => (float) Math.Log(1.0 + value), gradient => gradient / (1f + this));
+    public Tensor Log1p() => Map("Log1p", value => (float) Math.Log(1.0 + value), gradient => gradient / (1f + this));
 
     /// <summary>exp(x) - 1, exact for small values.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Expm1() => Map(value => (float) (Math.Exp(value) - 1), gradient => gradient * Exp());
+    public Tensor Expm1() => Map("Expm1", value => (float) (Math.Exp(value) - 1), gradient => gradient * Exp());
 
     /// <summary>Tangent of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Tan() => Map(MathF.Tan, gradient => gradient / Cos().Square());
+    public Tensor Tan() => Map("Tan", MathF.Tan, gradient => gradient / Cos().Square());
 
     /// <summary>log(1 + exp(x)), without overflow and with the right slope everywhere.</summary>
     /// <returns>A tensor of the same shape.</returns>
     public Tensor Softplus()
-        => Map(value => (float) (Math.Max(value, 0) + Math.Log(1 + Math.Exp(-Math.Abs((double) value)))), gradient => gradient * Sigmoid());
+        => Map("Softplus", value => (float) (Math.Max(value, 0) + Math.Log(1 + Math.Exp(-Math.Abs((double) value)))), gradient => gradient * Sigmoid());
 
     /// <summary>Angle of the point (x, y), from -pi to pi.</summary>
     /// <param name="y">Vertical coordinates.</param>
