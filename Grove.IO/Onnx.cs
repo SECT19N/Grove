@@ -113,9 +113,9 @@ public static class Onnx {
     sealed class Graph {
         private readonly Trace first, second;
         private readonly IReadOnlyCollection<string> wholeNumbers;
-        private readonly Dictionary<Tensor, string> names = new(ReferenceEqualityComparer.Instance), constants = new(ReferenceEqualityComparer.Instance);
-        private readonly HashSet<Tensor> secondNames = new(ReferenceEqualityComparer.Instance);
-        private readonly Dictionary<Tensor, string> weightNames = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<Tensor, string> names = [with(ReferenceEqualityComparer.Instance)], constants = [with(ReferenceEqualityComparer.Instance)];
+        private readonly HashSet<Tensor> secondNames = [with(ReferenceEqualityComparer.Instance)];
+        private readonly Dictionary<Tensor, string> weightNames = [with(ReferenceEqualityComparer.Instance)];
         private readonly Dictionary<string, string> lists = [];
         private readonly HashSet<string> usedNames = [];
         private readonly List<Message> nodes = [], stored = [];
