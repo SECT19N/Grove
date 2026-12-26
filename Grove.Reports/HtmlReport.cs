@@ -166,7 +166,7 @@ public sealed class HtmlReport : Callback {
     }
 
     /// <summary>Losses may be infinite, which plain JSON does not allow.</summary>
-    internal static JsonSerializerOptions JsonOptions { get; } = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
+    internal static JsonSerializerOptions JsonOptions { get; } = new() { TypeInfoResolver = JsonSettings.Resolver, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
     /// <summary>The gradient chart has room for about 40 epochs.</summary>
     static bool ShowsEpoch(int epoch, int epochs) => epochs <= 40 || epoch % ((epochs + 39) / 40) is 0 || epoch is 1;

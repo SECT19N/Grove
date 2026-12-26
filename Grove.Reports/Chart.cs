@@ -112,7 +112,7 @@ public sealed class Chart {
                 y = values[i].Select(value => value is double number ? Math.Round(y.At(number), 1) : (double?) null),
                 text = values[i].Select(value => value is double number ? Number(number) : "")
             })
-        });
+        }, JsonSettings.Plain);
         svg.Append($"<g class='points' data-points='{Escape(points)}'/>");
         return new Chart(title, svg, Width, Height, [[xLabel, .. series.Select(line => line.Name)],
             .. places.Select((place, i) => (string[]) [Number(place), .. values.Select(line => line[i] is double value ? Number(value) : "")])]);

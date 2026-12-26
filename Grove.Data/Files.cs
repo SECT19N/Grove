@@ -180,7 +180,7 @@ public static class LineFiles {
     /// <param name="options">Settings of the JSON reader, or null to ignore upper and lower case in names.</param>
     /// <returns>One item per line that is not blank.</returns>
     public static ListDataset<T> ReadJson<T>(string path, JsonSerializerOptions? options = null) {
-        options ??= JsonSerializerOptions.Web;
+        options ??= new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = JsonSettings.Resolver };
         List<T> items = [];
         int number = 0;
         foreach (string line in File.ReadLines(path)) {

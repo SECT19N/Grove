@@ -59,7 +59,7 @@ public sealed record ColumnPlan(string Name, ColumnKind Kind, string Reason = ""
 public sealed class TablePreparation {
     const string Missing = "(missing)", Other = "(other)";
     static readonly string[] UsualDates = ["yyyy-MM-dd", "yyyy/MM/dd", "dd.MM.yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ssZ", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", "dd.MM.yyyy HH:mm"];
-    static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
+    static readonly JsonSerializerOptions Json = new() { TypeInfoResolver = JsonSettings.Resolver, Converters = { new JsonStringEnumConverter() } };
     private readonly State state;
     private readonly HashSet<string> missingTexts;
     private readonly CategoryEncoder? classes;

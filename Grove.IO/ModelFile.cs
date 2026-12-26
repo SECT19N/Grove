@@ -22,7 +22,7 @@ public static class ModelFile {
     const string NotePrefix = "note.";
     const string NamesKey = "names";
     const string LayersKey = "layers";
-    static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() }, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+    static readonly JsonSerializerOptions Json = new() { TypeInfoResolver = JsonSettings.Resolver, Converters = { new JsonStringEnumConverter() }, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
     /// <summary>Saves structure and weights. An existing file is replaced only once the new one is complete.</summary>
     /// <param name="path">File to create or replace.</param>
@@ -39,7 +39,7 @@ public static class ModelFile {
         Writer writer = new();
         Dictionary<string, string> texts = notes is null ? [] : notes.ToDictionary(entry => NotePrefix + entry.Key, entry => entry.Value);
         texts[StructureKey] = writer.Describe(model).ToJsonString();
-        texts[InputsKey] = JsonSerializer.Serialize(model.InputShapes);
+        texts[InputsKey] = JsonSerializer.Serialize(model.InputShapes, JsonSettings.Plain);
         Checkpoint.Save(path, model, metadata: texts, extra: writer.Tensors);
     }
 
@@ -58,7 +58,7 @@ public static class ModelFile {
         }
         Dictionary<string, Tensor> tensors = structure.Contains(Writer.TensorMark, StringComparison.Ordinal) ? Checkpoint.LoadExtra(path) : [];
         try {
-            Dictionary<string, int[]> shapes = JsonSerializer.Deserialize<Dictionary<string, int[]>>(inputs)!;
+            Dictionary<string, int[]> shapes = JsonSerializer.Deserialize<Dictionary<string, int[]>>(inputs, JsonSettings.Plain)!;
             Module Create() => new Reader(tensors).Create(JsonNode.Parse(structure)!);
             Module model = Create();
             try {
