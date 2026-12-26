@@ -24,12 +24,13 @@ static class ChatSamples {
     ];
 
     /// <summary>Chats in the terminal, or answers one question.</summary>
-    /// <param name="arguments">Number type of the weights, such as Int8 or Float32, then a question. Without a question, it asks for one again and again. An empty line ends it. A folder of another model may come first.</param>
+    /// <param name="arguments">Number type of the weights, such as Int8 or Float32, then a question. Without a question, it asks for one again and again. An empty line ends it. A folder or a GGUF file of another model may come first.</param>
     public static void RunChat(string[] arguments) {
-        string folder = arguments.Length > 0 && Directory.Exists(arguments[0]) ? arguments[0] : SmolLm();
+        string folder = arguments.Length > 0 && Path.Exists(arguments[0]) ? arguments[0] : SmolLm();
         string[] rest = folder == arguments.FirstOrDefault() ? arguments[1..] : arguments;
         NumberType type = rest.Length > 0 ? Enum.Parse<NumberType>(rest[0], ignoreCase: true) : NumberType.Int8;
-        LanguageModel model = LanguageModel.Load(folder, type is NumberType.Float32 ? null : type);
+        NumberType? packed = type is NumberType.Float32 ? null : type;
+        LanguageModel model = File.Exists(folder) ? LanguageModel.LoadGguf(folder, packed) : LanguageModel.Load(folder, packed);
         Console.WriteLine($"{Path.GetFileName(folder)}, {model.Network.ByteCount() / 1e6:F0} MB as {type}");
         List<ChatMessage> messages = [];
         Random random = new();

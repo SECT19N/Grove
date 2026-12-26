@@ -335,7 +335,7 @@ Language models gain more. This is SmolLM2-135M on the same laptop, writing one 
 - For `Ternary`, wrap the layers while training: `new QuantizationAware(new Dense(128), NumberType.Ternary)`.
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
-`GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
+`LanguageModel.LoadGguf` runs the language models in llama.cpp files. For other models, `GgufFile` reads the weights and settings (F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_0, Q5_1, Q4_K, Q4_0 and Q4_1), and `WeightMap` helps to match their names with yours.
 
 ## Pictures and texts together
 
@@ -388,6 +388,16 @@ foreach (string piece in model.Answer(messages, new Random(), new GenerationOpti
 }
 ```
 
+A single GGUF file, the format of llama.cpp, works too. It brings its settings and its tokenizer along:
+
+```csharp
+LanguageModel model = LanguageModel.LoadGguf("SmolLM2-135M-Instruct-Q4_K_M.gguf", NumberType.Int4);
+```
+
+- Llama from version 3 on, SmolLM2, Qwen 2, 2.5 and 3 are supported. Files with a tokenizer of the kind `llama`, such as those of Llama 2 and Mistral, are refused.
+- Most files with 4, 5, 6, 8, 16 or 32 bits can be read, but not `Q2_K`, `Q3_K` and `IQ`. The numbers are unpacked and packed again in the type that you choose, which loses a little more.
+- Checked with the real SmolLM2-135M: from a file with 16 bits, all scores are the same as from the published files up to 0.0001.
+
 To teach it something new, train small additions with conversations of your own. Only the words of the assistant are learned:
 
 ```csharp
@@ -397,7 +407,9 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
 ```
 
 - Llama up to 3.3, SmolLM2, Qwen 2, 2.5 and 3, and Mistral are supported. The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), other kinds such as `yarn` do not. Settings that Grove cannot calculate give an error with their name.
-- Tested with the real SmolLM2-135M. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral are only checked against a second calculation written by hand.
+- Tested with the real SmolLM2-135M and Qwen3-0.6B. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral, and with them the stretched positions, are only checked against a second calculation written by hand.
+- Weights are packed one by one while loading. Qwen3-0.6B as `Int8` takes 600 MB, and needed 4.7 GB for a moment while loading.
+- Qwen 3 thinks aloud before it answers. Write `/no_think` at the end of a question to keep it short.
 - `JsonTokenizer` reads the tokenizers of these models, of Gemma, and of BERT.
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
 

@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text.Json;
 using Grove.IO;
+using Grove.Nn;
 using Grove.Models;
 using Grove.Text;
 
@@ -171,6 +172,106 @@ public sealed class LanguageModelTests : IDisposable {
         string answer = string.Concat(model.Answer([new ChatMessage(ChatTemplate.User, "hi")], new Random(4), options));
         Assert.Equal(model.Tokenizer.Decode(Generator.Generate(model.Network, prompt, new Random(4), options with { StopTokens = [96, 97, 98] })), answer);
         Assert.NotEmpty(string.Concat(model.Continue("once", new Random(4), options)));
+    }
+
+    /// <summary>Writes the same model as a GGUF file, in the way of llama.cpp.</summary>
+    private string WriteGguf(string type, Dictionary<string, Tensor> tensors, float[]? factors = null, string rules = "smollm", float rotaryBase = 50000) {
+        const uint Whole = 4, Real = 6, Text = 8, List = 9;
+        string path = Path.Combine(folder, "model.gguf");
+        int head = tensors["model.layers.0.self_attn.q_proj.weight"].Size(0) / 4;
+        (string Name, uint Kind, object Value)[] settings = [
+            ("general.architecture", Text, type), ($"{type}.embedding_length", Whole, 16u), ($"{type}.attention.head_count", Whole, 4u), ($"{type}.attention.head_count_kv", Whole, 2u), ($"{type}.block_count", Whole, 2u),
+            ($"{type}.feed_forward_length", Whole, 24u), ($"{type}.context_length", Whole, 64u), ($"{type}.attention.layer_norm_rms_epsilon", Real, 1e-5f), ($"{type}.rope.freq_base", Real, rotaryBase), ($"{type}.attention.key_length", Whole, (uint) head),
+            ("tokenizer.ggml.model", Text, "gpt2"), ("tokenizer.ggml.pre", Text, rules), ("tokenizer.ggml.tokens", List, Tokens), ("tokenizer.ggml.token_type", List, Tokens.Select(token => Special.Contains(token) ? 3 : 1).ToArray()),
+            ("tokenizer.ggml.merges", List, Array.Empty<string>()), ("tokenizer.ggml.eos_token_id", Whole, 96u)
+        ];
+        (string From, string To)[] names = [("model.embed_tokens", "token_embd"), ("model.norm", "output_norm"), ("lm_head", "output"), ("model.layers.", "blk."), ("self_attn.q_norm", "attn_q_norm"), ("self_attn.k_norm", "attn_k_norm"),
+            ("self_attn.q_proj", "attn_q"), ("self_attn.k_proj", "attn_k"), ("self_attn.v_proj", "attn_v"), ("self_attn.o_proj", "attn_output"), ("mlp.gate_proj", "ffn_gate"), ("mlp.up_proj", "ffn_up"), ("mlp.down_proj", "ffn_down"), ("input_layernorm", "attn_norm"), ("post_attention_layernorm", "ffn_norm")];
+        List<(string Name, int[] Shape, float[] Values)> weights = [];
+        foreach ((string name, Tensor value) in tensors) {
+            float[] values = value.ToArray();
+            int groups = type is not "llama" ? 0 : name.EndsWith("q_proj.weight") ? 4 : name.EndsWith("k_proj.weight") ? 2 : 0;
+            if (groups > 0) {
+                // Row 0 of a head stays, then comes the first row of its second half, and so on.
+                float[] turned = new float[values.Length];
+                for (int row = 0; row < groups * head; row++) {
+                    int place = row % head, target = row / head * head + (place < head / 2 ? 2 * place : 2 * (place - head / 2) + 1);
+                    values.AsSpan(row * 16, 16).CopyTo(turned.AsSpan(target * 16));
+                }
+                values = turned;
+            }
+            weights.Add((names.Aggregate(name, (text, pair) => text.Replace(pair.From, pair.To)), value.Shape, values));
+        }
+        if (factors is not null) {
+            weights.Add(("rope_freqs.weight", [factors.Length], factors));
+        }
+        using BinaryWriter writer = new(File.Create(path));
+        writer.Write("GGUF"u8);
+        writer.Write(3u);
+        writer.Write((ulong) weights.Count);
+        writer.Write((ulong) settings.Length);
+        foreach ((string name, uint kind, object value) in settings) {
+            WriteText(name);
+            writer.Write(kind);
+            switch (value) {
+                case uint number: writer.Write(number); break;
+                case float number: writer.Write(number); break;
+                case string text: WriteText(text); break;
+                case string[] texts: writer.Write(Text); writer.Write((ulong) texts.Length); Array.ForEach(texts, WriteText); break;
+                case int[] numbers: writer.Write(5u); writer.Write((ulong) numbers.Length); Array.ForEach(numbers, writer.Write); break;
+            }
+        }
+        ulong offset = 0;
+        foreach ((string name, int[] shape, float[] values) in weights) {
+            WriteText(name);
+            writer.Write((uint) shape.Length);
+            foreach (int size in shape.Reverse()) {
+                writer.Write((ulong) size);
+            }
+            writer.Write(0u);
+            writer.Write(offset);
+            offset += (ulong) (values.Length * 4 + 31) / 32 * 32;
+        }
+        foreach ((_, _, float[] values) in weights) {
+            writer.Write(new byte[(32 - writer.BaseStream.Position % 32) % 32]);
+            Array.ForEach(values, writer.Write);
+        }
+        return path;
+
+        void WriteText(string text) {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            writer.Write((ulong) bytes.Length);
+            writer.Write(bytes);
+        }
+    }
+
+    /// <summary>A GGUF file gives the same model as the published files, whose scores are checked above.</summary>
+    [Theory]
+    [InlineData("llama", true), InlineData("llama", false), InlineData("qwen2", true), InlineData("qwen3", false)]
+    public void ReadsGguf(string type, bool tied) {
+        Dictionary<string, Tensor> tensors = WriteModel(type, tied);
+        LanguageModel expected = LanguageModel.Load(folder), model = LanguageModel.LoadGguf(WriteGguf(type, tensors));
+        Tensor input = Check.Of([5, 90, 5, 33, 0, 71], 1, 6);
+        Check.Close(expected.Network.Forward(input).ToArray(), model.Network.Forward(input), 1e-4);
+        Assert.Equal(expected.Tokenizer.Encode("it's 12 <a>\n"), model.Tokenizer.Encode("it's 12 <a>\n"));
+        Assert.Equal([96, 97], model.StopTokens);
+        Assert.NotNull(model.Chat);
+        LanguageModel packed = LanguageModel.LoadGguf(WriteGguf(type, tensors), NumberType.Int8);
+        Assert.True(packed.Network.ByteCount() < model.Network.ByteCount() / 2);
+        Check.Close(LanguageModel.Load(folder, NumberType.Int8).Network.Forward(input).ToArray(), packed.Network.Forward(input), 1e-4);
+    }
+
+    /// <summary>The finished factors of stretched positions in a GGUF file are recognized, and unknown ones refused. So are unknown rules for cutting text.</summary>
+    [Fact]
+    public void ReadsStretchedGguf() {
+        const float Base = 5_000_000;
+        object rope = new Dictionary<string, object> { ["rope_type"] = "llama3", ["rope_theta"] = Base, ["factor"] = 8.0, ["low_freq_factor"] = 1.0, ["high_freq_factor"] = 4.0, ["original_max_position_embeddings"] = 8192 };
+        Dictionary<string, Tensor> tensors = WriteModel("llama", true, rope);
+        Tensor input = Check.Of([5, 90, 5, 33, 0, 71], 1, 6);
+        LanguageModel model = LanguageModel.LoadGguf(WriteGguf("llama", tensors, [1, 8], rotaryBase: Base));
+        Check.Close(LanguageModel.Load(folder).Network.Forward(input).ToArray(), model.Network.Forward(input), 1e-4);
+        Assert.Contains("rope_freqs", Assert.Throws<NotSupportedException>(() => LanguageModel.LoadGguf(WriteGguf("llama", tensors, [2, 8], rotaryBase: Base))).Message);
+        Assert.Contains("tekken", Assert.Throws<NotSupportedException>(() => LanguageModel.LoadGguf(WriteGguf("llama", tensors, rules: "tekken"))).Message);
     }
 
     /// <summary>What cannot be calculated correctly is named instead of ignored.</summary>

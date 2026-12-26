@@ -18,7 +18,7 @@ public sealed record RotaryScaling(float Factor) {
     /// <param name="headSize">Features per head.</param>
     /// <param name="theta">Base of the rotation frequencies.</param>
     /// <returns>One factor for each pair of features.</returns>
-    internal float[] Factors(int headSize, float theta) {
+    public float[] Factors(int headSize, float theta) {
         float[] factors = new float[headSize / 2];
         for (int pair = 0; pair < factors.Length; pair++) {
             double turns = OriginalLength * Math.Pow(theta, -2.0 * pair / headSize) / (2 * Math.PI);

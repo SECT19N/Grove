@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Grove.Core;
 using Grove.IO;
@@ -38,8 +39,9 @@ public sealed partial class LanguageModel {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = Read(configPath);
         Gpt network = CreateNetwork(config.RootElement, configPath);
-        // Weights are created only to be replaced. One token is enough for that.
+        // Weights are created only to be replaced. One token is enough for that. They are packed first, so the real ones are packed one by one as they arrive.
         network.Build(Tensor.Zeros(1, 1));
+        Pack(network, type);
         WeightMap.Load(Tensors(folder), network, WeightMap.Rules(
             ("rotary_emb\\.inv_freq$", null), ("^lm_head\\.weight$", network.HasSeparateOutput ? "output" : null),
             ("^model\\.embed_tokens\\.weight$", "tokens"), ("^model\\.norm\\.weight$", "norm.scale"), ("^model\\.layers\\.", "layer"),
@@ -48,13 +50,90 @@ public sealed partial class LanguageModel {
             ("\\.self_attn\\.q_proj\\.", ".attention.query_"), ("\\.self_attn\\.k_proj\\.", ".attention.key_"), ("\\.self_attn\\.v_proj\\.", ".attention.value_"), ("\\.self_attn\\.o_proj\\.", ".attention.output_"),
             ("\\.mlp\\.gate_proj\\.", ".feedForward.input_"), ("\\.mlp\\.up_proj\\.", ".feedForward.gate_"), ("\\.mlp\\.down_proj\\.", ".feedForward.output_"),
             ("_weight$", "Weights"), ("_bias$", "Bias")), folder, outputsFirst: true);
+        JsonTokenizer tokenizer = JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json"));
+        // The template is a small program. Only the usual instructions are of interest, and they stand in it as plain text.
+        string settings = Path.Combine(folder, "tokenizer_config.json");
+        using JsonDocument? json = File.Exists(settings) ? Read(settings) : null;
+        return Create(network, tokenizer, json is not null && json.RootElement.TryGetProperty("chat_template", out JsonElement template) && template.ValueKind is JsonValueKind.String ? template.GetString() : null,
+                      Stops(folder, config.RootElement));
+    }
+
+    /// <summary>Loads a model from a GGUF file, the format of llama.cpp. It holds the settings, the tokenizer and the weights.</summary>
+    /// <param name="path">File to read. Llama, SmolLM2, Qwen 2, 2.5 and 3 are supported.</param>
+    /// <param name="type">Number type for the weights, or null for 32-bit floats. The packed numbers of the file are unpacked first, so packing them again loses a little.</param>
+    /// <returns>The model.</returns>
+    public static LanguageModel LoadGguf(string path, NumberType? type = null) {
+        using GgufFile file = new(path);
+        IReadOnlyDictionary<string, object> settings = file.Metadata;
+        string kind = settings.GetValueOrDefault("general.architecture") as string ?? "";
+        if (kind is not ("llama" or "qwen2" or "qwen3")) {
+            throw new NotSupportedException($"{path} holds a model of the type '{kind}'. Supported are llama, qwen2 and qwen3.");
+        }
+        if (!file.Tensors.TryGetValue("token_embd.weight", out GgufTensor? table)) {
+            throw new InvalidDataException($"{path} has no table of tokens.");
+        }
+        bool isTied = !file.Tensors.ContainsKey("output.weight");
+        // The same settings as in a config.json, so there is one place that knows what is supported.
+        JsonObject config = new() {
+            ["model_type"] = kind, ["vocab_size"] = table.Shape[0], ["tie_word_embeddings"] = isTied, ["hidden_size"] = Of("embedding_length"), ["num_attention_heads"] = Of("attention.head_count"),
+            ["num_key_value_heads"] = Of("attention.head_count_kv"), ["num_hidden_layers"] = Of("block_count"), ["intermediate_size"] = Of("feed_forward_length"), ["max_position_embeddings"] = Of("context_length"),
+            ["rms_norm_eps"] = Of("attention.layer_norm_rms_epsilon"), ["rope_theta"] = Of("rope.freq_base"), ["head_dim"] = Of("attention.key_length")
+        };
+        if (settings.GetValueOrDefault($"{kind}.rope.scaling.type") is string scaling and not "none") {
+            config["rope_scaling"] = new JsonObject { ["rope_type"] = scaling, ["factor"] = Of("rope.scaling.factor") };
+        }
+        if (file.Tensors.ContainsKey("rope_freqs.weight")) {
+            // The file holds only the finished factors. All published models of this kind share the other settings, and the comparison makes sure.
+            float[] factors = file.Load("rope_freqs.weight").ToArray();
+            RotaryScaling guess = new(factors.Max()) { LowFactor = 1, HighFactor = 4, OriginalLength = 8192 };
+            float[] expected = guess.Factors(2 * factors.Length, Convert.ToSingle(settings.GetValueOrDefault($"{kind}.rope.freq_base") ?? 10000f));
+            if (factors.Zip(expected, (factor, share) => Math.Abs(factor * share - 1)).Max() > 1e-3) {
+                throw new NotSupportedException($"{path} stretches its rotary positions in an unknown way (rope_freqs).");
+            }
+            config["rope_scaling"] = new JsonObject { ["rope_type"] = "llama3", ["factor"] = guess.Factor, ["low_freq_factor"] = guess.LowFactor, ["high_freq_factor"] = guess.HighFactor, ["original_max_position_embeddings"] = guess.OriginalLength };
+        }
+        using JsonDocument json = JsonDocument.Parse(config.ToJsonString());
+        Gpt network = CreateNetwork(json.RootElement, path);
+        int heads = Convert.ToInt32(settings[$"{kind}.attention.head_count"]), sharedHeads = Convert.ToInt32(settings.GetValueOrDefault($"{kind}.attention.head_count_kv") ?? heads);
+        network.Build(Tensor.Zeros(1, 1));
+        Pack(network, type);
+        Dictionary<string, WeightSource> tensors = [];
+        foreach ((string name, GgufTensor tensor) in file.Tensors.Where(entry => entry.Key is not "rope_freqs.weight")) {
+            int groups = kind is not "llama" ? 0 : name.EndsWith(".attn_q.weight", StringComparison.Ordinal) ? heads : name.EndsWith(".attn_k.weight", StringComparison.Ordinal) ? sharedHeads : 0;
+            tensors[name] = new WeightSource(tensor.Shape, () => groups is 0 ? file.Load(name) : InHalves(file.Load(name), groups));
+        }
+        WeightMap.Load(tensors, network, WeightMap.Rules(
+            ("^token_embd\\.weight$", "tokens"), ("^output\\.weight$", "output"), ("^output_norm\\.weight$", "norm.scale"), ("^blk\\.", "layer"),
+            ("\\.attn_norm\\.weight$", ".attentionNorm.scale"), ("\\.ffn_norm\\.weight$", ".feedForwardNorm.scale"),
+            ("\\.attn_q_norm\\.weight$", ".attention.queryNorm.scale"), ("\\.attn_k_norm\\.weight$", ".attention.keyNorm.scale"),
+            ("\\.attn_q\\.", ".attention.query_"), ("\\.attn_k\\.", ".attention.key_"), ("\\.attn_v\\.", ".attention.value_"), ("\\.attn_output\\.", ".attention.output_"),
+            ("\\.ffn_gate\\.", ".feedForward.input_"), ("\\.ffn_up\\.", ".feedForward.gate_"), ("\\.ffn_down\\.", ".feedForward.output_"),
+            ("_weight$", "Weights"), ("_bias$", "Bias")), path, outputsFirst: true);
+        return Create(network, JsonTokenizer.FromGguf(settings), settings.GetValueOrDefault("tokenizer.chat_template") as string,
+                      new[] { "eos", "eot" }.Select(name => settings.GetValueOrDefault($"tokenizer.ggml.{name}_token_id")).OfType<object>().Select(Convert.ToInt32));
+
+        JsonNode? Of(string name) => settings.GetValueOrDefault($"{kind}.{name}") switch {
+            null => null, string text => text, float real => real, double real => real, object number and (byte or ushort or uint or int or long or ulong) => Convert.ToInt64(number),
+            _ => throw new InvalidDataException($"{path} has a wrong value for '{kind}.{name}'.")
+        };
+    }
+
+    /// <summary>llama.cpp writes the two numbers that turn together next to each other. Published files, and Grove, keep the first ones of all pairs in one half of the head and the second ones in the other.</summary>
+    static Tensor InHalves(Tensor weight, int groups) {
+        int rows = weight.Size(0), columns = weight.Size(1);
+        return weight.Reshape(groups, rows / groups / 2, 2, columns).Transpose(1, 2).Reshape(rows, columns);
+    }
+
+    static void Pack(Gpt network, NumberType? type) {
         if (type is not null) {
             network.Quantize(name => name.EndsWith(".scale", StringComparison.Ordinal) || name.EndsWith("Bias", StringComparison.Ordinal) ? NumberType.Float32 : type.Value);
         }
-        JsonTokenizer tokenizer = JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json"));
-        ChatFormat? format = FindFormat(folder, tokenizer);
+    }
+
+    static LanguageModel Create(Gpt network, JsonTokenizer tokenizer, string? template, IEnumerable<int> stops) {
+        ChatFormat? format = FindFormat(tokenizer, template);
         ChatTemplate? chat = format is null ? null : new ChatTemplate(tokenizer, format);
-        return new LanguageModel(network, tokenizer, chat, [.. Stops(folder, config.RootElement).Concat(chat is null ? [] : [chat.EndId]).Distinct()]);
+        return new LanguageModel(network, tokenizer, chat, [.. stops.Concat(chat is null ? [] : [chat.EndId]).Distinct()]);
     }
 
     /// <summary>Answers a conversation, piece by piece.</summary>
@@ -151,39 +230,35 @@ public sealed partial class LanguageModel {
     }
 
     /// <summary>Reads all weights. Large models are spread over several files, and an index names them.</summary>
-    static Dictionary<string, Tensor> Tensors(string folder) {
+    static Dictionary<string, WeightSource> Tensors(string folder) {
         string single = Path.Combine(folder, "model.safetensors"), index = single + ".index.json";
         if (!File.Exists(index)) {
-            return Safetensors.Load(single).Tensors;
+            return Stored(single);
         }
         using JsonDocument parts = Read(index);
-        Dictionary<string, Tensor> all = [];
+        Dictionary<string, WeightSource> all = [];
         foreach (string part in parts.RootElement.GetProperty("weight_map").EnumerateObject().Select(entry => entry.Value.GetString()!).Distinct()) {
             if (part != Path.GetFileName(part)) {
                 throw new InvalidDataException($"{index} names a file outside its folder: {part}.");
             }
-            foreach ((string name, Tensor value) in Safetensors.Load(Path.Combine(folder, part)).Tensors) {
+            foreach ((string name, WeightSource value) in Stored(Path.Combine(folder, part))) {
                 all[name] = value;
             }
         }
         return all;
+
+        // Published files mostly hold numbers of 16 bits. They stay that way until each weight has its turn.
+        static Dictionary<string, WeightSource> Stored(string path) => Safetensors.LoadStored(path).Tensors.ToDictionary(entry => entry.Key, entry => new WeightSource(entry.Value.Shape, entry.Value.ToTensor));
     }
 
-    static ChatFormat? FindFormat(string folder, JsonTokenizer tokenizer) {
+    static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {
         if (tokenizer.HasSpecial("<|start_header_id|>") && tokenizer.HasSpecial("<|eot_id|>")) {
             return ChatFormat.Llama3;
         }
         if (!tokenizer.HasSpecial("<|im_start|>") || !tokenizer.HasSpecial("<|im_end|>")) {
             return null;
         }
-        // The template is a small program. Only the usual instructions are of interest, and they stand in it as plain text.
-        string settings = Path.Combine(folder, "tokenizer_config.json");
-        if (!File.Exists(settings)) {
-            return ChatFormat.ChatMl();
-        }
-        using JsonDocument json = Read(settings);
-        return ChatFormat.ChatMl(json.RootElement.TryGetProperty("chat_template", out JsonElement template) && template.ValueKind is JsonValueKind.String
-            && UsualSystem().Match(template.GetString()!) is { Success: true } match ? match.Groups[1].Value : null);
+        return ChatFormat.ChatMl(template is not null && UsualSystem().Match(template) is { Success: true } match ? match.Groups[1].Value : null);
     }
 
     [GeneratedRegex(@"<\|im_start\|>system(?:\n|\\n)([^<{']+)<\|im_end\|>")]

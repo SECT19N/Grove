@@ -149,13 +149,24 @@ public sealed class CheckpointTests : IDisposable {
         byte[] codes = new byte[128];
         codes[0] = 9 << 4;                                           // first number of group 1
         codes[64 + 3] = 6 << 4;                                      // fourth number of group 5
+        byte[] fifth = new byte[32], six = new byte[210];
+        fifth[3] = 1 << 5;                                           // fourth number of group 5: 16 more
+        six[64 + 32 + 5] = 11 << 4;                                  // second half, last quarter, sixth number: 11 + 2 * 16
+        six[128 + 32 + 5] = 2 << 6;
+        six[192 + (128 + 96) / 16] = 0xFD;                           // its scale: -3
+        half.CopyTo(six, 208);
         (string Name, ulong[] Sizes, uint Type, byte[] Bytes)[] tensors = [
             ("plain", [3, 2], 0, [.. new[] { 1f, 2, 3, 4, 5, 6 }.SelectMany(BitConverter.GetBytes)]),
             ("half", [2], 1, [.. half, .. quarter]),
             ("bytes", [32, 1], 8, [.. half, .. Enumerable.Range(0, 32).Select(i => (byte) (sbyte) (i - 16))]),
             ("bits", [32], 2, [.. quarter, .. Enumerable.Range(0, 16).Select(i => (byte) (i | (15 - i) << 4))]),
             ("groups", [256], 12, [.. half, .. quarter, .. small, .. codes]),
-            ("other", [32], 7, new byte[24])
+            ("five", [256], 13, [.. half, .. quarter, .. small, .. fifth, .. codes]),
+            ("six", [256], 14, six),
+            ("old4", [32], 3, [.. half, .. quarter, 3 | 7 << 4, .. new byte[15]]),
+            ("old5", [32], 6, [.. half, 1, 0, 2, 0, 3, 7 << 4, .. new byte[14]]),
+            ("old51", [32], 7, [.. half, .. quarter, 1, 0, 2, 0, 3, 7 << 4, .. new byte[14]]),
+            ("other", [256], 10, new byte[84])
         ];
         using (BinaryWriter writer = new(File.Create(path))) {
             void Text(string text) { writer.Write((ulong) text.Length); writer.Write(System.Text.Encoding.UTF8.GetBytes(text)); }
@@ -188,7 +199,18 @@ public sealed class CheckpointTests : IDisposable {
             Assert.Equal(0.5f * 40 * 9 - 0.25f * 7, groups[32]);
             Assert.Equal(-0.25f * 7, groups[33]);
             Assert.Equal(0.5f * 35 * 6 - 0.25f * 21, groups[5 * 32 + 3]);
-            Assert.Contains("Q5_1", Assert.Throws<NotSupportedException>(() => file.Load("other")).Message);
+            float[] five = file.Load("five").ToArray();
+            Assert.Equal(groups[..(5 * 32 + 3)], five[..(5 * 32 + 3)]);
+            Assert.Equal(0.5f * 35 * 22 - 0.25f * 21, five[5 * 32 + 3]);
+            float[] sixth = file.Load("six").ToArray();
+            Assert.Equal(0.5f * -3 * (11 + 32 - 32), sixth[128 + 96 + 5]);
+            Assert.Equal(0.5f * -3 * -32, sixth[128 + 96 + 6]);
+            Assert.Equal(0, sixth[0]);
+            float[] old4 = file.Load("old4").ToArray(), old5 = file.Load("old5").ToArray(), old51 = file.Load("old51").ToArray();
+            Assert.Equal([0.5f * 3 + 0.25f, 0.25f, 0.5f * 7 + 0.25f], [old4[0], old4[1], old4[16]]);
+            Assert.Equal([0.5f * (19 - 16), 0.5f * -16, 0.5f * (23 - 16)], [old5[0], old5[1], old5[17]]);
+            Assert.Equal([0.5f * 19 + 0.25f, 0.25f, 0.5f * 23 + 0.25f], [old51[0], old51[1], old51[17]]);
+            Assert.Contains("Q2_K", Assert.Throws<NotSupportedException>(() => file.Load("other")).Message);
             Assert.Throws<ArgumentException>(() => file.Load("nothing"));
         }
         byte[] all = File.ReadAllBytes(path);
