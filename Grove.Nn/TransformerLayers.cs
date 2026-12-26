@@ -14,6 +14,11 @@ public interface IKeyValueCache {
     (Tensor Keys, Tensor Values) Append(Tensor newKeys, Tensor newValues);
 }
 
+/// <summary>Keeps the keys and values of a context that stays the same, such as a sound that is written down token by token. Use a new one for each context and layer.</summary>
+public sealed class ContextCache {
+    internal (Tensor Keys, Tensor Values)? Stored { get; set; }
+}
+
 /// <summary>Attention with several heads over [batch, time, features]. With one input it attends to itself.</summary>
 public sealed class MultiHeadAttention : Module {
     private readonly int features;
@@ -78,19 +83,23 @@ public sealed class MultiHeadAttention : Module {
     private int HeadSize => headSize ?? features / heads;
 
     /// <inheritdoc/>
-    protected override Tensor Run(Tensor input) => Run(input, null, null, null);
+    protected override Tensor Run(Tensor input) => Run(input, null, null, null, null);
 
     /// <summary>Attends to another sequence, or uses a mask or a cache.</summary>
     /// <param name="input">Sequence that asks, [batch, time, features].</param>
     /// <param name="context">Sequence that is looked at, or null for the input itself.</param>
     /// <param name="mask">Added to the scores: 0 keeps a position and minus infinity hides it. Must broadcast to [batch, heads, time, contextTime].</param>
     /// <param name="cache">Earlier keys and values, or null. Only for self-attention.</param>
+    /// <param name="contextCache">Keys and values of the context, or null to compute them every time.</param>
     /// <returns>The attended sequence, shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, mask, cache));
+    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null) => Observe(input, () => Run(input, context, mask, cache, contextCache));
 
-    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache) {
+    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache) {
         if (context is not null && cache is not null) {
             throw new ArgumentException("A cache works only with self-attention.", nameof(cache));
+        }
+        if (context is null && contextCache is not null) {
+            throw new ArgumentException("There is no context to keep.", nameof(contextCache));
         }
         Tensor source = context ?? input;
         if (queryWeights is null) {
@@ -107,10 +116,9 @@ public sealed class MultiHeadAttention : Module {
             }
         }
         Tensor queries = Attention.SplitHeads(Project(queryWeights, queryBias, input), heads);
-        Tensor keys = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
-        Tensor values = Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads);
         queries = queryNorm?.Forward(queries) ?? queries;
-        keys = keyNorm?.Forward(keys) ?? keys;
+        (Tensor keys, Tensor values) = contextCache?.Stored ?? Look();
+        contextCache?.Stored = (keys, values);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
             queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling);
@@ -127,6 +135,11 @@ public sealed class MultiHeadAttention : Module {
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
         Tensor attended = Attention.ScaledDotProduct(queries, keys, values, mask);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
+
+        (Tensor, Tensor) Look() {
+            Tensor own = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
+            return (keyNorm?.Forward(own) ?? own, Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads));
+        }
     }
 
     private static Tensor Project(Parameter weights, Parameter? bias, Tensor input) => bias is null ? weights.Multiply(input) : weights.Multiply(input) + bias.Value;
@@ -291,10 +304,10 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="heads">Number of attention heads.</param>
     /// <param name="hiddenSize">Hidden size of the feed-forward block, or null for its default.</param>
     /// <param name="dropout">Chance of dropping each value after each part.</param>
-    public TransformerDecoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0) {
-        Remember(new { features, heads, hiddenSize, dropout });
-        selfAttention = AddChild(new MultiHeadAttention(features, heads, causal: true), "selfAttention");
-        crossAttention = AddChild(new MultiHeadAttention(features, heads), "crossAttention");
+    public TransformerDecoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool attentionBias = false) {
+        Remember(new { features, heads, hiddenSize, dropout, attentionBias });
+        selfAttention = AddChild(new MultiHeadAttention(features, heads, causal: true, useBias: attentionBias), "selfAttention");
+        crossAttention = AddChild(new MultiHeadAttention(features, heads, useBias: attentionBias), "crossAttention");
         feedForward = AddChild(new FeedForward(features, hiddenSize), "feedForward");
         selfNorm = AddChild(new LayerNorm(), "selfNorm");
         crossNorm = AddChild(new LayerNorm(), "crossNorm");
@@ -305,7 +318,7 @@ public sealed class TransformerDecoderLayer : Module {
     /// <summary>Runs without an encoder: the input serves as its own context.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <returns>A tensor shaped like the input.</returns>
-    protected override Tensor Run(Tensor input) => Run(input, input, null, null);
+    protected override Tensor Run(Tensor input) => Run(input, input, null, null, null);
 
     /// <summary>Runs the layer.</summary>
     /// <param name="input">Output tokens so far, [batch, time, features].</param>
@@ -313,11 +326,12 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="contextMask">Added to the cross-attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values of the self-attention, or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, contextMask, cache));
+    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null)
+        => Observe(input, () => Run(input, context, contextMask, cache, contextCache));
 
-    private Tensor Run(Tensor input, Tensor context, Tensor? contextMask, IKeyValueCache? cache)
+    private Tensor Run(Tensor input, Tensor context, Tensor? contextMask, IKeyValueCache? cache, ContextCache? contextCache)
         => Blocks.DecoderLayer(input, context, normed => dropout.Forward(selfAttention.Forward(normed, null, null, cache)),
-                               (normed, source) => dropout.Forward(crossAttention.Forward(normed, source, contextMask)),
+                               (normed, source) => dropout.Forward(crossAttention.Forward(normed, source, contextMask, null, contextCache)),
                                normed => dropout.Forward(feedForward.Forward(normed)), selfNorm.Forward, crossNorm.Forward, feedForwardNorm.Forward);
 }
 

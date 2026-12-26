@@ -25,6 +25,7 @@ dotnet run -c Release --project Grove.Samples -- gpt book.txt
 dotnet run -c Release --project Grove.Samples -- chat
 dotnet run -c Release --project Grove.Samples -- chat-finetune
 dotnet run -c Release --project Grove.Samples -- similar "public transport in winter"
+dotnet run -c Release --project Grove.Samples -- transcribe speech.wav
 ```
 
 Always use `-c Release` for training. Debug builds are many times slower.
@@ -435,6 +436,21 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
 - The sample `similar` searches in ten sentences, or in the lines of your own file.
 
+## Speech to text
+
+`SpeechToText` loads a published Whisper model from a folder as on Hugging Face and writes down what is said:
+
+```csharp
+SpeechToText model = SpeechToText.Load("whisper-tiny");
+(float[] samples, int rate) = AudioFile.ReadMono("interview.flac");           // or WAV
+string text = model.Transcribe(samples, rate, language: "en");               // leave out the language to detect it
+```
+
+- whisper-tiny gets 8.5 % of the words wrong in 109 English recordings of LibriSpeech dev-clean (upper case and punctuation do not count). `Int8` weights change that by 0.1 points. A recording of 47 seconds takes 3 to 4 seconds on an i5-1135G7. Larger Whisper models have the same format but were not tested, and neither were other languages.
+- Long recordings are cut at a quiet moment into pieces of at most 30 seconds. There are no times for the words, and it does not tell speakers apart.
+- With noise instead of speech, the model can make up words. Silent pieces are skipped.
+- The sample `transcribe` takes your own file. For a few fixed words, a small model of your own (sample `speech`) is enough.
+
 ## Weights from other programs
 
 `WeightMap` fills a model from a file with other names:
@@ -648,7 +664,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
-| `Grove.Generate` | Published language models and text encoders, text generation, beam search, speculative decoding |
+| `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |
 
 ## Limits
