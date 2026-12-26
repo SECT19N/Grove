@@ -20,4 +20,4 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 - [ ] Reuse memory between training steps of transformers. Collecting garbage takes 10 to 20 % of a SmolLM2 step, and next to nothing for CNNs. Settings of the garbage collector did not help.
 - [ ] A faster kernel on the graphics chip for one filter per channel.
-- [ ] Attention and other batched matrix products on the graphics chip.
+- [ ] Transformers on the graphics chip. Tried on an Iris Xe: with batched matrix products, softmax, swapped dimensions and the gradients of slices on the chip, a LoRA step of SmolLM2 took 2.0 instead of 2.1 s with 6 texts of 80 tokens, and the same 3.4 to 3.6 s with one text of 512, so it was left out. The matrix products of the dense layers and of the output layer take most of the time. What may help: the softmax over the vocabulary on the chip, and the small sums of the norms, for which the CPU waits.

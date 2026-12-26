@@ -545,7 +545,7 @@ Measured on a laptop with Intel Iris Xe graphics against its own processor (i5-1
 | U-Net on ResNet-18, 4 photos of 160x160 | 480 | 230 |
 | Detector on ResNet-18, 4 photos of 224x224 | 540 | 290 |
 | EfficientNet-B0, 8 photos of 160x160 | 490 | 450 |
-| SmolLM2 with LoRA, 6 texts of 80 tokens | 2530 | not measured |
+| SmolLM2 with LoRA, 6 texts of 80 tokens | 2530 | 2100 |
 
 Small networks such as LeNet gain nothing.
 
