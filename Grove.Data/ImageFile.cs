@@ -139,6 +139,7 @@ public static class ImageFile {
     }
 
     static Pixels DecodePng(byte[] file, bool asNumbers = false) {
+        bool isInterlaced = false;
         int width = 0, height = 0, depth = 0, colorType = 0, position = PngSignature.Length;
         byte[] palette = [], opacity = [];
         using MemoryStream packed = new();
@@ -154,9 +155,7 @@ public static class ImageFile {
                 height = BinaryPrimitives.ReadInt32BigEndian(content[4..]);
                 depth = content[8];
                 colorType = content[9];
-                if (content[12] is not 0) {
-                    throw new NotSupportedException("Interlaced PNG files are not supported.");
-                }
+                isInterlaced = content[12] is not 0;
             } else if (type.SequenceEqual("PLTE"u8)) {
                 palette = content.ToArray();
             } else if (type.SequenceEqual("tRNS"u8)) {
@@ -174,25 +173,36 @@ public static class ImageFile {
         if (asNumbers && samples is not 1) {
             throw new InvalidDataException("The image is in color, so its pixels are not plain numbers.");
         }
-        int rowBytes = checked((int) (((long) width * samples * depth + 7) / 8)), pixelBytes = Math.Max(1, samples * depth / 8);
-        byte[] rows = new byte[checked(height * (rowBytes + 1))];
+        // An interlaced file holds seven small pictures, each with every so many pixels of the large one.
+        PixelGrid[] grids = isInterlaced ? Interlaced : [new PixelGrid(0, 0, 1, 1)];
+        int pixelBytes = Math.Max(1, samples * depth / 8), start = 0;
+        int RowBytes(PixelGrid grid) => checked((int) (((long) grid.Columns(width) * samples * depth + 7) / 8));
+        byte[] rows = new byte[grids.Where(grid => grid.Columns(width) > 0).Aggregate(0, (sum, grid) => checked(sum + grid.Rows(height) * (RowBytes(grid) + 1)))];
         packed.Position = 0;
         using (ZLibStream unpacker = new(packed, CompressionMode.Decompress)) {
             unpacker.ReadExactly(rows);
         }
-        byte[] above = new byte[rowBytes];
         bool usesPalette = colorType is 3, hasOpacity = colorType is 4 or 6 || (usesPalette && opacity.Length > 0);
         int channels = asNumbers ? 1 : (colorType is 0 or 4 ? 1 : 3) + (hasOpacity ? 1 : 0);
         int outputChannels = channels is 2 ? 4 : channels;                      // gray with opacity becomes color with opacity
         float[] values = new float[checked(width * height * outputChannels)];
         Span<float> pixel = stackalloc float[4];
-        for (int y = 0; y < height; y++) {
-            byte[] row = rows[(y * (rowBytes + 1) + 1)..((y + 1) * (rowBytes + 1))];
-            Unfilter(rows[y * (rowBytes + 1)], row, above, pixelBytes);
-            above = row;
-            for (int x = 0; x < width; x++) {
+        foreach (PixelGrid grid in grids.Where(grid => grid.Columns(width) > 0)) {
+            int rowBytes = RowBytes(grid);
+            byte[] above = new byte[rowBytes];
+            for (int y = grid.Top; y < height; y += grid.RowStep, start += rowBytes + 1) {
+                byte[] row = rows[(start + 1)..(start + 1 + rowBytes)];
+                Unfilter(rows[start], row, above, pixelBytes);
+                above = row;
+                ReadRow(row, grid, y, pixel);
+            }
+        }
+        return new Pixels(values, outputChannels, height, width);
+
+        void ReadRow(byte[] row, PixelGrid grid, int y, Span<float> pixel) {
+            for (int x = grid.Left, place = 0; x < width; x += grid.ColumnStep, place++) {
                 for (int sample = 0; sample < samples; sample++) {
-                    pixel[sample] = ReadSample(row, x * samples + sample, depth, asIndex: usesPalette);
+                    pixel[sample] = ReadSample(row, place * samples + sample, depth, asIndex: usesPalette);
                 }
                 Span<float> target = values.AsSpan((y * width + x) * outputChannels, outputChannels);
                 if (asNumbers) {
@@ -213,7 +223,16 @@ public static class ImageFile {
                 }
             }
         }
-        return new Pixels(values, outputChannels, height, width);
+    }
+
+    /// <summary>The seven steps of an interlaced PNG.</summary>
+    static readonly PixelGrid[] Interlaced = [new(0, 0, 8, 8), new(0, 4, 8, 8), new(4, 0, 8, 4), new(0, 2, 4, 4), new(2, 0, 4, 2), new(0, 1, 2, 2), new(1, 0, 2, 1)];
+
+    /// <summary>Pixels at regular distances.</summary>
+    readonly record struct PixelGrid(int Top, int Left, int RowStep, int ColumnStep) {
+        public int Rows(int height) => (height - Top + RowStep - 1) / RowStep;
+
+        public int Columns(int width) => (width - Left + ColumnStep - 1) / ColumnStep;
     }
 
     static float ReadSample(byte[] row, int index, int depth, bool asIndex) {

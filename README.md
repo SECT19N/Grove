@@ -221,7 +221,7 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 
 ## Sounds and speech
 
-One folder of WAV files per class is enough. All sounds are brought to one rate and length, and become pictures of their pitches over time:
+One folder of WAV or FLAC files per class is enough. `AudioFile.ReadMono` reads a single one. All sounds are brought to one rate and length, and become pictures of their pitches over time:
 
 ```csharp
 AudioFolder sounds = new("sounds", sampleRate: 16000, seconds: 2);
@@ -654,7 +654,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 ## Limits
 
 - Made for one computer: its processor and integrated graphics. NVIDIA cards are not used in a special way, so very large networks will be slow.
-- Images: JPEG, PNG and BMP. Video is not read.
+- Images: JPEG, PNG and BMP. Sound: WAV and FLAC. Video is not read.
 - Training uses 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 
 ## Tests and benchmarks

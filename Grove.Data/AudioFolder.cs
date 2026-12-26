@@ -2,10 +2,10 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Sounds as WAV files, sorted into folders by class. The input of each sample is the sound itself, [samples], with one channel and one rate for all files.</summary>
+/// <summary>Sounds as WAV or FLAC files, sorted into folders by class. The input of each sample is the sound itself, [samples], with one channel and one rate for all files.</summary>
 /// <remarks>Turn the sounds into pictures of their pitches in the loader: new Compose(new SoundAugment(16000), new LogMel(16000), new HideBands()).OnInput().</remarks>
 public sealed class AudioFolder : IDataset<Sample>, IVersioned {
-    static readonly string[] OtherFormats = [".mp3", ".flac", ".ogg", ".m4a", ".aac", ".wma", ".opus", ".aif", ".aiff"];
+    static readonly string[] OtherFormats = [".mp3", ".ogg", ".m4a", ".aac", ".wma", ".opus", ".aif", ".aiff"];
 
     private readonly (string Path, int Class)[] files;
     private readonly string folder;
@@ -23,7 +23,7 @@ public sealed class AudioFolder : IDataset<Sample>, IVersioned {
         this.folder = folder;
         this.sampleRate = sampleRate;
         length = seconds is null ? null : Math.Max(1, (int) (seconds.Value * sampleRate));
-        (files, Classes, Skipped) = ClassFiles.Find(folder, [".wav"], OtherFormats, "WAV files", classOf, classes);
+        (files, Classes, Skipped) = ClassFiles.Find(folder, AudioFile.Extensions, OtherFormats, "WAV or FLAC files", classOf, classes);
     }
 
     /// <summary>Class names. A target of 2 means the third name.</summary>
@@ -44,7 +44,7 @@ public sealed class AudioFolder : IDataset<Sample>, IVersioned {
     /// <inheritdoc/>
     public Sample this[int index] {
         get {
-            (float[] samples, int rate) = WavFile.ReadMono(files[index].Path);
+            (float[] samples, int rate) = AudioFile.ReadMono(files[index].Path);
             samples = rate == sampleRate ? samples : AudioTransforms.Resample(samples, rate, sampleRate);
             samples = length is null ? samples : AudioTransforms.Fit(samples, length.Value);
             return new Sample(Tensor.FromArray(samples, samples.Length), Tensor.Full(files[index].Class));

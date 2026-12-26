@@ -115,7 +115,9 @@ public class FileTests {
     /// <summary>Files made outside this library.</summary>
     public static TheoryData<string, int[], float[]> ForeignPngs => new() {
         { "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACAgMAAAACxpXwAAAADFBMVEX/AAAA/wAAAP8KFB4iiCkEAAAADElEQVR4nGOQZngCAAE5AQBFZJGbAAAAAElFTkSuQmCC", [3, 2, 4], [255, 0, 0, 10, 10, 0, 0, 255, 0, 255, 0, 20, 20, 0, 255, 0, 0, 0, 255, 30, 30, 255, 0, 0] },
-        { "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPhEpGTk5NjdnTz1tXVBQALXwH3V3n56wAAAABJRU5ErkJggg==", [3, 2, 2], [10, 40, 70, 100, 20, 50, 80, 110, 30, 60, 90, 120] }
+        { "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPhEpGTk5NjdnTz1tXVBQALXwH3V3n56wAAAABJRU5ErkJggg==", [3, 2, 2], [10, 40, 70, 100, 20, 50, 80, 110, 30, 60, 90, 120] },
+        // Interlaced, with all five filters. Pillow reads the same values.
+        { "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAGCAIAAAHpohMEAAAAuUlEQVR42gGuAFH/AHlCvfLG2gHLTXYCHqru6ZijDUOeA/CEd6gP2gQKh6iAsnIAIPb30k0KPBYXeBKeEGXQAfIhBnDP7evXFE1IggI7jxw06uF04odpGK4Dnlx9ZfbP9QfXa1HrBMrjRPFOzorMXT/iK1PmGfmx+T4Zp5mmGeFc0wCVhk8VraC4RsHA68U0itx5mt+Em60F1KEKwEQBcYl6NtZkitXGeT48rLbMGb7eBFeH7mRMLQ3OlPRVs3F+EzsAAAAASUVORK5CYII=", [3, 6, 9], [121, 242, 240, 98, 203, 77, 32, 154, 242, 202, 187, 69, 132, 215, 208, 14, 167, 136, 32, 45, 210, 150, 60, 193, 120, 3, 16, 149, 21, 184, 192, 52, 121, 132, 5, 10, 30, 180, 250, 10, 233, 90, 160, 153, 13, 113, 167, 49, 170, 86, 111, 115, 97, 142, 66, 33, 132, 240, 77, 199, 81, 15, 198, 227, 49, 253, 223, 197, 118, 143, 53, 145, 246, 176, 77, 218, 22, 169, 18, 39, 101, 134, 173, 70, 235, 138, 154, 155, 212, 192, 170, 180, 11, 189, 152, 186, 189, 193, 67, 137, 95, 52, 114, 40, 230, 61, 161, 174, 189, 6, 119, 243, 118, 7, 21, 137, 218, 68, 18, 111, 154, 179, 172, 83, 108, 63, 247, 34, 10, 212, 23, 142, 158, 55, 208, 79, 160, 193, 197, 220, 223, 173, 161, 68, 238, 142, 31, 128, 163, 94, 135, 53, 158, 122, 222, 164, 224, 172, 138, 17, 93, 43] }
     };
 
     /// <summary>BMP rows run from bottom to top, and colors are stored blue first.</summary>

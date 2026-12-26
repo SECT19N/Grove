@@ -4,8 +4,6 @@ Ideas that are agreed on or worth discussing, most useful first.
 
 ## Data
 
-- [ ] Interlaced PNG files.
-
 Video and rare image formats stay outside. Users read them with a tool of their choice and pass tensors through `IDataset<Sample>`.
 
 ## Seeing results

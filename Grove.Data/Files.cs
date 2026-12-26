@@ -222,13 +222,7 @@ public static class WavFile {
     /// <returns>The samples, and how many there are per second.</returns>
     public static (float[] Samples, int SampleRate) ReadMono(string path) {
         (float[][] channels, int rate) = Read(path);
-        float[] mono = new float[channels[0].Length];
-        foreach (float[] channel in channels) {
-            for (int i = 0; i < mono.Length; i++) {
-                mono[i] += channel[i] / channels.Length;
-            }
-        }
-        return (mono, rate);
+        return (AudioFile.Average(channels), rate);
     }
 
     /// <summary>Writes a file with one channel and 16 bits per sample.</summary>
@@ -255,7 +249,7 @@ public static class WavFile {
         }
     }
 
-    static (float[][] Channels, int SampleRate) Decode(ReadOnlySpan<byte> file) {
+    internal static (float[][] Channels, int SampleRate) Decode(ReadOnlySpan<byte> file) {
         if (file.Length < 12 || !file[..4].SequenceEqual("RIFF"u8) || !file[8..12].SequenceEqual("WAVE"u8)) {
             throw new InvalidDataException("This is not a WAV file.");
         }
