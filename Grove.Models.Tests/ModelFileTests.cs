@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Grove.Data;
 using Grove.IO;
 using Grove.Metrics;
@@ -39,6 +40,8 @@ public class ModelFileTests {
         (new Softmax(0), Table), (new LogSoftmax(1), Table), (new GumbelSoftmax(0.5f, true), Table),
         (Networks.Mlp([5, 4], 3, () => new Gelu(), 0.2f, true), Table), (Networks.LeNet(3), [2, 1, 28, 28]), (Networks.Cnn(3, [4, 8]), Image), (Networks.ResNet(3, [1, 1], 4), Image), (new UNet(3, 4, 2), Image), (UNet.On(new Sequential(new Conv2D(4, 3, 2, 1), new ResidualBlock(6, 2)), 3), Image),
         (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, RotaryBase = 500, NormEpsilon = 0.1f, QueryBias = true, SeparateOutput = true }, modern: true), Tokens),
+        (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, HeadSize = 6, QueryNorms = true, RotaryScaling = new RotaryScaling(8) { LowFactor = 1, OriginalLength = 40 } }, modern: true), Tokens),
+        (new MultiHeadAttention(4, 2, rotary: true, rotaryScaling: new RotaryScaling(2), headSize: 6, queryNormEpsilon: 1e-3f), Sequence),
         (new Gpt(10, Small with { Layers = 3, DistinctLayers = 1 }), Tokens),
         (new SpeechReader(5, 8), [2, 7, 6]), (Networks.AudioCnn(3, [4, 8]), [2, 1, 8, 12]),
         (new Detector(new Sequential(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1)), 2, 8), [2, 3, 16, 16]),
@@ -158,6 +161,21 @@ public class ModelFileTests {
             return Assert.Throws<InvalidDataException>(() => ModelFile.Load(path));
         });
     }
+
+    /// <summary>Files from before a setting was added still open, and the setting has its usual value.</summary>
+    [Fact]
+    public void OpensOlderFiles() => WithFile(path => {
+        Sequential model = new(new TransformerEncoderLayer(4, 2, 6, rotary: true));
+        Tensor input = Tensor.Rand(2, 5, 4);
+        float[] expected = model.Forward(input).ToArray();
+        ModelFile.Save(path, model);
+        (Dictionary<string, Tensor> tensors, Dictionary<string, string> texts) = Safetensors.Load(path);
+        string older = Regex.Replace(texts["structure"], ",\"(rotaryScaling|headSize|queryNorms)\":(null|false)", "");
+        Assert.DoesNotContain("headSize", older);
+        Safetensors.Save(path, tensors, new Dictionary<string, string>(texts) { ["structure"] = older });
+        Assert.Equal(expected, ModelFile.Load(path).Forward(input).ToArray());
+        return 0;
+    });
 
     /// <summary>A file can only make modules, nothing else.</summary>
     [Fact]

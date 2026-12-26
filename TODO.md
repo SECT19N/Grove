@@ -14,7 +14,7 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Models from elsewhere
 
-- [ ] Stretched rotary positions (`rope_scaling`), which Llama 3.1 and later need.
+- [ ] Other ways to stretch rotary positions, such as `yarn`.
 
 ## Speed
 

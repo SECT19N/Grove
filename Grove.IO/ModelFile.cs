@@ -153,7 +153,7 @@ public static class ModelFile {
             } else {
                 ConstructorInfo constructor = ModuleSettings.ConstructorFor(type, settings.Select(entry => entry.Key))
                     ?? throw new FormatException($"{type.Name} cannot be made from the settings {string.Join(", ", settings.Select(entry => entry.Key))}.");
-                module = (Module) constructor.Invoke([.. constructor.GetParameters().Select(parameter => Read(settings[parameter.Name!], parameter.ParameterType))]);
+                module = (Module) constructor.Invoke([.. constructor.GetParameters().Select(parameter => settings.TryGetPropertyValue(parameter.Name!, out JsonNode? value) ? Read(value, parameter.ParameterType) : parameter.DefaultValue)]);
             }
             known.Add(node["id"]!.GetValue<int>(), module);
             return module;

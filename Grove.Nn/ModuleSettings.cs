@@ -35,13 +35,15 @@ public static class ModuleSettings {
             : $"{type.Name} does not keep its setting '{lost}'. Call Remember(new {{ {lost} }}) with all settings in the constructor.");
     }
 
-    /// <summary>Finds the constructor that takes exactly these arguments.</summary>
+    /// <summary>Finds the constructor that takes these arguments. If none takes exactly these, others that it has must be optional, as for files from before a setting was added.</summary>
     /// <param name="type">Type of the module.</param>
     /// <param name="names">Parameter names.</param>
     /// <returns>The constructor, or null.</returns>
     public static ConstructorInfo? ConstructorFor(Type type, IEnumerable<string> names) {
         HashSet<string> wanted = [.. names];
-        return Array.Find(type.GetConstructors(), constructor => wanted.SetEquals(constructor.GetParameters().Select(parameter => parameter.Name!)));
+        return type.GetConstructors().Where(constructor => wanted.IsSubsetOf(constructor.GetParameters().Select(parameter => parameter.Name!))
+                                                           && constructor.GetParameters().All(parameter => parameter.HasDefaultValue || wanted.Contains(parameter.Name!)))
+                                     .MinBy(constructor => constructor.GetParameters().Length);
     }
 
     // The compiler calls the field for a parameter written after the class name "<name>P".

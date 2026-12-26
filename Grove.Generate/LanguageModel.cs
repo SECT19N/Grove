@@ -44,6 +44,7 @@ public sealed partial class LanguageModel {
             ("rotary_emb\\.inv_freq$", null), ("^lm_head\\.weight$", network.HasSeparateOutput ? "output" : null),
             ("^model\\.embed_tokens\\.weight$", "tokens"), ("^model\\.norm\\.weight$", "norm.scale"), ("^model\\.layers\\.", "layer"),
             ("\\.input_layernorm\\.weight$", ".attentionNorm.scale"), ("\\.post_attention_layernorm\\.weight$", ".feedForwardNorm.scale"),
+            ("\\.self_attn\\.q_norm\\.weight$", ".attention.queryNorm.scale"), ("\\.self_attn\\.k_norm\\.weight$", ".attention.keyNorm.scale"),
             ("\\.self_attn\\.q_proj\\.", ".attention.query_"), ("\\.self_attn\\.k_proj\\.", ".attention.key_"), ("\\.self_attn\\.v_proj\\.", ".attention.value_"), ("\\.self_attn\\.o_proj\\.", ".attention.output_"),
             ("\\.mlp\\.gate_proj\\.", ".feedForward.input_"), ("\\.mlp\\.up_proj\\.", ".feedForward.gate_"), ("\\.mlp\\.down_proj\\.", ".feedForward.output_"),
             ("_weight$", "Weights"), ("_bias$", "Bias")), folder, outputsFirst: true);
@@ -97,28 +98,51 @@ public sealed partial class LanguageModel {
     internal static Gpt CreateNetwork(JsonElement config, string source) {
         List<string> problems = [];
         string type = config.TryGetProperty("model_type", out JsonElement name) ? name.GetString() ?? "" : "";
-        if (type is not ("llama" or "qwen2" or "mistral")) {
-            throw new NotSupportedException($"{source} describes a model of the type '{type}'. Supported are llama, qwen2 and mistral.");
+        if (type is not ("llama" or "qwen2" or "qwen3" or "mistral")) {
+            throw new NotSupportedException($"{source} describes a model of the type '{type}'. Supported are llama, qwen2, qwen3 and mistral.");
         }
         int features = Number("hidden_size"), heads = Number("num_attention_heads");
-        Refuse(Has("rope_scaling") || Has("rope_parameters"), "stretched rotary positions (rope_scaling)");
-        Refuse(Has("head_dim") && Number("head_dim") != features / heads, "heads of an unusual size (head_dim)");
+        // Newer files keep everything about rotary positions in one place, and the base is in there too.
+        JsonElement rotary = Has("rope_parameters") ? config.GetProperty("rope_parameters") : Has("rope_scaling") ? config.GetProperty("rope_scaling") : default;
+        float rotaryBase = Real(rotary, "rope_theta") ?? Real(config, "rope_theta") ?? 10000;
+        RotaryScaling? scaling = ReadScaling();
         Refuse(IsTrue("attention_bias"), "offsets in the attention output (attention_bias)");
         Refuse(IsTrue("mlp_bias"), "offsets in the feed-forward blocks (mlp_bias)");
         Refuse(IsTrue("use_sliding_window") || type is "mistral" && Has("sliding_window"), "attention to nearby tokens only (sliding_window)");
+        Refuse(Has("layer_types") && config.GetProperty("layer_types").EnumerateArray().Any(kind => kind.GetString() is not "full_attention"), "layers that see only a part of the text (layer_types)");
         Refuse(Has("hidden_act") && config.GetProperty("hidden_act").GetString() is not "silu", "another activation than SiLU (hidden_act)");
         if (problems.Count > 0) {
             throw new NotSupportedException($"{source} asks for things that Grove cannot do yet: {string.Join(", ", problems)}.");
         }
         return new Gpt(Number("vocab_size"), new TransformerOptions {
             Features = features, Heads = heads, Layers = Number("num_hidden_layers"), HiddenSize = Number("intermediate_size"), MaxLength = Number("max_position_embeddings"),
-            RotaryBase = Has("rope_theta") ? config.GetProperty("rope_theta").GetSingle() : 10000, NormEpsilon = config.GetProperty("rms_norm_eps").GetSingle(),
+            RotaryBase = rotaryBase, RotaryScaling = scaling, HeadSize = Has("head_dim") && Number("head_dim") != (float) features / heads ? Number("head_dim") : null, QueryNorms = type is "qwen3", NormEpsilon = config.GetProperty("rms_norm_eps").GetSingle(),
             QueryBias = type is "qwen2", SeparateOutput = !IsTrue("tie_word_embeddings")
         }, modern: true, Has("num_key_value_heads") ? Number("num_key_value_heads") : null);
 
         bool Has(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is not JsonValueKind.Null;
         bool IsTrue(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.True;
         int Number(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number : throw new InvalidDataException($"{source} has no valid '{setting}'.");
+        static float? Real(JsonElement parent, string setting) => parent.ValueKind is JsonValueKind.Object && parent.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number ? value.GetSingle() : null;
+
+        RotaryScaling? ReadScaling() {
+            if (rotary.ValueKind is not JsonValueKind.Object) {
+                return null;
+            }
+            string kind = (rotary.TryGetProperty("rope_type", out JsonElement found) || rotary.TryGetProperty("type", out found) ? found.GetString() : null) ?? "";
+            if (kind is "default") {
+                return null;
+            }
+            float? factor = Real(rotary, "factor"), low = Real(rotary, "low_freq_factor"), high = Real(rotary, "high_freq_factor"), length = Real(rotary, "original_max_position_embeddings");
+            if (kind is "linear" && factor is > 0) {
+                return new RotaryScaling(factor.Value);
+            }
+            if (kind is "llama3" && factor is > 0 && high > low && length is > 0) {
+                return new RotaryScaling(factor.Value) { LowFactor = low, HighFactor = high.Value, OriginalLength = (int) length };
+            }
+            problems.Add($"rotary positions of the kind '{kind}' with these settings (rope_scaling)");
+            return null;
+        }
         void Refuse(bool isUsed, string what) {
             if (isUsed) {
                 problems.Add(what);

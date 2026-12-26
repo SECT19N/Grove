@@ -23,6 +23,11 @@ public sealed class MultiHeadAttention : Module {
     private readonly bool rotary;
     private readonly bool skipOutputBias;
     private readonly float rotaryBase;
+    private readonly RotaryScaling? rotaryScaling;
+    private readonly int? headSize;
+    private readonly float? queryNormEpsilon;
+    private readonly RmsNorm? queryNorm;
+    private readonly RmsNorm? keyNorm;
     private Parameter? queryWeights;
     private Parameter? keyWeights;
     private Parameter? valueWeights;
@@ -42,7 +47,14 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="useBias">Add learned offsets to the queries, keys, values and the output, as BERT, ViT and SigLIP do.</param>
     /// <param name="skipOutputBias">With useBias, leave out the offset of the output, as Qwen 2 does.</param>
     /// <param name="rotaryBase">Base of the rotary positions. Published models with long texts use a larger one.</param>
-    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000) {
+    /// <param name="rotaryScaling">Slows the rotary positions down for longer texts, or null.</param>
+    /// <param name="headSize">Size of the queries, keys and values of each head, or null to share the features among the heads.</param>
+    /// <param name="queryNormEpsilon">Norm the queries and keys of each head, as Qwen 3 does, with this small number against dividing by zero. Null leaves them as they are.</param>
+    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000,
+                              RotaryScaling? rotaryScaling = null, int? headSize = null, float? queryNormEpsilon = null) {
+        this.rotaryScaling = rotaryScaling;
+        this.headSize = headSize;
+        this.queryNormEpsilon = queryNormEpsilon;
         this.skipOutputBias = skipOutputBias;
         this.rotaryBase = rotaryBase;
         this.useBias = useBias;
@@ -51,13 +63,19 @@ public sealed class MultiHeadAttention : Module {
         this.causal = causal;
         this.keyValueHeads = keyValueHeads ?? heads;
         this.rotary = rotary;
-        if (features % heads is not 0 || heads % this.keyValueHeads is not 0) {
+        if (headSize is null && features % heads is not 0 || heads % this.keyValueHeads is not 0) {
             throw new ArgumentException("Features must divide by heads, and heads by key and value heads.", nameof(heads));
         }
-        if (rotary && features / heads % 2 is not 0) {
+        if (rotary && HeadSize % 2 is not 0) {
             throw new ArgumentException("Rotary positions need an even head size.", nameof(rotary));
         }
+        if (queryNormEpsilon is float epsilon) {
+            queryNorm = AddChild(new RmsNorm(epsilon), "queryNorm");
+            keyNorm = AddChild(new RmsNorm(epsilon), "keyNorm");
+        }
     }
+
+    private int HeadSize => headSize ?? features / heads;
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Run(input, null, null, null);
@@ -76,13 +94,13 @@ public sealed class MultiHeadAttention : Module {
         }
         Tensor source = context ?? input;
         if (queryWeights is null) {
-            int keyValueSize = keyValueHeads * (features / heads);
-            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), features]), outputsLast: true);
+            int querySize = heads * HeadSize, keyValueSize = keyValueHeads * HeadSize;
+            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), querySize]), outputsLast: true);
             keyWeights = AddParameter("keyWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
             valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
-            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]), outputsLast: true);
+            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([querySize, features]), outputsLast: true);
             if (useBias) {
-                queryBias = AddParameter("queryBias", Tensor.Zeros(features));
+                queryBias = AddParameter("queryBias", Tensor.Zeros(querySize));
                 keyBias = AddParameter("keyBias", Tensor.Zeros(keyValueSize));
                 valueBias = AddParameter("valueBias", Tensor.Zeros(keyValueSize));
                 outputBias = skipOutputBias ? null : AddParameter("outputBias", Tensor.Zeros(features));
@@ -91,10 +109,12 @@ public sealed class MultiHeadAttention : Module {
         Tensor queries = Attention.SplitHeads(Project(queryWeights, queryBias, input), heads);
         Tensor keys = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
         Tensor values = Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads);
+        queries = queryNorm?.Forward(queries) ?? queries;
+        keys = keyNorm?.Forward(keys) ?? keys;
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
-            queries = Positions.Rope(queries, rotaryBase, past);
-            keys = Positions.Rope(keys, rotaryBase, past);
+            queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling);
+            keys = Positions.Rope(keys, rotaryBase, past, rotaryScaling);
         }
         if (cache is not null) {
             (keys, values) = cache.Append(keys, values);
@@ -216,14 +236,17 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="epsilon">Small number that keeps the norms from dividing by zero, or null for their default. It matters for weights from elsewhere.</param>
     /// <param name="skipOutputBias">With attentionBias, leave out the offset of the output, as Qwen 2 does.</param>
     /// <param name="rotaryBase">Base of the rotary positions.</param>
+    /// <param name="rotaryScaling">Slows the rotary positions down for longer texts, or null.</param>
+    /// <param name="headSize">Size of the queries, keys and values of each head, or null to share the features among the heads.</param>
+    /// <param name="queryNorms">Norm the queries and keys of each head, as Qwen 3 does.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
                                    bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null,
-                                   bool skipOutputBias = false, float rotaryBase = 10000) {
-        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase });
+                                   bool skipOutputBias = false, float rotaryBase = 10000, RotaryScaling? rotaryScaling = null, int? headSize = null, bool queryNorms = false) {
+        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms });
         if (gated && activation is not null) {
             throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
         }
-        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase), "attention");
+        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms ? epsilon ?? 1e-6f : null), "attention");
         feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize) : new FeedForward(features, hiddenSize, activation), "feedForward");
         attentionNorm = AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");

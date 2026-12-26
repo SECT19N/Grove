@@ -396,7 +396,7 @@ ListDataset<Sample> training = new([model.Chat!.EncodeForTraining([new(ChatTempl
 new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOptions { Epochs = 20, ClipNorm = 1 }).Fit(new DataLoader(training, 6, shuffle: true, collate: Collate.Pad()));
 ```
 
-- Llama, SmolLM2, Qwen 2 and 2.5, and Mistral are supported. Llama 3.1 and later are not, because they stretch their rotary positions. Settings that Grove cannot calculate give an error with their name.
+- Llama up to 3.3, SmolLM2, Qwen 2, 2.5 and 3, and Mistral are supported. The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), other kinds such as `yarn` do not. Settings that Grove cannot calculate give an error with their name.
 - Tested with the real SmolLM2-135M. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral are only checked against a second calculation written by hand.
 - `JsonTokenizer` reads the tokenizers of these models, of Gemma, and of BERT.
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
@@ -413,7 +413,7 @@ WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_b
 - `Split` cuts tensors that hold several weights in one.
 - `outputsFirst: true` is for PyTorch files. Grove keeps attention weights the other way round. They are often square, so without it a wrong order would go unnoticed.
 - `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
-- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2 and similar models. Files with other rules, such as those of GPT-2 and BERT, are refused.
+- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Qwen, BERT and similar models. Files with other rules, such as those of T5, are refused.
 
 ## Using networks in other programs
 

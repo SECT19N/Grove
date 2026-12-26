@@ -26,8 +26,14 @@ public sealed class LanguageModelTests : IDisposable {
     };
 
     /// <summary>Writes random weights under the names of published models, spread over two files.</summary>
-    private Dictionary<string, Tensor> WriteModel(string type, bool tied) {
-        Write("config.json", Config(type, tied));
+    private Dictionary<string, Tensor> WriteModel(string type, bool tied, object? rope = null) {
+        int head = type is "qwen3" ? 6 : 4;
+        Dictionary<string, object?> config = Config(type, tied);
+        if (type is "qwen3") {
+            config["head_dim"] = head;
+        }
+        config[rope is Dictionary<string, object> ? "rope_parameters" : "rope_scaling"] = rope;
+        Write("config.json", config);
         Write("generation_config.json", new { eos_token_id = new[] { 96, 97 } });
         Write("tokenizer_config.json", new { chat_template = "{% if messages[0]['role'] != 'system' %}{{ '<|im_start|>system\nbe nice<|im_end|>\n' }}{% endif %}" });
         Write("tokenizer.json", new {
@@ -41,11 +47,15 @@ public sealed class LanguageModelTests : IDisposable {
         }
         for (int layer = 0; layer < 2; layer++) {
             string start = $"model.layers.{layer}.";
-            foreach ((string name, int[] shape) in new (string, int[])[] { ("self_attn.q_proj", [16, 16]), ("self_attn.k_proj", [8, 16]), ("self_attn.v_proj", [8, 16]), ("self_attn.o_proj", [16, 16]), ("mlp.gate_proj", [24, 16]), ("mlp.up_proj", [24, 16]), ("mlp.down_proj", [16, 24]) }) {
+            foreach ((string name, int[] shape) in new (string, int[])[] { ("self_attn.q_proj", [4 * head, 16]), ("self_attn.k_proj", [2 * head, 16]), ("self_attn.v_proj", [2 * head, 16]), ("self_attn.o_proj", [16, 4 * head]), ("mlp.gate_proj", [24, 16]), ("mlp.up_proj", [24, 16]), ("mlp.down_proj", [16, 24]) }) {
                 tensors[$"{start}{name}.weight"] = 0.3f * Tensor.Randn(shape);
                 if (type is "qwen2" && shape is [_, 16] && name[..4] is "self" && !name.Contains("o_proj")) {
                     tensors[$"{start}{name}.bias"] = Tensor.Randn(shape[0]);
                 }
+            }
+            if (type is "qwen3") {
+                tensors[$"{start}self_attn.q_norm.weight"] = Tensor.Rand(head) + 0.5f;
+                tensors[$"{start}self_attn.k_norm.weight"] = Tensor.Rand(head) + 0.5f;
             }
             tensors[$"{start}input_layernorm.weight"] = Tensor.Rand(16) + 0.5f;
             tensors[$"{start}post_attention_layernorm.weight"] = Tensor.Rand(16) + 0.5f;
@@ -59,13 +69,18 @@ public sealed class LanguageModelTests : IDisposable {
     }
 
     /// <summary>The published calculation, written with plain loops for one text. Positions are turned as complex numbers.</summary>
-    static double[] Scores(Dictionary<string, Tensor> tensors, int[] tokens) {
-        const int Size = 16, Heads = 4, HeadSize = 4, Groups = 2;
+    static double[] Scores(Dictionary<string, Tensor> tensors, int[] tokens, Func<double, double>? slow = null) {
+        const int Size = 16, Heads = 4, Groups = 2;
+        int HeadSize = tensors["model.layers.0.self_attn.q_proj.weight"].Size(0) / Heads;
         double[][] x = [.. tokens.Select(token => Row("model.embed_tokens.weight", token, Size))];
         for (int layer = 0; layer < 2; layer++) {
             string start = $"model.layers.{layer}.";
             double[][] normed = [.. x.Select(row => Norm(row, start + "input_layernorm.weight"))];
-            double[][] queries = Project(normed, "self_attn.q_proj"), keys = Project(normed, "self_attn.k_proj"), values = Project(normed, "self_attn.v_proj"), joined = [.. x.Select(_ => new double[Size])];
+            double[][] queries = Project(normed, "self_attn.q_proj"), keys = Project(normed, "self_attn.k_proj"), values = Project(normed, "self_attn.v_proj"), joined = [.. x.Select(_ => new double[Heads * HeadSize])];
+            if (tensors.ContainsKey(start + "self_attn.q_norm.weight")) {
+                queries = [.. queries.Select(row => row.Chunk(HeadSize).SelectMany(part => Norm(part, start + "self_attn.q_norm.weight")).ToArray())];
+                keys = [.. keys.Select(row => row.Chunk(HeadSize).SelectMany(part => Norm(part, start + "self_attn.k_norm.weight")).ToArray())];
+            }
             for (int head = 0; head < Heads; head++) {
                 int shared = head / (Heads / Groups);
                 for (int time = 0; time < x.Length; time++) {
@@ -91,17 +106,17 @@ public sealed class LanguageModelTests : IDisposable {
         return [.. Enumerable.Range(0, Tokens.Length).Select(token => Dot(last, Row(tensors.ContainsKey("lm_head.weight") ? "lm_head.weight" : "model.embed_tokens.weight", token, Size)))];
 
         double[] Row(string name, int row, int width) => [.. tensors[name].ToArray()[(row * width)..((row + 1) * width)].Select(value => (double) value)];
-        double[] Norm(double[] row, string name) => [.. row.Zip(Row(name, 0, Size), (value, scale) => value * scale / Math.Sqrt(row.Average(other => other * other) + 1e-5))];
+        double[] Norm(double[] row, string name) => [.. row.Zip(Row(name, 0, row.Length), (value, scale) => value * scale / Math.Sqrt(row.Average(other => other * other) + 1e-5))];
         static double Dot(double[] a, double[] b) => a.Zip(b, (c, d) => c * d).Sum();
         static double[][] Add(double[][] a, double[][] b) => [.. a.Zip(b, (c, d) => c.Zip(d, (e, f) => e + f).ToArray())];
         // The two halves of a head are the real and the imaginary parts.
-        static Complex Turn(double[] row, int head, int pair, int time)
-            => new Complex(row[head * HeadSize + pair], row[head * HeadSize + pair + HeadSize / 2]) * Complex.FromPolarCoordinates(1, time * Math.Pow(50000, -2.0 * pair / HeadSize));
+        Complex Turn(double[] row, int head, int pair, int time)
+            => new Complex(row[head * HeadSize + pair], row[head * HeadSize + pair + HeadSize / 2]) * Complex.FromPolarCoordinates(1, time * (slow ?? (own => own))(Math.Pow(50000, -2.0 * pair / HeadSize)));
     }
 
     /// <summary>Scores are those of the published formulas, for both families, with shared and separate tables.</summary>
     [Theory]
-    [InlineData("llama", true), InlineData("llama", false), InlineData("qwen2", true), InlineData("mistral", false)]
+    [InlineData("llama", true), InlineData("llama", false), InlineData("qwen2", true), InlineData("mistral", false), InlineData("qwen3", true)]
     public void MatchesTheFormulas(string type, bool tied) {
         Dictionary<string, Tensor> tensors = WriteModel(type, tied);
         LanguageModel model = LanguageModel.Load(folder);
@@ -111,6 +126,37 @@ public sealed class LanguageModelTests : IDisposable {
         Check.Close([.. Scores(tensors, tokens).Select(value => (float) value)], scores, 1e-3);
         Tensor all = model.Network.Forward(Tensor.FromArray([.. tokens.Select(token => (float) token)], 1, tokens.Length));
         Check.Close(scores.ToArray(), all.Slice(1, tokens.Length - 1, tokens.Length), 1e-5);
+    }
+
+    /// <summary>Stretched rotary positions follow the published formula, in the old and the new place in the settings, and with a cache.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void StretchesPositions(bool isNewer) {
+        // With these limits, the first rotation stays and the second one is between the two.
+        object rope = isNewer ? new Dictionary<string, object> { ["rope_type"] = "llama3", ["rope_theta"] = 50000.0, ["factor"] = 8.0, ["low_freq_factor"] = 1.0, ["high_freq_factor"] = 4.0, ["original_max_position_embeddings"] = 3000 }
+            : new { rope_type = "llama3", factor = 8.0, low_freq_factor = 1.0, high_freq_factor = 4.0, original_max_position_embeddings = 3000 };
+        Dictionary<string, Tensor> tensors = WriteModel("llama", true, rope);
+        LanguageModel model = LanguageModel.Load(folder);
+        int[] tokens = [5, 90, 5, 33, 0, 71];
+        double[] expected = Scores(tensors, tokens, Slow);
+        Assert.NotEqual(Slow(Math.Pow(50000, -0.5)), Math.Pow(50000, -0.5));
+        Tensor input = Tensor.FromArray([.. tokens.Select(token => (float) token)], 1, tokens.Length);
+        Check.Close([.. expected.Select(value => (float) value)], model.Network.Forward(input, null, last: 1), 1e-3);
+        KvCache[] caches = [new(), new()];
+        model.Network.Forward(input.Slice(1, 0, 4), caches);
+        Check.Close([.. expected.Select(value => (float) value)], model.Network.Forward(input.Slice(1, 4, 6), caches, last: 1), 1e-3);
+
+        static double Slow(double frequency) {
+            double wave = 2 * Math.PI / frequency;
+            if (wave > 3000 / 1.0) {
+                return frequency / 8;
+            }
+            if (wave < 3000 / 4.0) {
+                return frequency;
+            }
+            double part = (3000 / wave - 1.0) / (4.0 - 1.0);
+            return (1 - part) * frequency / 8 + part * frequency;
+        }
     }
 
     /// <summary>Answers start from the marks of the model, stop at its end tokens, and arrive in pieces.</summary>
@@ -139,7 +185,8 @@ public sealed class LanguageModelTests : IDisposable {
         }
         Assert.Contains("gpt2", Message("model_type", "gpt2"));
         Assert.Contains("rope_scaling", Message("rope_scaling", new { factor = 8 }));
-        Assert.Contains("head_dim", Message("head_dim", 32));
+        Assert.Contains("yarn", Message("rope_scaling", new { rope_type = "yarn", factor = 8 }));
+        Assert.Contains("layer_types", Message("layer_types", new[] { "full_attention", "sliding_attention" }));
         Assert.Contains("hidden_act", Message("hidden_act", "gelu"));
         Assert.Contains("mlp_bias", Message("mlp_bias", true));
         Assert.Contains("missing", Message("num_hidden_layers", 3));

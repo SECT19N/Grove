@@ -26,6 +26,15 @@ public sealed record TransformerOptions {
     /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/>.</summary>
     public float RotaryBase { get; init; } = 10000;
 
+    /// <summary>Slows the rotary positions of a modern <see cref="Gpt"/> down for longer texts, as Llama 3.1 does, or null.</summary>
+    public RotaryScaling? RotaryScaling { get; init; }
+
+    /// <summary>Size of the queries, keys and values of each head of a <see cref="Gpt"/>, or null to share the features among the heads.</summary>
+    public int? HeadSize { get; init; }
+
+    /// <summary>Norm the queries and keys of each head of a <see cref="Gpt"/>, as Qwen 3 does.</summary>
+    public bool QueryNorms { get; init; }
+
     /// <summary>Small number that keeps the norms of a <see cref="Gpt"/> from dividing by zero, or null for their default.</summary>
     public float? NormEpsilon { get; init; }
 
@@ -65,7 +74,8 @@ public sealed class Gpt : Module {
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
                                                                                             gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
-                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}"));
+                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase, rotaryScaling: options.RotaryScaling,
+                                                                                            headSize: options.HeadSize, queryNorms: options.QueryNorms), $"layer{i}"));
         norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
     }
 
