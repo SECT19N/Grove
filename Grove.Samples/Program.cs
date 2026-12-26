@@ -20,6 +20,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["forecast"] = ("[svg file]              continues a series of daily sales and checks the forecasts on the past (seconds)", ForecastSample.Run),
     ["unusual"] = ("                       finds broken machines without knowing any (seconds)", _ => UnusualSample.Run()),
     ["cartpole"] = ("[runs]                learns to balance a pole by trying (about 2 minutes)", CartPoleSample.Run),
+    ["draw"] = ("[image file] [updates] [data folder] learns to draw digits (downloads 12 MB once, about 10 minutes)", DrawSample.Run),
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
     ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
     ["order"] = ("[data folder] [epochs]   a photo and a table row in, two answers out", SeveralInputsSample.Run),

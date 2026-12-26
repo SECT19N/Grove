@@ -29,6 +29,7 @@ dotnet run -c Release --project Grove.Samples -- transcribe speech.wav
 dotnet run -c Release --project Grove.Samples -- forecast
 dotnet run -c Release --project Grove.Samples -- unusual
 dotnet run -c Release --project Grove.Samples -- cartpole
+dotnet run -c Release --project Grove.Samples -- draw digits.png
 ```
 
 Always use `-c Release` for training. Debug builds are many times slower.
@@ -669,6 +670,22 @@ int action = agent.Act(state);
 - `Agent.TrainPpo` is the first choice: steady, but it needs many steps. `Agent.TrainDqn` learns from fewer steps, because it remembers old ones, and varies more. Give it a network with ReLU.
 - Always train with several seeds. With ten seeds on `CartPole`, PPO with 100,000 steps reached 500 every time. DQN with 50,000 steps reached 500 nine times and 144 once.
 - Only tasks with a fixed number of actions work. The states are lists of numbers.
+
+## Drawing new images
+
+A diffusion model learns to remove noise. Then it starts from pure noise and removes it step by step until a new image is left:
+
+```csharp
+TimeConditioned network = new(new UNet(1, filters: 16, depth: 3, groupNorm: true));                // one color channel
+Diffusion process = new(network.Forward, steps: 200, cosine: true, velocity: true);
+Tensor loss = process.Loss(images, random);                                                        // images from -1 to 1, one update of your own loop
+Tensor drawn = process.Sample([32, 1, 28, 28], sampleSteps: 50);
+```
+
+- Use `groupNorm: true`. With batch norm, the images of a batch disturb each other, because each has a different amount of noise.
+- Draw with a running average of the weights, as the sample `draw` does. After 2000 updates on MNIST, 10 minutes on an i5-1135G7, most of its digits can be read, but not all.
+- Use `velocity: true` for images. Without it, a third of the digits in the sample came out almost white.
+- You cannot ask for a certain digit or describe an image in words.
 
 ## Your own network
 

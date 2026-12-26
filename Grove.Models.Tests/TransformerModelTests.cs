@@ -175,6 +175,21 @@ public class TransformerModelTests {
         Assert.True(MathF.Abs(mean - Center) < 0.02 && MathF.Abs(deviation - Spread) < 0.02, $"mean {mean}, deviation {deviation}");
     }
 
+    /// <summary>With the right velocity, the image comes back exactly, and the loss of a perfect model is 0.</summary>
+    [Fact]
+    public void DiffusionWithVelocityIsExact() {
+        Tensor.Seed(5);
+        Tensor clean = Tensor.Rand(4, 3) * 2f - 1f;
+        Diffusion? process = null;
+        process = new Diffusion((noisy, times) => {
+            Tensor kept = Tensor.FromArray([.. times.ToArray().Select(time => (float) process!.AlphaBar[(int) time])], 4, 1);
+            Tensor noise = (noisy - kept.Sqrt() * clean) / (1f - kept).Sqrt();
+            return kept.Sqrt() * noise - (1f - kept).Sqrt() * clean;
+        }, 50, cosine: true, velocity: true);
+        Check.Close(clean.ToArray(), process.Sample([4, 3], 10), 1e-3);
+        Assert.Equal(0, process.Loss(clean, new Random(1)).Item(), 1e-4);
+    }
+
     /// <summary>A diffusion model learns two points, and works on images too.</summary>
     [Fact]
     public void DiffusionLearns() {

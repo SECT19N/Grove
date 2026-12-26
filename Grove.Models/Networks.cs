@@ -95,17 +95,18 @@ public sealed class UNet : Module {
     /// <param name="classCount">Output channels: scores per class for <see cref="PixelCrossEntropyLoss"/>, or 1 for a yes-or-no mask.</param>
     /// <param name="filters">Channels of the first level. They double at every level.</param>
     /// <param name="depth">How often the image is halved.</param>
-    public UNet(int classCount, int filters = 32, int depth = 4) {
-        Remember(new { classCount, filters, depth });
+    /// <param name="groupNorm">Norm each image on its own instead of the whole batch. Needed for diffusion, where the images of a batch have different amounts of noise. The filters must divide by 8.</param>
+    public UNet(int classCount, int filters = 32, int depth = 4, bool groupNorm = false) {
+        Remember(new { classCount, filters, depth, groupNorm });
         down = new Module[depth];
         grow = new Module[depth];
         up = new Module[depth];
         for (int level = 0; level < depth; level++) {
-            down[level] = AddChild(Block(filters << level), $"down{level}");
+            down[level] = AddChild(Block(filters << level, groupNorm), $"down{level}");
             grow[level] = AddChild(new ConvTranspose2D(filters << level, 2, stride: 2), $"grow{level}");
-            up[level] = AddChild(Block(filters << level), $"up{level}");
+            up[level] = AddChild(Block(filters << level, groupNorm), $"up{level}");
         }
-        bottom = AddChild(Block(filters << depth), "bottom");
+        bottom = AddChild(Block(filters << depth, groupNorm), "bottom");
         head = AddChild(new Conv2D(classCount, 1), "head");
     }
 
@@ -132,9 +133,12 @@ public sealed class UNet : Module {
     /// <returns>The network. Images of any size from 32 pixels work.</returns>
     public static BackboneUNet On(Sequential backbone, int classCount) => new(backbone, classCount);
 
-    internal static Sequential Block(int filters) => new(
-        new Conv2D(filters, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(),
-        new Conv2D(filters, 3, padding: 1, useBias: false), new BatchNorm(), new Relu());
+    internal static Sequential Block(int filters, bool groupNorm = false) {
+        const int Groups = 8;
+        return new(new Conv2D(filters, 3, padding: 1, useBias: false), Norm(), new Relu(), new Conv2D(filters, 3, padding: 1, useBias: false), Norm(), new Relu());
+
+        Module Norm() => groupNorm ? new GroupNorm(Groups) : new BatchNorm();
+    }
 }
 
 /// <summary>Segmentation network on top of another network, made by <see cref="UNet.On"/>. The backbone looks at the image in smaller and smaller sizes, and this network joins them again from coarse to fine.</summary>
