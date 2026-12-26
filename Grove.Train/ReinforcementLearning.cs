@@ -59,6 +59,26 @@ public static class ReinforcementLearning {
         return advantages;
     }
 
+    /// <summary>Generalized advantage estimation for steps that may belong to several episodes, one after another.</summary>
+    /// <param name="rewards">Reward of each step.</param>
+    /// <param name="values">Predicted value of the state before each step.</param>
+    /// <param name="nextValues">Predicted value of the state after each step, before the environment starts again.</param>
+    /// <param name="isOver">The task ended with this step, so nothing follows.</param>
+    /// <param name="isLast">The episode ended with this step, because the task is over or because the time was up. The value of the next state counts only in the second case.</param>
+    /// <param name="discount">How much the next step counts compared to this one.</param>
+    /// <param name="smoothing">0 trusts the predicted values, 1 trusts the real rewards.</param>
+    /// <returns>How much better each action was than expected.</returns>
+    public static float[] Gae(float[] rewards, float[] values, float[] nextValues, bool[] isOver, bool[] isLast, float discount = 0.99f, float smoothing = 0.95f) {
+        float[] advantages = new float[rewards.Length];
+        float running = 0;
+        for (int time = rewards.Length - 1; time >= 0; time--) {
+            float surprise = rewards[time] + (isOver[time] ? 0 : discount * nextValues[time]) - values[time];
+            running = surprise + (isLast[time] ? 0 : discount * smoothing * running);
+            advantages[time] = running;
+        }
+        return advantages;
+    }
+
     /// <summary>The clipped policy term only. The full loss adds a value loss and subtracts an entropy bonus.</summary>
     /// <param name="logProbabilities">Log-probabilities from the current policy.</param>
     /// <param name="oldLogProbabilities">Log-probabilities from the policy that acted.</param>
