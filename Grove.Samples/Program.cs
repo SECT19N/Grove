@@ -17,6 +17,8 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["transcribe"] = ("<file> [language]   writes down the speech in a WAV or FLAC file (downloads 151 MB once)", TranscribeSample.Run),
     ["recognize"] = ("[network|all] <image> ... names what is in photos (downloads 15 to 102 MB once)", PretrainedSamples.Recognize),
     ["table"] = ("[csv or tsv] [column]    predicts a column of a raw table with gaps, dates and texts", TableSample.Run),
+    ["forecast"] = ("[svg file]              continues a series of daily sales and checks the forecasts on the past (seconds)", ForecastSample.Run),
+    ["unusual"] = ("                       finds broken machines without knowing any (seconds)", _ => UnusualSample.Run()),
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
     ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
     ["order"] = ("[data folder] [epochs]   a photo and a table row in, two answers out", SeveralInputsSample.Run),
