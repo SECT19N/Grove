@@ -45,7 +45,7 @@ public class ModelFileTests {
         (new Gpt(10, Small with { Layers = 3, DistinctLayers = 1 }), Tokens),
         (new SpeechReader(5, 8), [2, 7, 6]), (Networks.AudioCnn(3, [4, 8]), [2, 1, 8, 12]),
         (new Detector(new Sequential(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1)), 2, 8), [2, 3, 16, 16]),
-        (new Autoencoder(new Dense(2), new Dense(4)), Table), (new Vae(new Dense(4), new Dense(4), 2), Table), (new Gpt(10, Small, true, 1), Tokens), (new Gpt(10, Small), Tokens), (new Bert(10, Small, 1), Tokens),
+        (new Autoencoder(new Dense(2), new Dense(4)), Table), (new Vae(new Dense(4), new Dense(4), 2), Table), (new Gpt(10, Small, true, 1), Tokens), (new Gpt(10, Small), Tokens), (new Bert(10, Small, 1), Tokens), (new Bert(10, Small with { NormsLast = true, NormEpsilon = 0.1f }), Tokens),
         (new TextClassifier(new Bert(10, Small), 3, 0.2f), Tokens), (new VisionTransformer(3, 4, Small), Image), (new LoraLayer(new Dense(3), 2, 4), Table),
         (new QuantizationAware(new Dense(3), 6), Table), (new QuantizationAware(new Dense(3), NumberType.Ternary), Table)
     ];
@@ -170,7 +170,7 @@ public class ModelFileTests {
         float[] expected = model.Forward(input).ToArray();
         ModelFile.Save(path, model);
         (Dictionary<string, Tensor> tensors, Dictionary<string, string> texts) = Safetensors.Load(path);
-        string older = Regex.Replace(texts["structure"], ",\"(rotaryScaling|headSize|queryNorms)\":(null|false)", "");
+        string older = Regex.Replace(texts["structure"], ",\"(rotaryScaling|headSize|queryNorms|normsLast)\":(null|false)", "");
         Assert.DoesNotContain("headSize", older);
         Safetensors.Save(path, tensors, new Dictionary<string, string>(texts) { ["structure"] = older });
         Assert.Equal(expected, ModelFile.Load(path).Forward(input).ToArray());

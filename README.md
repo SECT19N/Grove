@@ -24,6 +24,7 @@ dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 dotnet run -c Release --project Grove.Samples -- chat
 dotnet run -c Release --project Grove.Samples -- chat-finetune
+dotnet run -c Release --project Grove.Samples -- similar "public transport in winter"
 ```
 
 Always use `-c Release` for training. Debug builds are many times slower.
@@ -413,6 +414,27 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
 - `JsonTokenizer` reads the tokenizers of these models, of Gemma, and of BERT.
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
 
+## Texts by meaning
+
+`TextEncoder` loads a published BERT from a folder as on Hugging Face and turns texts into vectors. Texts with a similar meaning get similar vectors, even without a word in common:
+
+```csharp
+TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");
+Tensor vectors = encoder.Embed(["He broke his leg while skiing.", "Tomatoes need a lot of sun."]);
+float[] scores = TextEncoder.Similarity(encoder.Embed(["I hurt myself during a holiday"]), vectors).ToArray();     // the first one is higher
+```
+
+It is also a good start for sorting texts into classes, because it already knows the language:
+
+```csharp
+TextClassifier model = new(encoder.Network, classCount: 3);
+Tensor tokens = encoder.Tokens(texts);                               // then train as usual, with a small rate such as 0.00003
+```
+
+- Models of the type `bert` work. RoBERTa, MPNet and others do not.
+- With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
+- The sample `similar` searches in ten sentences, or in the lines of your own file.
+
 ## Weights from other programs
 
 `WeightMap` fills a model from a file with other names:
@@ -626,7 +648,7 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
-| `Grove.Generate` | Published language models, text generation, beam search, speculative decoding |
+| `Grove.Generate` | Published language models and text encoders, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |
 
 ## Limits

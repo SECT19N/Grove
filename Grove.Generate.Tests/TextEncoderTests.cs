@@ -1,0 +1,150 @@
+using System.Text.Json;
+using Grove.IO;
+using Grove.Models;
+using Grove.Nn;
+using Grove.Optim;
+
+namespace Grove.Generate.Tests;
+
+/// <summary>Tests for loading published text encoders, with a tiny made-up one in the same file format.</summary>
+public sealed class TextEncoderTests : IDisposable {
+    private static readonly string[] Vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "cat", "dog", "##s", "rain", "sun", "the", "a", "."];
+    private readonly string folder = Directory.CreateTempSubdirectory("grove").FullName;
+
+    /// <inheritdoc/>
+    public void Dispose() => Directory.Delete(folder, recursive: true);
+
+    private void Write(string name, object content) => File.WriteAllText(Path.Combine(folder, name), JsonSerializer.Serialize(content));
+
+    private void WriteConfig(string type = "bert", string activation = "gelu") => Write("config.json", new {
+        model_type = type, hidden_size = 8, num_attention_heads = 2, num_hidden_layers = 2, intermediate_size = 12, max_position_embeddings = 10, vocab_size = Vocabulary.Length, layer_norm_eps = 1e-12, hidden_act = activation, pad_token_id = 0
+    });
+
+    private void WritePooling(string mode) {
+        Directory.CreateDirectory(Path.Combine(folder, "1_Pooling"));
+        Write("modules.json", new[] { new { path = "", type = "sentence_transformers.models.Transformer" }, new { path = "1_Pooling", type = "sentence_transformers.models.Pooling" } });
+        Write("1_Pooling/config.json", new Dictionary<string, object> { ["word_embedding_dimension"] = 8, [mode] = true });
+    }
+
+    private Dictionary<string, Tensor> WriteModel(string prefix = "") {
+        WriteConfig();
+        Write("tokenizer.json", new {
+            added_tokens = Vocabulary[..4].Index().Select(entry => new { id = entry.Index, content = entry.Item, special = true }), normalizer = new { type = "BertNormalizer", lowercase = true }, pre_tokenizer = new { type = "BertPreTokenizer" },
+            model = new { type = "WordPiece", unk_token = "[UNK]", continuing_subword_prefix = "##", vocab = Vocabulary.Index().ToDictionary(entry => entry.Item, entry => entry.Index) }
+        });
+        Tensor.Seed(5);
+        Dictionary<string, Tensor> tensors = [];
+        void Add(string name, params int[] shape) => tensors[name] = 0.5f * Tensor.Randn(shape);
+        Add("embeddings.word_embeddings.weight", Vocabulary.Length, 8);
+        Add("embeddings.position_embeddings.weight", 10, 8);
+        Add("embeddings.token_type_embeddings.weight", 2, 8);
+        Norm("embeddings.LayerNorm");
+        Add("pooler.dense.weight", 8, 8);
+        for (int layer = 0; layer < 2; layer++) {
+            string start = $"encoder.layer.{layer}.";
+            foreach ((string name, int outputs, int inputs) in new[] { ("attention.self.query", 8, 8), ("attention.self.key", 8, 8), ("attention.self.value", 8, 8), ("attention.output.dense", 8, 8), ("intermediate.dense", 12, 8), ("output.dense", 8, 12) }) {
+                Add($"{start}{name}.weight", outputs, inputs);
+                Add($"{start}{name}.bias", outputs);
+            }
+            Norm(start + "attention.output.LayerNorm");
+            Norm(start + "output.LayerNorm");
+        }
+        Safetensors.Save(Path.Combine(folder, "model.safetensors"), tensors.ToDictionary(entry => prefix + entry.Key, entry => entry.Value));
+        return tensors;
+
+        void Norm(string name) {
+            tensors[name + ".weight"] = Tensor.Rand(8) + 0.5f;
+            Add(name + ".bias", 8);
+        }
+    }
+
+    /// <summary>The published calculation for one text, written with plain loops.</summary>
+    static double[][] Vectors(Dictionary<string, Tensor> tensors, int[] tokens) {
+        const int Size = 8, Heads = 2, HeadSize = 4;
+        double[][] x = [.. tokens.Select((token, time) => Enumerable.Range(0, Size).Select(i => At("embeddings.word_embeddings.weight", token, i) + At("embeddings.position_embeddings.weight", time, i) + At("embeddings.token_type_embeddings.weight", 0, i)).ToArray())];
+        x = Norm(x, "embeddings.LayerNorm");
+        for (int layer = 0; layer < 2; layer++) {
+            string start = $"encoder.layer.{layer}.";
+            double[][] queries = Dense(x, start + "attention.self.query"), keys = Dense(x, start + "attention.self.key"), values = Dense(x, start + "attention.self.value"), joined = [.. x.Select(_ => new double[Size])];
+            for (int head = 0; head < Heads; head++) {
+                for (int time = 0; time < x.Length; time++) {
+                    double[] weights = [.. keys.Select(key => Math.Exp(Enumerable.Range(head * HeadSize, HeadSize).Sum(i => queries[time][i] * key[i]) / Math.Sqrt(HeadSize)))];
+                    for (int i = head * HeadSize; i < (head + 1) * HeadSize; i++) {
+                        joined[time][i] = weights.Select((weight, other) => weight * values[other][i]).Sum() / weights.Sum();
+                    }
+                }
+            }
+            x = Norm(Add(x, Dense(joined, start + "attention.output.dense")), start + "attention.output.LayerNorm");
+            double[][] hidden = [.. Dense(x, start + "intermediate.dense").Select(row => row.Select(Gelu).ToArray())];
+            x = Norm(Add(x, Dense(hidden, start + "output.dense")), start + "output.LayerNorm");
+        }
+        return x;
+
+        double At(string name, int row, int column) => tensors[name].ToArray()[row * tensors[name].Size(1) + column];
+        double[][] Dense(double[][] rows, string name) => [.. rows.Select(row => Enumerable.Range(0, tensors[name + ".bias"].Size(0)).Select(output => row.Select((value, input) => value * At(name + ".weight", output, input)).Sum() + tensors[name + ".bias"].ToArray()[output]).ToArray())];
+        double[][] Norm(double[][] rows, string name) => [.. rows.Select(row => {
+            double mean = row.Average(), spread = Math.Sqrt(row.Average(value => (value - mean) * (value - mean)));
+            return row.Select((value, i) => (value - mean) / spread * tensors[name + ".weight"].ToArray()[i] + tensors[name + ".bias"].ToArray()[i]).ToArray();
+        })];
+        static double[][] Add(double[][] a, double[][] b) => [.. a.Zip(b, (c, d) => c.Zip(d, (e, f) => e + f).ToArray())];
+        // The normal distribution, added up in small steps.
+        static double Gelu(double value) => value * (0.5 + Enumerable.Range(0, 2000).Sum(step => Math.Exp(-Math.Pow(value * (step + 0.5) / 2000, 2) / 2)) * value / 2000 / Math.Sqrt(2 * Math.PI));
+    }
+
+    /// <summary>Vectors are those of the published formulas, whatever other texts are in the batch, for both ways to join them and both ways to name the weights.</summary>
+    [Theory]
+    [InlineData(TextPooling.Mean, ""), InlineData(TextPooling.First, "bert.")]
+    public void MatchesTheFormulas(TextPooling pooling, string prefix) {
+        Dictionary<string, Tensor> tensors = WriteModel(prefix);
+        WritePooling(pooling is TextPooling.Mean ? "pooling_mode_mean_tokens" : "pooling_mode_cls_token");
+        TextEncoder encoder = TextEncoder.Load(folder);
+        Assert.Equal((pooling, false, 10), (encoder.Pooling, encoder.Normalizes, encoder.MaxLength));
+        int[] tokens = encoder.Encode("The dogs.");
+        Assert.Equal([2, 9, 5, 6, 11, 3], tokens);
+        double[][] expected = Vectors(tensors, tokens);
+        double[] joined = pooling is TextPooling.First ? expected[0] : [.. Enumerable.Range(0, 8).Select(i => expected.Average(row => row[i]))];
+        Tensor found = encoder.Embed(["a cat the cat the cat", "The dogs.", "sun"], batchSize: 2);
+        Assert.Equal([3, 8], found.Shape);
+        Check.Close([.. joined.Select(value => (float) value)], found.Slice(0, 1, 2), 1e-4);
+        Assert.Equal(10, encoder.Encode(string.Join(' ', Enumerable.Repeat("sun", 50))).Length);
+    }
+
+    /// <summary>Without further files, vectors are averages of length 1. Packed weights change them only a little.</summary>
+    [Fact]
+    public void MakesUnitVectors() {
+        WriteModel();
+        string[] texts = ["the cat", "a dog", "rain"];
+        Tensor vectors = TextEncoder.Load(folder).Embed(texts), similar = TextEncoder.Similarity(vectors, vectors);
+        Check.Close([1, 1, 1], vectors.Square().Sum(1), 1e-4);
+        Check.Close([1, 1, 1], Tensor.FromArray([similar.ToArray()[0], similar.ToArray()[4], similar.ToArray()[8]], 3), 1e-4);
+        Check.Close(vectors.ToArray(), TextEncoder.Load(folder, NumberType.Int8).Embed(texts), 0.1);
+    }
+
+    /// <summary>The loaded network can be trained further as a classifier.</summary>
+    [Fact]
+    public void LearnsClasses() {
+        WriteModel();
+        TextEncoder encoder = TextEncoder.Load(folder);
+        TextClassifier model = new(encoder.Network, 2, dropout: 0);
+        Tensor tokens = encoder.Tokens(["the cat", "a dog", "rain", "the sun"]), classes = Check.Of([0, 0, 1, 1], 4);
+        AdamW optimizer = new(0.01f);
+        for (int step = 0; step < 60; step++) {
+            model.ZeroGrad();
+            Losses.CrossEntropy(model.Forward(tokens), classes).Backward();
+            optimizer.Step(model.Parameters());
+        }
+        Assert.Equal(classes.ToArray(), model.Forward(tokens).Argmax(1).ToArray());
+    }
+
+    /// <summary>What cannot be calculated correctly is named instead of ignored.</summary>
+    [Fact]
+    public void RefusesUnknownSettings() {
+        WriteModel();
+        WritePooling("pooling_mode_max_tokens");
+        Assert.Contains("max_tokens", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WriteConfig(type: "roberta");
+        Assert.Contains("roberta", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WriteConfig(activation: "silu");
+        Assert.Contains("hidden_act", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+    }
+}

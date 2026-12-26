@@ -214,13 +214,14 @@ public sealed class SwiGlu : Module {
     }
 }
 
-/// <summary>Self-attention followed by a feed-forward block, each with a norm before it. Causal layers make a GPT, others a BERT or ViT.</summary>
+/// <summary>Self-attention followed by a feed-forward block, usually with a norm before each. Causal layers make a GPT, others a BERT or ViT.</summary>
 public sealed class TransformerEncoderLayer : Module {
     private readonly MultiHeadAttention attention;
     private readonly Module feedForward;
     private readonly Module attentionNorm;
     private readonly Module feedForwardNorm;
     private readonly Dropout dropout;
+    private readonly bool normsLast;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each token vector.</param>
@@ -239,10 +240,12 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="rotaryScaling">Slows the rotary positions down for longer texts, or null.</param>
     /// <param name="headSize">Size of the queries, keys and values of each head, or null to share the features among the heads.</param>
     /// <param name="queryNorms">Norm the queries and keys of each head, as Qwen 3 does.</param>
+    /// <param name="normsLast">Put the norms after attention and feed-forward instead of before, as BERT does.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
                                    bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null,
-                                   bool skipOutputBias = false, float rotaryBase = 10000, RotaryScaling? rotaryScaling = null, int? headSize = null, bool queryNorms = false) {
-        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms });
+                                   bool skipOutputBias = false, float rotaryBase = 10000, RotaryScaling? rotaryScaling = null, int? headSize = null, bool queryNorms = false, bool normsLast = false) {
+        this.normsLast = normsLast;
+        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms, normsLast });
         if (gated && activation is not null) {
             throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
         }
@@ -265,9 +268,12 @@ public sealed class TransformerEncoderLayer : Module {
     /// <returns>A tensor shaped like the input.</returns>
     public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null) => Observe(input, () => Run(input, mask, cache));
 
-    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache)
-        => Blocks.EncoderLayer(input, normed => dropout.Forward(attention.Forward(normed, null, mask, cache)),
-                               normed => dropout.Forward(feedForward.Forward(normed)), attentionNorm.Forward, feedForwardNorm.Forward);
+    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache) {
+        return normsLast ? Blocks.EncoderLayerNormsLast(input, Attend, Feed, attentionNorm.Forward, feedForwardNorm.Forward) : Blocks.EncoderLayer(input, Attend, Feed, attentionNorm.Forward, feedForwardNorm.Forward);
+
+        Tensor Attend(Tensor hidden) => dropout.Forward(attention.Forward(hidden, null, mask, cache));
+        Tensor Feed(Tensor hidden) => dropout.Forward(feedForward.Forward(hidden));
+    }
 }
 
 /// <summary>Causal self-attention, attention to an encoder's output, and a feed-forward block.</summary>

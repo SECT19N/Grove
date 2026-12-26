@@ -230,7 +230,7 @@ public sealed partial class LanguageModel {
     }
 
     /// <summary>Reads all weights. Large models are spread over several files, and an index names them.</summary>
-    static Dictionary<string, WeightSource> Tensors(string folder) {
+    internal static Dictionary<string, WeightSource> Tensors(string folder) {
         string single = Path.Combine(folder, "model.safetensors"), index = single + ".index.json";
         if (!File.Exists(index)) {
             return Stored(single);
@@ -276,7 +276,7 @@ public sealed partial class LanguageModel {
         };
     }
 
-    static JsonDocument Read(string path) {
+    internal static JsonDocument Read(string path) {
         try {
             return JsonDocument.Parse(File.ReadAllBytes(path));
         } catch (JsonException error) {
