@@ -45,7 +45,7 @@ public static class Checkpoint {
         }
         Dictionary<string, string> texts = metadata is null ? [] : new(metadata);
         if (packed.Count > 0) {
-            texts[PackedKey] = JsonSerializer.Serialize(packed);
+            texts[PackedKey] = JsonSerializer.Serialize(packed, JsonSettings.Plain);
         }
         if (optimizer is not null) {
             texts[OptimizerKey] = optimizer.GetType().Name;
@@ -126,7 +126,7 @@ public static class Checkpoint {
             return packed;
         }
         try {
-            foreach (PackedEntry entry in JsonSerializer.Deserialize<PackedEntry[]>(text) ?? []) {
+            foreach (PackedEntry entry in JsonSerializer.Deserialize<PackedEntry[]>(text, JsonSettings.Plain) ?? []) {
                 stored.Remove(entry.Name + ScalesSuffix, out StoredArray? scales);
                 stored.Remove(entry.Name, out StoredArray? numbers);
                 packed[entry.Name] = PackedWeights.FromBytes(Enum.Parse<NumberType>(entry.Type), entry.Shape, entry.OutputsLast, numbers?.Bytes ?? [], scales?.ToTensor().ToArray() ?? []);

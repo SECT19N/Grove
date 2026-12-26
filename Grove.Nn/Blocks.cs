@@ -49,6 +49,19 @@ public static class Blocks {
         return attended + feedForward(feedForwardNorm(attended));
     }
 
+    /// <summary>Transformer encoder layer with the norms after the sums, as in the first transformers and in BERT.</summary>
+    /// <param name="input">The tensor to work on.</param>
+    /// <param name="attention">Self-attention.</param>
+    /// <param name="feedForward">Feed-forward network.</param>
+    /// <param name="attentionNorm">Norm after attention.</param>
+    /// <param name="feedForwardNorm">Norm after the feed-forward.</param>
+    /// <returns>The layer output.</returns>
+    public static Tensor EncoderLayerNormsLast(Tensor input, Func<Tensor, Tensor> attention, Func<Tensor, Tensor> feedForward,
+                                               Func<Tensor, Tensor> attentionNorm, Func<Tensor, Tensor> feedForwardNorm) {
+        Tensor attended = attentionNorm(input + attention(input));
+        return feedForwardNorm(attended + feedForward(attended));
+    }
+
     /// <summary>Transformer decoder layer with the norm first.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <param name="context">Encoder output to attend to.</param>

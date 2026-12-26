@@ -15,6 +15,46 @@ public sealed class AudioFolderTests : IDisposable {
         WavFile.Write(path, samples, rate);
     }
 
+    /// <summary>Examples 1 and 3 of the FLAC standard, RFC 9639: two channels, and guesses with weights of their own.</summary>
+    const string TwoChannels = "664c6143800000221000100000000f00000f0ac442f0000000013e84b41807dc690307586a3dad1a2e0ffff869180000bf0358fd03128baa9a",
+        Weighted = "664c6143800000221000100000001f00001f07d0007000000018f8f9e396f5cbcfc6dc807f9977906b32fff868020017e944004f6f313d1047d227cb6d090831452bdc2822228057a3";
+
+    static byte[] Bytes(string hex) => Convert.FromHexString(hex);
+
+    /// <summary>The file holds checksums of its frames and of the sound, so a wrong result would be noticed twice.</summary>
+    [Fact]
+    public void ReadsFlac() {
+        File.WriteAllBytes(folder.File("a.flac"), Bytes(TwoChannels));
+        (float[][] channels, int rate) = AudioFile.Read(folder.File("a.flac"));
+        Assert.Equal(44100, rate);
+        Assert.Equal([25588 / 32768f], channels[0]);
+        Assert.Equal([10416 / 32768f], channels[1]);
+        Assert.Equal([(25588 + 10416) / 65536f], AudioFile.ReadMono(folder.File("a.flac")).Samples);
+
+        File.WriteAllBytes(folder.File("b.wav"), [.. "ID3"u8, 4, 0, 0, 0, 0, 0, 2, 7, 7, .. Bytes(Weighted)]);           // the wrong name and a tag in front do not matter
+        (channels, rate) = AudioFile.Read(folder.File("b.wav"));
+        Assert.Equal(32000, rate);
+        int[] expected = [0, 79, 111, 78, 8, -61, -90, -68, -13, 42, 67, 53, 13, -27, -46, -38, -12, 14, 24, 19, 6, -4, -5, 0];
+        Assert.Equal([.. expected.Select(value => value / 128f)], channels[0]);
+
+        Write("c.flac", Tone(300, 100, 8000), 8000);
+        Assert.Equal(100, AudioFile.ReadMono(folder.File("c.flac")).Samples.Length);
+    }
+
+    /// <summary>No single damaged byte after the header gets through unnoticed, and a cut file does not either.</summary>
+    [Fact]
+    public void DamagedFlacThrows() {
+        byte[] file = Bytes(Weighted);
+        for (int i = 26; i < file.Length; i++) {
+            byte[] damaged = [.. file];
+            damaged[i] ^= 4;
+            File.WriteAllBytes(folder.File("a.flac"), damaged);
+            Assert.ThrowsAny<Exception>(() => AudioFile.Read(folder.File("a.flac")));
+        }
+        File.WriteAllBytes(folder.File("a.flac"), file[..^5]);
+        Assert.Throws<InvalidDataException>(() => AudioFile.Read(folder.File("a.flac")));
+    }
+
     /// <summary>All sounds get one rate and one length, and other formats are reported.</summary>
     [Fact]
     public void ReadsClassesAndRates() {
@@ -22,12 +62,13 @@ public sealed class AudioFolderTests : IDisposable {
         Write("high/b.wav", Tone(2000, 16000, 16000), 16000);
         Write("high/deep/c.wav", Tone(2000, 1000, 8000), 8000);
         File.WriteAllText(folder.File("low/d.mp3"), "x");
+        File.WriteAllBytes(folder.File("low/e.flac"), Bytes(Weighted));
         AudioFolder sounds = new(folder.File(""), 8000, seconds: 0.5);
         Assert.Equal(["high", "low"], sounds.Classes);
-        Assert.Equal(["high/b.wav", "high/deep/c.wav", "low/a.wav"], sounds.Names);
-        Assert.Equal([0, 0, 1], sounds.Labels);
+        Assert.Equal(["high/b.wav", "high/deep/c.wav", "low/a.wav", "low/e.flac"], sounds.Names);
+        Assert.Equal([0, 0, 1, 1], sounds.Labels);
         Assert.Single(sounds.Skipped);
-        Assert.All(Enumerable.Range(0, 3), i => Assert.Equal([4000], sounds[i].Input.Shape));
+        Assert.All(Enumerable.Range(0, 4), i => Assert.Equal([4000], sounds[i].Input.Shape));
         Check.Close(Tone(300, 8000, 8000)[2000..6000], sounds[2].Input, 1e-3);
         Assert.InRange(sounds[1].Input.ToArray().TakeWhile(value => value is 0).Count(), 1499, 1501);       // silence on both sides
         AudioFolder whole = new(folder.File(""), 8000);

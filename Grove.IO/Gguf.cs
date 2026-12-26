@@ -70,8 +70,9 @@ public sealed class GgufFile : IDisposable {
             Span<float> target = values.AsSpan(block * format.BlockLength, format.BlockLength);
             switch (tensor.Type) {
                 case "Q8_0": ReadQ8(source, target); break;
-                case "Q4_0": ReadQ4(source, target); break;
-                default: ReadQ4K(source, target); break;
+                case "Q4_0" or "Q4_1" or "Q5_0" or "Q5_1": ReadSmall(source, target, hasFifthBit: tensor.Type[1] is '5', hasLowest: tensor.Type[^1] is '1'); break;
+                case "Q6_K": ReadQ6K(source, target); break;
+                default: ReadGroups(source, target, hasFifthBit: tensor.Type is "Q5_K"); break;
             }
         });
         return Tensor.FromArray(values, tensor.Shape);
@@ -85,10 +86,15 @@ public sealed class GgufFile : IDisposable {
     readonly record struct Format(int BlockLength, int BlockBytes) {
         public static Format Of(GgufTensor tensor) => tensor.Type switch {
             "Q4_0" => new Format(32, 18),
+            "Q4_1" => new Format(32, 20),
+            "Q5_0" => new Format(32, 22),
+            "Q5_1" => new Format(32, 24),
             "Q8_0" => new Format(32, 34),
             "Q4_K" => new Format(256, 144),
+            "Q5_K" => new Format(256, 176),
+            "Q6_K" => new Format(256, 210),
             "F32" or "F16" or "BF16" or "F64" or "I8" or "I16" or "I32" or "I64" => new Format(1, NumberFormat.SizeOf(tensor.Type)),
-            _ => throw new NotSupportedException($"'{tensor.Name}' has the type {tensor.Type}, which is not supported. Use a file with F32, F16, BF16, Q8_0, Q4_0 or Q4_K, such as one ending in Q4_K_M.")
+            _ => throw new NotSupportedException($"'{tensor.Name}' has the type {tensor.Type}, which is not supported. Use a file with numbers of 4 to 32 bits, such as one ending in Q4_K_M.")
         };
     }
 
@@ -131,7 +137,7 @@ public sealed class GgufFile : IDisposable {
         foreach ((string name, int[] shape, string type, long offset) in found) {
             GgufTensor tensor = new(name, shape, type) { Start = checked(start + offset) };
             // Types that cannot be read stay in the list. Only loading them fails.
-            if (type is "F32" or "F16" or "BF16" or "F64" or "I8" or "I16" or "I32" or "I64" or "Q4_0" or "Q8_0" or "Q4_K") {
+            if (type is "F32" or "F16" or "BF16" or "F64" or "I8" or "I16" or "I32" or "I64" or "Q4_0" or "Q4_1" or "Q5_0" or "Q5_1" or "Q8_0" or "Q4_K" or "Q5_K" or "Q6_K") {
                 Format format = Format.Of(tensor);
                 long count = shape.Aggregate(1L, (product, length) => checked(product * length));
                 if (shape.Length > 0 && shape[^1] % format.BlockLength is not 0) {
@@ -193,26 +199,38 @@ public sealed class GgufFile : IDisposable {
         }
     }
 
-    /// <summary>A scale and 32 numbers of 4 bits. The lower halves of the bytes hold the first 16.</summary>
-    static void ReadQ4(ReadOnlySpan<byte> source, Span<float> target) {
-        float scale = Half(source);
-        for (int i = 0; i < 16; i++) {
-            target[i] = scale * ((source[2 + i] & 15) - 8);
-            target[16 + i] = scale * ((source[2 + i] >> 4) - 8);
+    /// <summary>A scale and 32 numbers of 4 or 5 bits. The lower halves of the bytes hold the first 16. The numbers count from a lowest value, or from the middle if there is none. The fifth bits come first.</summary>
+    static void ReadSmall(ReadOnlySpan<byte> source, Span<float> target, bool hasFifthBit, bool hasLowest) {
+        float scale = Half(source), lowest = hasLowest ? Half(source[2..]) : 0;
+        ReadOnlySpan<byte> rest = source[(hasLowest ? 4 : 2)..], codes = rest[(hasFifthBit ? 4 : 0)..];
+        int middle = hasLowest ? 0 : hasFifthBit ? 16 : 8;
+        for (int i = 0; i < 32; i++) {
+            int code = codes[i % 16] >> 4 * (i / 16) & 15 | (hasFifthBit ? (rest[i / 8] >> i % 8 & 1) << 4 : 0);
+            target[i] = scale * (code - middle) + lowest;
         }
     }
 
-    /// <summary>Eight groups of 32 numbers of 4 bits. Each group has a scale and a lowest value of 6 bits, and these share two larger scales.</summary>
-    static void ReadQ4K(ReadOnlySpan<byte> source, Span<float> target) {
+    /// <summary>Eight groups of 32 numbers of 4 or 5 bits. Each group has a scale and a lowest value of 6 bits, and these share two larger scales. The fifth bits of all groups come before the other four.</summary>
+    static void ReadGroups(ReadOnlySpan<byte> source, Span<float> target, bool hasFifthBit) {
         float scale = Half(source), lowestScale = Half(source[2..]);
-        ReadOnlySpan<byte> small = source.Slice(4, 12), codes = source[16..];
+        ReadOnlySpan<byte> small = source.Slice(4, 12), codes = source[(hasFifthBit ? 48 : 16)..];
         for (int group = 0; group < 8; group++) {
             int own = group < 4 ? small[group] & 63 : small[group + 4] & 15 | small[group - 4] >> 6 << 4;
             int lowest = group < 4 ? small[group + 4] & 63 : small[group + 4] >> 4 | small[group] >> 6 << 4;
             for (int i = 0; i < 32; i++) {
-                int code = codes[group / 2 * 32 + i] >> 4 * (group % 2) & 15;
+                int code = codes[group / 2 * 32 + i] >> 4 * (group % 2) & 15 | (hasFifthBit ? (source[16 + i] >> group & 1) << 4 : 0);
                 target[group * 32 + i] = scale * own * code - lowestScale * lowest;
             }
+        }
+    }
+
+    /// <summary>Two halves of 128 numbers of 6 bits: first the lower four bits of all, then the upper two. Every 16 numbers have a scale of 8 bits, and one larger scale comes last.</summary>
+    static void ReadQ6K(ReadOnlySpan<byte> source, Span<float> target) {
+        float scale = Half(source[208..]);
+        for (int i = 0; i < 256; i++) {
+            int half = i / 128, quarter = i % 128 / 32, place = i % 32;
+            int low = source[half * 64 + quarter % 2 * 32 + place] >> 4 * (quarter / 2) & 15, high = source[128 + half * 32 + place] >> 2 * quarter & 3;
+            target[i] = scale * (sbyte) source[192 + i / 16] * ((low | high << 4) - 32);
         }
     }
 }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Grove.Text;
@@ -105,6 +106,59 @@ public sealed class JsonTokenizer : ITokenizer {
         } catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) {
             throw new InvalidDataException($"{path} is not a tokenizer that Grove can read: {error.Message}", error);
         }
+    }
+
+    /// <summary>Makes a tokenizer from the settings of a GGUF file. Only files that join bytes can be used, such as those of Llama 3, Qwen and SmolLM2.</summary>
+    /// <param name="metadata">All settings of the file.</param>
+    /// <returns>The tokenizer.</returns>
+    /// <exception cref="NotSupportedException">The file follows other rules.</exception>
+    public static JsonTokenizer FromGguf(IReadOnlyDictionary<string, object> metadata) {
+        const int Control = 3, Added = 4;
+        const string Words = @"[^\r\n\p{L}\p{N}]?\p{L}+", Rest = @" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", Endings = "(?i:'s|'t|'re|'ve|'m|'ll|'d)";
+        string kind = Text("tokenizer.ggml.model"), rules = Text("tokenizer.ggml.pre");
+        if (kind is not "gpt2") {
+            throw new NotSupportedException($"The file has a tokenizer of the kind '{kind}'. Only 'gpt2', which joins bytes, is supported.");
+        }
+        JsonObject cutter = rules switch {
+            "gpt-2" or "gpt2" => Bytes(true),
+            "smollm" => Sequence(new JsonObject { ["type"] = "Digits", ["individual_digits"] = true }, Bytes(true)),
+            "llama-bpe" or "llama3" or "llama-v3" => Sequence(Split($@"{Endings}|{Words}|\p{{N}}{{1,3}}|{Rest}"), Bytes(false)),
+            "qwen2" => Sequence(Split($@"{Endings}|{Words}|\p{{N}}|{Rest}"), Bytes(false)),
+            _ => throw new NotSupportedException($"The file cuts text by the rules '{rules}'. Known are gpt-2, smollm, llama-bpe and qwen2.")
+        };
+        string[] tokens = [.. List("tokenizer.ggml.tokens").Cast<string>()];
+        int[] kinds = [.. List("tokenizer.ggml.token_type").Select(Convert.ToInt32)];
+        if (kinds.Length != tokens.Length) {
+            throw new InvalidDataException("The lists of tokens and of their kinds have different lengths.");
+        }
+        // The same content as in a tokenizer.json, so there is one place that knows the rules.
+        JsonObject vocabulary = [];
+        JsonArray added = [];
+        foreach ((int id, string token) in tokens.Index()) {
+            vocabulary[token] = id;
+            if (kinds[id] is Control or Added) {
+                added.Add((JsonNode) new JsonObject { ["id"] = id, ["content"] = token, ["special"] = kinds[id] is Control });
+            }
+        }
+        JsonObject content = new() {
+            ["added_tokens"] = added, ["normalizer"] = rules is "qwen2" ? new JsonObject { ["type"] = "NFC" } : null, ["pre_tokenizer"] = cutter,
+            ["model"] = new JsonObject {
+                ["type"] = "BPE", ["vocab"] = vocabulary, ["merges"] = new JsonArray([.. List("tokenizer.ggml.merges").Select(merge => (JsonNode) (string) merge)]),
+                ["ignore_merges"] = rules is "llama-bpe" or "llama3" or "llama-v3"
+            }
+        };
+        try {
+            using JsonDocument json = JsonDocument.Parse(content.ToJsonString());
+            return new JsonTokenizer(json.RootElement, lowerCase: false);
+        } catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or FormatException) {
+            throw new InvalidDataException($"The tokenizer in the file cannot be read: {error.Message}", error);
+        }
+
+        static JsonObject Bytes(bool cuts) => new() { ["type"] = "ByteLevel", ["add_prefix_space"] = false, ["use_regex"] = cuts };
+        static JsonObject Split(string pattern) => new() { ["type"] = "Split", ["pattern"] = new JsonObject { ["Regex"] = pattern }, ["behavior"] = "Isolated", ["invert"] = false };
+        static JsonObject Sequence(params JsonNode[] steps) => new() { ["type"] = "Sequence", ["pretokenizers"] = new JsonArray(steps) };
+        string Text(string name) => metadata.GetValueOrDefault(name) as string ?? "";
+        object[] List(string name) => metadata.GetValueOrDefault(name) as object[] ?? throw new InvalidDataException($"The file has no list '{name}'.");
     }
 
     /// <inheritdoc/>

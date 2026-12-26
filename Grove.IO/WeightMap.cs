@@ -5,6 +5,11 @@ using Buffer = Grove.Core.Buffer;
 
 namespace Grove.IO;
 
+/// <summary>A weight that is read only when it is needed, so that a large file never has to be in memory as a whole.</summary>
+/// <param name="Shape">Size of each dimension.</param>
+/// <param name="Read">Reads the numbers.</param>
+public sealed record WeightSource(int[] Shape, Func<Tensor> Read);
+
 /// <summary>Loads weights that another program saved under its own names.</summary>
 public static class WeightMap {
     /// <summary>Loads a safetensors file into a model of the same structure. Nothing changes if the file does not fit.</summary>
@@ -20,10 +25,19 @@ public static class WeightMap {
     /// <param name="rename">Turns a foreign name into a name of the model, or null to leave that tensor out.</param>
     /// <param name="source">Where the tensors come from, for error messages.</param>
     /// <param name="outputsFirst">The outputs of every weight matrix are in the first dimension, as in PyTorch. Matrices that Grove keeps the other way round are then turned.</param>
-    public static void Load(IReadOnlyDictionary<string, Tensor> tensors, Module model, Func<string, string?> rename, string source = "The file", bool outputsFirst = false) {
-        Dictionary<string, (string Foreign, Tensor Value)> renamed = [];
+    public static void Load(IReadOnlyDictionary<string, Tensor> tensors, Module model, Func<string, string?> rename, string source = "The file", bool outputsFirst = false)
+        => Load(tensors.ToDictionary(entry => entry.Key, entry => new WeightSource(entry.Value.Shape, () => entry.Value)), model, rename, source, outputsFirst);
+
+    /// <summary>Loads weights one after the other into a model of the same structure. Nothing changes if they do not fit. Parts of the model that are already packed stay packed, so with <see cref="Compression.Quantize(Module, NumberType)"/> before, the weights never exist all at once as 32-bit floats.</summary>
+    /// <param name="tensors">Weights by their foreign names.</param>
+    /// <param name="model">Model to fill. A new model must be built first with <see cref="Module.Build"/>.</param>
+    /// <param name="rename">Turns a foreign name into a name of the model, or null to leave that tensor out.</param>
+    /// <param name="source">Where the tensors come from, for error messages.</param>
+    /// <param name="outputsFirst">The outputs of every weight matrix are in the first dimension, as in PyTorch. Matrices that Grove keeps the other way round are then turned.</param>
+    public static void Load(IReadOnlyDictionary<string, WeightSource> tensors, Module model, Func<string, string?> rename, string source = "The file", bool outputsFirst = false) {
+        Dictionary<string, (string Foreign, WeightSource Value)> renamed = [];
         List<string> problems = [];
-        foreach ((string foreign, Tensor value) in tensors) {
+        foreach ((string foreign, WeightSource value) in tensors) {
             if (rename(foreign) is string name && !renamed.TryAdd(name, (foreign, value))) {
                 problems.Add($"two tensors for {name}: {renamed[name].Foreign} and {foreign}");
             }
@@ -45,14 +59,14 @@ public static class WeightMap {
         changes.ForEach(change => change());
 
         void Take(string name, int[] shape, Action<Tensor> assign, bool turn = false) {
-            if (!renamed.Remove(name, out (string Foreign, Tensor Value) entry)) {
+            if (!renamed.Remove(name, out (string Foreign, WeightSource Value) entry)) {
                 problems.Add($"missing: {name}");
             } else if (turn && entry.Value.Shape.Length is not 2) {
                 problems.Add($"not a matrix: {entry.Foreign}, needed for {name}");
             } else if (!WithoutOnes(turn ? [.. entry.Value.Shape.Reverse()] : entry.Value.Shape).SequenceEqual(WithoutOnes(shape))) {
                 problems.Add($"wrong shape: {entry.Foreign} is [{string.Join(", ", entry.Value.Shape)}], and {name} is [{string.Join(", ", shape)}]");
             } else {
-                changes.Add(() => assign((turn ? entry.Value.T : entry.Value).Reshape(shape)));
+                changes.Add(() => assign((turn ? entry.Value.Read().T : entry.Value.Read()).Reshape(shape)));
             }
         }
     }

@@ -24,6 +24,12 @@ dotnet run -c Release --project Grove.Samples -- grokking
 dotnet run -c Release --project Grove.Samples -- gpt book.txt
 dotnet run -c Release --project Grove.Samples -- chat
 dotnet run -c Release --project Grove.Samples -- chat-finetune
+dotnet run -c Release --project Grove.Samples -- similar "public transport in winter"
+dotnet run -c Release --project Grove.Samples -- transcribe speech.wav
+dotnet run -c Release --project Grove.Samples -- forecast
+dotnet run -c Release --project Grove.Samples -- unusual
+dotnet run -c Release --project Grove.Samples -- cartpole
+dotnet run -c Release --project Grove.Samples -- draw digits.png
 ```
 
 Always use `-c Release` for training. Debug builds are many times slower.
@@ -220,7 +226,7 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 
 ## Sounds and speech
 
-One folder of WAV files per class is enough. All sounds are brought to one rate and length, and become pictures of their pitches over time:
+One folder of WAV or FLAC files per class is enough. `AudioFile.ReadMono` reads a single one. All sounds are brought to one rate and length, and become pictures of their pitches over time:
 
 ```csharp
 AudioFolder sounds = new("sounds", sampleRate: 16000, seconds: 2);
@@ -335,7 +341,7 @@ Language models gain more. This is SmolLM2-135M on the same laptop, writing one 
 - For `Ternary`, wrap the layers while training: `new QuantizationAware(new Dense(128), NumberType.Ternary)`.
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
-`GgufFile` reads the weights and settings of llama.cpp files (F32, F16, BF16, Q8_0, Q4_0, Q4_K). `WeightMap` helps to match their names with yours.
+`LanguageModel.LoadGguf` runs the language models in llama.cpp files. For other models, `GgufFile` reads the weights and settings (F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_0, Q5_1, Q4_K, Q4_0 and Q4_1), and `WeightMap` helps to match their names with yours.
 
 ## Pictures and texts together
 
@@ -388,6 +394,16 @@ foreach (string piece in model.Answer(messages, new Random(), new GenerationOpti
 }
 ```
 
+A single GGUF file, the format of llama.cpp, works too. It brings its settings and its tokenizer along:
+
+```csharp
+LanguageModel model = LanguageModel.LoadGguf("SmolLM2-135M-Instruct-Q4_K_M.gguf", NumberType.Int4);
+```
+
+- Llama from version 3 on, SmolLM2, Qwen 2, 2.5 and 3 are supported. Files with a tokenizer of the kind `llama`, such as those of Llama 2 and Mistral, are refused.
+- Most files with 4, 5, 6, 8, 16 or 32 bits can be read, but not `Q2_K`, `Q3_K` and `IQ`. The numbers are unpacked and packed again in the type that you choose, which loses a little more.
+- Checked with the real SmolLM2-135M: from a file with 16 bits, all scores are the same as from the published files up to 0.0001.
+
 To teach it something new, train small additions with conversations of your own. Only the words of the assistant are learned:
 
 ```csharp
@@ -396,10 +412,48 @@ ListDataset<Sample> training = new([model.Chat!.EncodeForTraining([new(ChatTempl
 new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOptions { Epochs = 20, ClipNorm = 1 }).Fit(new DataLoader(training, 6, shuffle: true, collate: Collate.Pad()));
 ```
 
-- Llama, SmolLM2, Qwen 2 and 2.5, and Mistral are supported. Llama 3.1 and later are not, because they stretch their rotary positions. Settings that Grove cannot calculate give an error with their name.
-- Tested with the real SmolLM2-135M. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral are only checked against a second calculation written by hand.
+- Llama up to 3.3, SmolLM2, Qwen 2, 2.5 and 3, and Mistral are supported. The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), other kinds such as `yarn` do not. Settings that Grove cannot calculate give an error with their name.
+- Tested with the real SmolLM2-135M and Qwen3-0.6B. For Qwen2.5-0.5B the tokenizer, the names and the sizes are checked with the real files, but it has not written a text yet. Llama and Mistral, and with them the stretched positions, are only checked against a second calculation written by hand.
+- Weights are packed one by one while loading. Qwen3-0.6B as `Int8` takes 600 MB, and needed 4.7 GB for a moment while loading.
+- Qwen 3 thinks aloud before it answers. Write `/no_think` at the end of a question to keep it short.
 - `JsonTokenizer` reads the tokenizers of these models, of Gemma, and of BERT.
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
+
+## Texts by meaning
+
+`TextEncoder` loads a published BERT from a folder as on Hugging Face and turns texts into vectors. Texts with a similar meaning get similar vectors, even without a word in common:
+
+```csharp
+TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");
+Tensor vectors = encoder.Embed(["He broke his leg while skiing.", "Tomatoes need a lot of sun."]);
+float[] scores = TextEncoder.Similarity(encoder.Embed(["I hurt myself during a holiday"]), vectors).ToArray();     // the first one is higher
+```
+
+It is also a good start for sorting texts into classes, because it already knows the language:
+
+```csharp
+TextClassifier model = new(encoder.Network, classCount: 3);
+Tensor tokens = encoder.Tokens(texts);                               // then train as usual, with a small rate such as 0.00003
+```
+
+- Models of the type `bert` work. RoBERTa, MPNet and others do not.
+- With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
+- The sample `similar` searches in ten sentences, or in the lines of your own file.
+
+## Speech to text
+
+`SpeechToText` loads a published Whisper model from a folder as on Hugging Face and writes down what is said:
+
+```csharp
+SpeechToText model = SpeechToText.Load("whisper-tiny");
+(float[] samples, int rate) = AudioFile.ReadMono("interview.flac");           // or WAV
+string text = model.Transcribe(samples, rate, language: "en");               // leave out the language to detect it
+```
+
+- whisper-tiny gets 8.5 % of the words wrong in 109 English recordings of LibriSpeech dev-clean (upper case and punctuation do not count). `Int8` weights change that by 0.1 points. A recording of 47 seconds takes 3 to 4 seconds on an i5-1135G7. Larger Whisper models have the same format but were not tested, and neither were other languages.
+- Long recordings are cut at a quiet moment into pieces of at most 30 seconds. There are no times for the words, and it does not tell speakers apart.
+- With noise instead of speech, the model can make up words. Silent pieces are skipped.
+- The sample `transcribe` takes your own file. For a few fixed words, a small model of your own (sample `speech`) is enough.
 
 ## Weights from other programs
 
@@ -413,7 +467,7 @@ WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_b
 - `Split` cuts tensors that hold several weights in one.
 - `outputsFirst: true` is for PyTorch files. Grove keeps attention weights the other way round. They are often square, so without it a wrong order would go unnoticed.
 - `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
-- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2 and similar models. Files with other rules, such as those of GPT-2 and BERT, are refused.
+- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Qwen, BERT and similar models. Files with other rules, such as those of T5, are refused.
 
 ## Using networks in other programs
 
@@ -511,7 +565,7 @@ Measured on a laptop with Intel Iris Xe graphics against its own processor (i5-1
 | U-Net on ResNet-18, 4 photos of 160x160 | 480 | 230 |
 | Detector on ResNet-18, 4 photos of 224x224 | 540 | 290 |
 | EfficientNet-B0, 8 photos of 160x160 | 490 | 450 |
-| SmolLM2 with LoRA, 6 texts of 80 tokens | 2530 | not measured |
+| SmolLM2 with LoRA, 6 texts of 80 tokens | 2530 | 2100 |
 
 Small networks such as LeNet gain nothing.
 
@@ -570,6 +624,69 @@ string[] prices = TableModel.Load("houses.safetensors").Predict(CsvTable.Load("n
 
 For tables that do not fit into memory, `new CsvFile("large.csv").ToSamples(["size", "age"], "price")` reads rows only when they are used. `TextFile` does the same for lines of text.
 
+## Forecasts
+
+`Forecaster` continues a series of numbers at equal distances in time, such as sales per day:
+
+```csharp
+Tensor sales = CsvTable.Load("sales.csv").ToTensor("sold");                                       // one row per day, oldest first
+ForecastOptions options = new() { Steps = 14, Season = 7 };                                       // two weeks ahead, with a weekly pattern
+Console.WriteLine(Forecaster.Backtest(sales, options));
+
+Forecast next = Forecaster.Fit(sales, options).Predict(sales);                                    // next.Middle, next.Low and next.High
+```
+
+- **Always look at the backtest first.** It trains on the start of the series only, predicts what follows, and repeats this later in time. It also shows the error of simply repeating the last season. If the model is not clearly better, use that instead.
+- 80 % of the real values should lie between `Low` and `High`. The backtest shows how many really do.
+- Several columns are predicted together. Holidays, prices and other things that are known in advance cannot be given. Fill gaps before.
+- In the sample `forecast`, with made-up sales, the mean error is 6.3 instead of 7.3 for repeating the last week, and 75 % of the values lie in the range.
+
+## Unusual rows and groups
+
+These models need no labels:
+
+```csharp
+Tensor scores = IsolationForest.Fit(table, new Random(1)).Score(table);                           // above 0.6 is unusual
+Tensor density = GaussianMixture.Fit(table, groups: 2, new Random(1)).LogDensity(table);          // the lowest values are the most unusual
+Tensor groups = Dbscan.Fit(table, radius: 0.5f);                                                  // -1 for rows that belong to no group
+```
+
+- `IsolationForest` is a good first try for many columns. `GaussianMixture` also notices values that are fine alone but do not fit together. `Dbscan` finds groups of any shape. `KMeans` needs the number of groups.
+- Bring the columns to the same scale first, for example with `ColumnScaler.Standard(table).Apply(table)`.
+- In the sample `unusual`, with 40 broken machines among 2040 made-up ones, the forest finds 25 of them and the mixture all 40.
+
+## Learning by trying
+
+An agent learns a game, a control or a simulation by trying. Describe the task as an `IEnvironment`: `Reset` starts an episode, and `Step(action)` gives the new state and a reward. `CartPole`, a pole that must be balanced, is built in.
+
+```csharp
+Module Network(int outputs) => new Sequential(new Dense(64, Activations.Tanh), new Dense(64, Activations.Tanh), new Dense(outputs));
+
+Agent agent = Agent.TrainPpo(() => new CartPole(), Network, new PpoOptions { Steps = 100_000 });
+Console.WriteLine(agent.Evaluate(new CartPole(), 50, new Random()));                               // 500 is the best possible
+int action = agent.Act(state);
+```
+
+- `Agent.TrainPpo` is the first choice: steady, but it needs many steps. `Agent.TrainDqn` learns from fewer steps, because it remembers old ones, and varies more. Give it a network with ReLU.
+- Always train with several seeds. With ten seeds on `CartPole`, PPO with 100,000 steps reached 500 every time. DQN with 50,000 steps reached 500 nine times and 144 once.
+- Only tasks with a fixed number of actions work. The states are lists of numbers.
+
+## Drawing new images
+
+A diffusion model learns to remove noise. Then it starts from pure noise and removes it step by step until a new image is left:
+
+```csharp
+TimeConditioned network = new(new UNet(1, filters: 16, depth: 3, groupNorm: true));                // one color channel
+Diffusion process = new(network.Forward, steps: 200, cosine: true, velocity: true);
+Tensor loss = process.Loss(images, random);                                                        // images from -1 to 1, one update of your own loop
+Tensor drawn = process.Sample([32, 1, 28, 28], sampleSteps: 50);
+```
+
+- Use `groupNorm: true`. With batch norm, the images of a batch disturb each other, because each has a different amount of noise.
+- Draw with a running average of the weights, as the sample `draw` does. After 2000 updates on MNIST, 10 minutes on an i5-1135G7, most of its digits can be read, but not all.
+- Use `velocity: true` for images. Without it, a third of the digits in the sample came out almost white.
+- You cannot ask for a certain digit or describe an image in words.
+
 ## Your own network
 
 ```csharp
@@ -609,18 +726,18 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
 | `Grove.Text` | Tokenizers, padding, chat formats |
-| `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training |
+| `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training, forecasts, reinforcement learning |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
 | `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
-| `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models |
-| `Grove.Generate` | Published language models, text generation, beam search, speculative decoding |
+| `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
+| `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report |
 
 ## Limits
 
 - Made for one computer: its processor and integrated graphics. NVIDIA cards are not used in a special way, so very large networks will be slow.
-- Images: JPEG, PNG and BMP. Video is not read.
+- Images: JPEG, PNG and BMP. Sound: WAV and FLAC. Video is not read.
 - Training uses 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 
 ## Tests and benchmarks

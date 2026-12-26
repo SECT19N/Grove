@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Grove.Core;
 
 namespace Grove.Text;
 
@@ -129,7 +130,7 @@ static class TextFile {
     /// <param name="content">What to write.</param>
     public static void WriteJson<T>(string path, T content) {
         string temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(content));
+        File.WriteAllText(temporary, JsonSerializer.Serialize(content, JsonSettings.Plain));
         File.Move(temporary, path, overwrite: true);
     }
 
@@ -139,7 +140,7 @@ static class TextFile {
     /// <returns>The content.</returns>
     public static T ReadJson<T>(string path) where T : class {
         try {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), new JsonSerializerOptions { RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true })
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), new JsonSerializerOptions { TypeInfoResolver = JsonSettings.Resolver, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true })
                 ?? throw new JsonException("The file is empty.");
         } catch (JsonException error) {
             throw new InvalidDataException($"{path} is not a file saved by Grove: {error.Message}", error);

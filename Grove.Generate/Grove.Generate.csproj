@@ -12,6 +12,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Grove.Generate.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Grove.Data\Grove.Data.csproj" />
     <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />
     <ProjectReference Include="..\Grove.Models\Grove.Models.csproj" />
     <ProjectReference Include="..\Grove.Text\Grove.Text.csproj" />

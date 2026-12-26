@@ -41,7 +41,7 @@ public static class Adapters {
             throw new InvalidOperationException("The model has no adapters.");
         }
         Dictionary<string, Tensor> tensors = model.NamedParameters().Where(entry => entry.Value.IsTrainable || IsPartOfAdapter(model, entry.Name)).ToDictionary(entry => entry.Name, entry => entry.Value.Value);
-        Safetensors.Save(path, tensors, new Dictionary<string, string> { [MetadataKey] = JsonSerializer.Serialize(entries) });
+        Safetensors.Save(path, tensors, new Dictionary<string, string> { [MetadataKey] = JsonSerializer.Serialize(entries, JsonSettings.Plain) });
     }
 
     /// <summary>Puts saved additions on a model with the same original weights. Nothing changes if the file does not fit. Adapters that the model already has are replaced.</summary>
@@ -52,7 +52,7 @@ public static class Adapters {
         if (!metadata.TryGetValue(MetadataKey, out string? text)) {
             throw new InvalidDataException($"{path} does not hold adapters.");
         }
-        Entry[] entries = JsonSerializer.Deserialize<Entry[]>(text) ?? [];
+        Entry[] entries = JsonSerializer.Deserialize<Entry[]>(text, JsonSettings.Plain) ?? [];
         Dictionary<string, Parameter> parameters = model.NamedParameters().ToDictionary(entry => entry.Name, entry => entry.Value);
         List<string> problems = [];
         List<(string Name, LowRankAdapter Adapter)> adapters = [];

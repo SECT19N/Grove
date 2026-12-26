@@ -26,7 +26,19 @@ public sealed record TransformerOptions {
     /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/>.</summary>
     public float RotaryBase { get; init; } = 10000;
 
-    /// <summary>Small number that keeps the norms of a <see cref="Gpt"/> from dividing by zero, or null for their default.</summary>
+    /// <summary>Slows the rotary positions of a modern <see cref="Gpt"/> down for longer texts, as Llama 3.1 does, or null.</summary>
+    public RotaryScaling? RotaryScaling { get; init; }
+
+    /// <summary>Size of the queries, keys and values of each head of a <see cref="Gpt"/>, or null to share the features among the heads.</summary>
+    public int? HeadSize { get; init; }
+
+    /// <summary>Norm the queries and keys of each head of a <see cref="Gpt"/>, as Qwen 3 does.</summary>
+    public bool QueryNorms { get; init; }
+
+    /// <summary>Build a <see cref="Bert"/> like the published ones: norms after each block and after the token vectors instead of before the blocks, and learned offsets in the attention. Such a network is harder to train from nothing.</summary>
+    public bool NormsLast { get; init; }
+
+    /// <summary>Small number that keeps the norms of a <see cref="Gpt"/> or <see cref="Bert"/> from dividing by zero, or null for their default.</summary>
     public float? NormEpsilon { get; init; }
 
     /// <summary>Add learned offsets to the queries, keys and values of a <see cref="Gpt"/>, as Qwen 2 does.</summary>
@@ -65,7 +77,8 @@ public sealed class Gpt : Module {
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
                                                                                             gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
-                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase), $"layer{i}"));
+                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase, rotaryScaling: options.RotaryScaling,
+                                                                                            headSize: options.HeadSize, queryNorms: options.QueryNorms), $"layer{i}"));
         norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
     }
 
@@ -119,6 +132,7 @@ public sealed class Bert : Module {
     private readonly Dropout dropout;
     private readonly TransformerEncoderLayer[] layers;
     private readonly LayerNorm norm;
+    private readonly bool normsLast;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -133,8 +147,10 @@ public sealed class Bert : Module {
         segmentTable = AddParameter("segments", Initializers.Normal([2, options.Features], 0, 0.02f));
         positions = AddChild(new PositionalEmbedding(maxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
-        layers = TransformerParts.Encoder(options, AddChild);
-        norm = AddChild(new LayerNorm(), "norm");
+        normsLast = options.NormsLast;
+        layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, attentionBias: normsLast,
+                                                                                            epsilon: options.NormEpsilon, normsLast: normsLast), $"layer{i}"));
+        norm = AddChild(new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
     }
 
     /// <summary>Scores for every token at every position. Train them with TokenTransforms.MaskForTraining and <see cref="CrossEntropyLoss"/>.</summary>
@@ -149,12 +165,13 @@ public sealed class Bert : Module {
     public Tensor Encode(Tensor input, Tensor? segments = null) {
         TransformerParts.CheckLength(input.Size(1), maxLength);
         Tensor hidden = table.Lookup(input) + segmentTable.Lookup(segments ?? Tensor.Zeros(input.Shape));
-        hidden = dropout.Forward(positions.Forward(hidden));
+        hidden = positions.Forward(hidden);
+        hidden = dropout.Forward(normsLast ? norm.Forward(hidden) : hidden);
         Tensor mask = Attention.PaddingMask(Keep(input));
         foreach (TransformerEncoderLayer layer in layers) {
             hidden = layer.Forward(hidden, mask);
         }
-        return norm.Forward(hidden);
+        return normsLast ? hidden : norm.Forward(hidden);
     }
 
     /// <summary>1 for real tokens and 0 for padding.</summary>

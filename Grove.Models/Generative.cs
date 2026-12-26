@@ -97,16 +97,19 @@ public sealed class TimeConditioned : Module {
 public sealed class Diffusion {
     private readonly Func<Tensor, Tensor, Tensor> model;
     private readonly double[] alphaBar;
+    private readonly bool velocity;
 
     /// <summary>Creates the process.</summary>
     /// <param name="model">Predicts the noise from noisy samples and their timesteps, such as <see cref="TimeConditioned.Forward(Tensor, Tensor)"/>.</param>
     /// <param name="steps">Number of noise steps.</param>
     /// <param name="cosine">Use the cosine schedule, which suits small images, instead of the linear one of the DDPM paper.</param>
-    public Diffusion(Func<Tensor, Tensor, Tensor> model, int steps = 1000, bool cosine = false) {
+    /// <param name="velocity">The model predicts a mix of noise and image (v-prediction) instead of the noise. Steadier for images with few steps: in almost pure noise, a small error in the noise is a large one in the image.</param>
+    public Diffusion(Func<Tensor, Tensor, Tensor> model, int steps = 1000, bool cosine = false, bool velocity = false) {
         if (steps < 2) {
             throw new ArgumentOutOfRangeException(nameof(steps), "Diffusion needs at least 2 steps.");
         }
         this.model = model;
+        this.velocity = velocity;
         alphaBar = new double[steps];
         double kept = 1;
         for (int step = 0; step < steps; step++) {
@@ -132,8 +135,12 @@ public sealed class Diffusion {
     public Tensor Loss(Tensor clean, Random random) {
         int[] steps = [.. Enumerable.Range(0, clean.Size(0)).Select(_ => random.Next(Steps))];
         int[] shape = [steps.Length, .. Enumerable.Repeat(1, clean.Rank - 1)];
-        return Losses.DiffusionLoss(clean, Tensor.FromArray(Array.ConvertAll(steps, step => (float) alphaBar[step]), shape),
-                                    Tensor.FromArray(Array.ConvertAll(steps, step => (float) step), steps.Length), model);
+        Tensor kept = Tensor.FromArray(Array.ConvertAll(steps, step => (float) alphaBar[step]), shape), times = Tensor.FromArray(Array.ConvertAll(steps, step => (float) step), steps.Length);
+        if (!velocity) {
+            return Losses.DiffusionLoss(clean, kept, times, model);
+        }
+        Tensor noise = Tensor.Randn(clean.Shape), image = kept.Sqrt(), rest = (1f - kept).Sqrt();
+        return Losses.Mse(model(image * clean + rest * noise, times), image * noise - rest * clean);
     }
 
     /// <summary>Makes new samples.</summary>
@@ -150,10 +157,14 @@ public sealed class Diffusion {
             int step = StepAt(i);
             double now = alphaBar[step], next = i is 0 ? 1 : alphaBar[StepAt(i - 1)];
             Tensor predicted = model(current, Tensor.Full(step, shape[0]));
-            Tensor clean = (current - (float) Math.Sqrt(1 - now) * predicted) / (float) Math.Sqrt(now);
+            float image = (float) Math.Sqrt(now), rest = (float) Math.Sqrt(1 - now);
+            Tensor clean = velocity ? image * current - rest * predicted : (current - rest * predicted) / image;
+            if (velocity) {
+                predicted = rest * current + image * predicted;                  // the noise
+            }
             if (clip) {
                 clean = clean.Clamp(-1, 1);
-                predicted = (current - (float) Math.Sqrt(now) * clean) / (float) Math.Sqrt(1 - now);
+                predicted = (current - image * clean) / rest;
             }
             double spread = noise * Math.Sqrt((1 - next) / (1 - now) * (1 - now / next));
             current = (float) Math.Sqrt(next) * clean + (float) Math.Sqrt(Math.Max(0, 1 - next - spread * spread)) * predicted;

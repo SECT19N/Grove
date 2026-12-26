@@ -2,6 +2,33 @@ using Grove.Core;
 
 namespace Grove.Nn;
 
+/// <summary>Slows rotary positions down, so that a model can read longer texts than those it first learned from.</summary>
+/// <param name="Factor">How many times longer the texts may be.</param>
+public sealed record RotaryScaling(float Factor) {
+    /// <summary>With these limits, as in Llama 3.1, only the slow rotations are changed: those that turn less often than this many times in <see cref="OriginalLength"/> positions. Null changes all of them alike.</summary>
+    public float? LowFactor { get; init; }
+
+    /// <summary>Rotations that turn more often than this many times in <see cref="OriginalLength"/> positions stay as they are. Between the two limits, the change grows step by step.</summary>
+    public float HighFactor { get; init; } = 4;
+
+    /// <summary>Longest text that the model first learned from. Only used together with <see cref="LowFactor"/>.</summary>
+    public int OriginalLength { get; init; } = 8192;
+
+    /// <summary>The factors for all rotations of a head.</summary>
+    /// <param name="headSize">Features per head.</param>
+    /// <param name="theta">Base of the rotation frequencies.</param>
+    /// <returns>One factor for each pair of features.</returns>
+    public float[] Factors(int headSize, float theta) {
+        float[] factors = new float[headSize / 2];
+        for (int pair = 0; pair < factors.Length; pair++) {
+            double turns = OriginalLength * Math.Pow(theta, -2.0 * pair / headSize) / (2 * Math.PI);
+            double kept = LowFactor is float low ? Math.Clamp((turns - low) / (HighFactor - low), 0, 1) : 0;
+            factors[pair] = (float) (kept + (1 - kept) / Factor);
+        }
+        return factors;
+    }
+}
+
 /// <summary>Position information for sequences.</summary>
 public static class Positions {
     /// <summary>Fixed sine and cosine position encodings.</summary>
@@ -30,10 +57,14 @@ public static class Positions {
     /// <param name="input">Queries or keys.</param>
     /// <param name="theta">Base of the rotation frequencies.</param>
     /// <param name="offset">Positions already in the KV cache.</param>
+    /// <param name="scaling">Slows the rotations down for longer texts, or null.</param>
     /// <returns>The rotated tensor.</returns>
-    public static Tensor Rope(Tensor input, float theta = 10000f, int offset = 0) {
+    public static Tensor Rope(Tensor input, float theta = 10000f, int offset = 0, RotaryScaling? scaling = null) {
         int time = input.Size(-2), headSize = input.Size(-1), half = headSize / 2;
         Tensor inverseFrequency = (Tensor.Arange(half) * (-2f / headSize * MathF.Log(theta))).Exp();
+        if (scaling is not null) {
+            inverseFrequency = inverseFrequency * Tensor.FromArray(scaling.Factors(headSize, theta), half);
+        }
         Tensor positions = (Tensor.Arange(time) + offset).Unsqueeze(1);              // [time, 1]
         Tensor angles = positions * inverseFrequency.Unsqueeze(0);                   // [time, half]
         Tensor cosines = Tensor.Cat(-1, angles.Cos(), angles.Cos());

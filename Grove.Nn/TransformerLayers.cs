@@ -14,6 +14,11 @@ public interface IKeyValueCache {
     (Tensor Keys, Tensor Values) Append(Tensor newKeys, Tensor newValues);
 }
 
+/// <summary>Keeps the keys and values of a context that stays the same, such as a sound that is written down token by token. Use a new one for each context and layer.</summary>
+public sealed class ContextCache {
+    internal (Tensor Keys, Tensor Values)? Stored { get; set; }
+}
+
 /// <summary>Attention with several heads over [batch, time, features]. With one input it attends to itself.</summary>
 public sealed class MultiHeadAttention : Module {
     private readonly int features;
@@ -23,6 +28,11 @@ public sealed class MultiHeadAttention : Module {
     private readonly bool rotary;
     private readonly bool skipOutputBias;
     private readonly float rotaryBase;
+    private readonly RotaryScaling? rotaryScaling;
+    private readonly int? headSize;
+    private readonly float? queryNormEpsilon;
+    private readonly RmsNorm? queryNorm;
+    private readonly RmsNorm? keyNorm;
     private Parameter? queryWeights;
     private Parameter? keyWeights;
     private Parameter? valueWeights;
@@ -42,7 +52,14 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="useBias">Add learned offsets to the queries, keys, values and the output, as BERT, ViT and SigLIP do.</param>
     /// <param name="skipOutputBias">With useBias, leave out the offset of the output, as Qwen 2 does.</param>
     /// <param name="rotaryBase">Base of the rotary positions. Published models with long texts use a larger one.</param>
-    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000) {
+    /// <param name="rotaryScaling">Slows the rotary positions down for longer texts, or null.</param>
+    /// <param name="headSize">Size of the queries, keys and values of each head, or null to share the features among the heads.</param>
+    /// <param name="queryNormEpsilon">Norm the queries and keys of each head, as Qwen 3 does, with this small number against dividing by zero. Null leaves them as they are.</param>
+    public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000,
+                              RotaryScaling? rotaryScaling = null, int? headSize = null, float? queryNormEpsilon = null) {
+        this.rotaryScaling = rotaryScaling;
+        this.headSize = headSize;
+        this.queryNormEpsilon = queryNormEpsilon;
         this.skipOutputBias = skipOutputBias;
         this.rotaryBase = rotaryBase;
         this.useBias = useBias;
@@ -51,50 +68,61 @@ public sealed class MultiHeadAttention : Module {
         this.causal = causal;
         this.keyValueHeads = keyValueHeads ?? heads;
         this.rotary = rotary;
-        if (features % heads is not 0 || heads % this.keyValueHeads is not 0) {
+        if (headSize is null && features % heads is not 0 || heads % this.keyValueHeads is not 0) {
             throw new ArgumentException("Features must divide by heads, and heads by key and value heads.", nameof(heads));
         }
-        if (rotary && features / heads % 2 is not 0) {
+        if (rotary && HeadSize % 2 is not 0) {
             throw new ArgumentException("Rotary positions need an even head size.", nameof(rotary));
+        }
+        if (queryNormEpsilon is float epsilon) {
+            queryNorm = AddChild(new RmsNorm(epsilon), "queryNorm");
+            keyNorm = AddChild(new RmsNorm(epsilon), "keyNorm");
         }
     }
 
+    private int HeadSize => headSize ?? features / heads;
+
     /// <inheritdoc/>
-    protected override Tensor Run(Tensor input) => Run(input, null, null, null);
+    protected override Tensor Run(Tensor input) => Run(input, null, null, null, null);
 
     /// <summary>Attends to another sequence, or uses a mask or a cache.</summary>
     /// <param name="input">Sequence that asks, [batch, time, features].</param>
     /// <param name="context">Sequence that is looked at, or null for the input itself.</param>
     /// <param name="mask">Added to the scores: 0 keeps a position and minus infinity hides it. Must broadcast to [batch, heads, time, contextTime].</param>
     /// <param name="cache">Earlier keys and values, or null. Only for self-attention.</param>
+    /// <param name="contextCache">Keys and values of the context, or null to compute them every time.</param>
     /// <returns>The attended sequence, shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, mask, cache));
+    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null) => Observe(input, () => Run(input, context, mask, cache, contextCache));
 
-    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache) {
+    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache) {
         if (context is not null && cache is not null) {
             throw new ArgumentException("A cache works only with self-attention.", nameof(cache));
         }
+        if (context is null && contextCache is not null) {
+            throw new ArgumentException("There is no context to keep.", nameof(contextCache));
+        }
         Tensor source = context ?? input;
         if (queryWeights is null) {
-            int keyValueSize = keyValueHeads * (features / heads);
-            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), features]), outputsLast: true);
+            int querySize = heads * HeadSize, keyValueSize = keyValueHeads * HeadSize;
+            queryWeights = AddParameter("queryWeights", Initializers.XavierUniform([input.Size(-1), querySize]), outputsLast: true);
             keyWeights = AddParameter("keyWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
             valueWeights = AddParameter("valueWeights", Initializers.XavierUniform([source.Size(-1), keyValueSize]), outputsLast: true);
-            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([features, features]), outputsLast: true);
+            outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([querySize, features]), outputsLast: true);
             if (useBias) {
-                queryBias = AddParameter("queryBias", Tensor.Zeros(features));
+                queryBias = AddParameter("queryBias", Tensor.Zeros(querySize));
                 keyBias = AddParameter("keyBias", Tensor.Zeros(keyValueSize));
                 valueBias = AddParameter("valueBias", Tensor.Zeros(keyValueSize));
                 outputBias = skipOutputBias ? null : AddParameter("outputBias", Tensor.Zeros(features));
             }
         }
         Tensor queries = Attention.SplitHeads(Project(queryWeights, queryBias, input), heads);
-        Tensor keys = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
-        Tensor values = Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads);
+        queries = queryNorm?.Forward(queries) ?? queries;
+        (Tensor keys, Tensor values) = contextCache?.Stored ?? Look();
+        contextCache?.Stored = (keys, values);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
-            queries = Positions.Rope(queries, rotaryBase, past);
-            keys = Positions.Rope(keys, rotaryBase, past);
+            queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling);
+            keys = Positions.Rope(keys, rotaryBase, past, rotaryScaling);
         }
         if (cache is not null) {
             (keys, values) = cache.Append(keys, values);
@@ -107,6 +135,11 @@ public sealed class MultiHeadAttention : Module {
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
         Tensor attended = Attention.ScaledDotProduct(queries, keys, values, mask);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
+
+        (Tensor, Tensor) Look() {
+            Tensor own = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
+            return (keyNorm?.Forward(own) ?? own, Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads));
+        }
     }
 
     private static Tensor Project(Parameter weights, Parameter? bias, Tensor input) => bias is null ? weights.Multiply(input) : weights.Multiply(input) + bias.Value;
@@ -194,13 +227,14 @@ public sealed class SwiGlu : Module {
     }
 }
 
-/// <summary>Self-attention followed by a feed-forward block, each with a norm before it. Causal layers make a GPT, others a BERT or ViT.</summary>
+/// <summary>Self-attention followed by a feed-forward block, usually with a norm before each. Causal layers make a GPT, others a BERT or ViT.</summary>
 public sealed class TransformerEncoderLayer : Module {
     private readonly MultiHeadAttention attention;
     private readonly Module feedForward;
     private readonly Module attentionNorm;
     private readonly Module feedForwardNorm;
     private readonly Dropout dropout;
+    private readonly bool normsLast;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each token vector.</param>
@@ -216,14 +250,19 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="epsilon">Small number that keeps the norms from dividing by zero, or null for their default. It matters for weights from elsewhere.</param>
     /// <param name="skipOutputBias">With attentionBias, leave out the offset of the output, as Qwen 2 does.</param>
     /// <param name="rotaryBase">Base of the rotary positions.</param>
+    /// <param name="rotaryScaling">Slows the rotary positions down for longer texts, or null.</param>
+    /// <param name="headSize">Size of the queries, keys and values of each head, or null to share the features among the heads.</param>
+    /// <param name="queryNorms">Norm the queries and keys of each head, as Qwen 3 does.</param>
+    /// <param name="normsLast">Put the norms after attention and feed-forward instead of before, as BERT does.</param>
     public TransformerEncoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool causal = false, bool gated = false,
                                    bool rotary = false, int? keyValueHeads = null, bool attentionBias = false, Func<Tensor, Tensor>? activation = null, float? epsilon = null,
-                                   bool skipOutputBias = false, float rotaryBase = 10000) {
-        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase });
+                                   bool skipOutputBias = false, float rotaryBase = 10000, RotaryScaling? rotaryScaling = null, int? headSize = null, bool queryNorms = false, bool normsLast = false) {
+        this.normsLast = normsLast;
+        Remember(new { features, heads, hiddenSize, dropout, causal, gated, rotary, keyValueHeads, attentionBias, activation, epsilon, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms, normsLast });
         if (gated && activation is not null) {
             throw new ArgumentException("Gated layers have a fixed activation.", nameof(activation));
         }
-        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase), "attention");
+        attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms ? epsilon ?? 1e-6f : null), "attention");
         feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize) : new FeedForward(features, hiddenSize, activation), "feedForward");
         attentionNorm = AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");
@@ -242,9 +281,12 @@ public sealed class TransformerEncoderLayer : Module {
     /// <returns>A tensor shaped like the input.</returns>
     public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null) => Observe(input, () => Run(input, mask, cache));
 
-    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache)
-        => Blocks.EncoderLayer(input, normed => dropout.Forward(attention.Forward(normed, null, mask, cache)),
-                               normed => dropout.Forward(feedForward.Forward(normed)), attentionNorm.Forward, feedForwardNorm.Forward);
+    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache) {
+        return normsLast ? Blocks.EncoderLayerNormsLast(input, Attend, Feed, attentionNorm.Forward, feedForwardNorm.Forward) : Blocks.EncoderLayer(input, Attend, Feed, attentionNorm.Forward, feedForwardNorm.Forward);
+
+        Tensor Attend(Tensor hidden) => dropout.Forward(attention.Forward(hidden, null, mask, cache));
+        Tensor Feed(Tensor hidden) => dropout.Forward(feedForward.Forward(hidden));
+    }
 }
 
 /// <summary>Causal self-attention, attention to an encoder's output, and a feed-forward block.</summary>
@@ -262,10 +304,10 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="heads">Number of attention heads.</param>
     /// <param name="hiddenSize">Hidden size of the feed-forward block, or null for its default.</param>
     /// <param name="dropout">Chance of dropping each value after each part.</param>
-    public TransformerDecoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0) {
-        Remember(new { features, heads, hiddenSize, dropout });
-        selfAttention = AddChild(new MultiHeadAttention(features, heads, causal: true), "selfAttention");
-        crossAttention = AddChild(new MultiHeadAttention(features, heads), "crossAttention");
+    public TransformerDecoderLayer(int features, int heads, int? hiddenSize = null, float dropout = 0, bool attentionBias = false) {
+        Remember(new { features, heads, hiddenSize, dropout, attentionBias });
+        selfAttention = AddChild(new MultiHeadAttention(features, heads, causal: true, useBias: attentionBias), "selfAttention");
+        crossAttention = AddChild(new MultiHeadAttention(features, heads, useBias: attentionBias), "crossAttention");
         feedForward = AddChild(new FeedForward(features, hiddenSize), "feedForward");
         selfNorm = AddChild(new LayerNorm(), "selfNorm");
         crossNorm = AddChild(new LayerNorm(), "crossNorm");
@@ -276,7 +318,7 @@ public sealed class TransformerDecoderLayer : Module {
     /// <summary>Runs without an encoder: the input serves as its own context.</summary>
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <returns>A tensor shaped like the input.</returns>
-    protected override Tensor Run(Tensor input) => Run(input, input, null, null);
+    protected override Tensor Run(Tensor input) => Run(input, input, null, null, null);
 
     /// <summary>Runs the layer.</summary>
     /// <param name="input">Output tokens so far, [batch, time, features].</param>
@@ -284,11 +326,12 @@ public sealed class TransformerDecoderLayer : Module {
     /// <param name="contextMask">Added to the cross-attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values of the self-attention, or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null) => Observe(input, () => Run(input, context, contextMask, cache));
+    public Tensor Forward(Tensor input, Tensor context, Tensor? contextMask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null)
+        => Observe(input, () => Run(input, context, contextMask, cache, contextCache));
 
-    private Tensor Run(Tensor input, Tensor context, Tensor? contextMask, IKeyValueCache? cache)
+    private Tensor Run(Tensor input, Tensor context, Tensor? contextMask, IKeyValueCache? cache, ContextCache? contextCache)
         => Blocks.DecoderLayer(input, context, normed => dropout.Forward(selfAttention.Forward(normed, null, null, cache)),
-                               (normed, source) => dropout.Forward(crossAttention.Forward(normed, source, contextMask)),
+                               (normed, source) => dropout.Forward(crossAttention.Forward(normed, source, contextMask, null, contextCache)),
                                normed => dropout.Forward(feedForward.Forward(normed)), selfNorm.Forward, crossNorm.Forward, feedForwardNorm.Forward);
 }
 
