@@ -13,6 +13,8 @@ namespace Grove.Nn;
 public readonly record struct ModuleCall(string Name, Module Module, Tensor Input, Tensor Output, TimeSpan Time);
 
 /// <summary>A layer or model. It owns its weights and the modules inside it.</summary>
+/// <remarks>Derive from it when layers do not simply follow one after another. For a plain stack, <see cref="Sequential"/> needs no class. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Module" /></example>
 public abstract class Module {
     private readonly List<(string Name, Parameter Value)> ownParameters = [];
     private readonly List<(string Name, Buffer Value)> ownBuffers = [];

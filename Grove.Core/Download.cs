@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 namespace Grove.Core;
 
 /// <summary>Fetches public files once and checks that they are the expected ones.</summary>
+/// <remarks>Use it to fetch datasets or weights once and to notice damaged files.</remarks>
 public static class Download {
     /// <summary>Usual place for downloaded files, in the user's local application folder.</summary>
     /// <param name="name">Name of a subfolder.</param>

@@ -4,6 +4,8 @@ using Grove.Nn;
 namespace Grove.Metrics;
 
 /// <summary>MAE and MSE are the same as the losses.</summary>
+/// <remarks>Use it for tensors that you already have. While training, use <see cref="MeanAbsoluteError"/> or <see cref="ExplainedVariance"/>. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="RegressionMetrics" /></example>
 public static class RegressionMetrics {
     /// <summary>Root mean squared error.</summary>
     /// <param name="prediction">Model output.</param>

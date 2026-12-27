@@ -47,6 +47,8 @@ public abstract class MeanMetric : Metric {
 }
 
 /// <summary>Share of correct classes. Scores are [batch, classes], or [batch, classes, ...] with one class per pixel. Targets are class ids or shares per class.</summary>
+/// <remarks>Easy to explain, but misleading if one class is much more frequent. Then use <see cref="ConfusionMetric"/> as well. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="Accuracy" /></example>
 public sealed class Accuracy : MeanMetric {
     /// <inheritdoc/>
     public override string Name => "accuracy";
@@ -57,6 +59,7 @@ public sealed class Accuracy : MeanMetric {
 }
 
 /// <summary>Share of correct yes-or-no answers. A raw score above 0 means yes.</summary>
+/// <remarks>Use it with <c>BinaryCrossEntropyLoss</c>. If yes is rare, use <see cref="AreaUnderCurve"/>.</remarks>
 public sealed class BinaryAccuracy : MeanMetric {
     /// <inheritdoc/>
     public override string Name => "accuracy";
@@ -66,6 +69,7 @@ public sealed class BinaryAccuracy : MeanMetric {
 }
 
 /// <summary>Share of samples whose class is among the best guesses.</summary>
+/// <remarks>Use it for many similar classes, if it is enough that the right one is among the suggestions. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 public sealed class TopAccuracy : MeanMetric {
     private readonly int guesses;
 
@@ -82,6 +86,7 @@ public sealed class TopAccuracy : MeanMetric {
 }
 
 /// <summary>Mean absolute error.</summary>
+/// <remarks>The easiest score for numbers: how far off the model is on average, in the unit of the target. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
 public sealed class MeanAbsoluteError : MeanMetric {
     /// <inheritdoc/>
     public override string Name => "mae";
@@ -91,6 +96,7 @@ public sealed class MeanAbsoluteError : MeanMetric {
 }
 
 /// <summary>Root mean squared error.</summary>
+/// <remarks>Use it if large mistakes are especially bad. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
 public sealed class RootMeanSquaredError : MeanMetric {
     /// <inheritdoc/>
     public override string Name => "rmse";
@@ -103,6 +109,7 @@ public sealed class RootMeanSquaredError : MeanMetric {
 }
 
 /// <summary>Share of the variance that the predictions explain. 1 is perfect and 0 is as good as always guessing the mean.</summary>
+/// <remarks>Use it to compare models for targets of different sizes. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
 public sealed class ExplainedVariance : Metric {
     private double errors, sum, squares;
     private long count;
@@ -129,6 +136,8 @@ public sealed class ExplainedVariance : Metric {
 }
 
 /// <summary>Your own metric from a function, such as new FunctionMetric("bias", (prediction, target) => prediction - target).</summary>
+/// <remarks>Use it for a score that Grove does not have, if it is a mean over samples. For anything else, derive from <see cref="Metric"/>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="FunctionMetric" /></example>
 public sealed class FunctionMetric : MeanMetric {
     private readonly Func<Tensor, Tensor, Tensor> function;
 
@@ -148,6 +157,8 @@ public sealed class FunctionMetric : MeanMetric {
 }
 
 /// <summary>Counts which classes get mixed up, and derives a score from the counts.</summary>
+/// <remarks>Use <c>MacroF1</c> if classes are not equally frequent, and <c>MeanIou</c> for segmentation. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="ConfusionMetric" /></example>
 public sealed class ConfusionMetric : Metric {
     private readonly Func<int[,], double> score;
     private int[,] counts;
@@ -249,6 +260,8 @@ public sealed class ConfusionMetric : Metric {
 }
 
 /// <summary>Area under the ROC curve for yes-or-no answers. It keeps all scores in memory.</summary>
+/// <remarks>Use it for yes or no if the limit between them is decided later, as in medicine or fraud.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="AreaUnderCurve" /></example>
 public sealed class AreaUnderCurve : Metric {
     private readonly List<float> scores = [];
     private readonly List<bool> isPositive = [];

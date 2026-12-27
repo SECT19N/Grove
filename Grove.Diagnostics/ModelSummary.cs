@@ -18,6 +18,8 @@ public sealed record LayerRow(string Name, string Type, int[] OutputShape, long 
 }
 
 /// <summary>Shows what is inside a model: shapes, weights and time per layer.</summary>
+/// <remarks>Look at it before the first training: it shows wrong shapes and layers that are larger than intended. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="ModelSummary" /></example>
 public sealed class ModelSummary {
     private ModelSummary(LayerRow[] layers, LayerRow? firstBroken, long parameters, long trainable) {
         Layers = layers;
@@ -136,6 +138,8 @@ public static class ModuleReports {
 public sealed record GradientRow(string Name, float WeightSize, float GradientSize, float ZeroShare, bool IsFinite);
 
 /// <summary>Helps to find out why a model does not learn. Call it between Backward and the update.</summary>
+/// <remarks>Use it if the loss does not move or becomes NaN. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="GradientReport" /></example>
 public static class GradientReport {
     /// <summary>Measures all weights that have a gradient.</summary>
     /// <param name="model">Model after a backward pass.</param>

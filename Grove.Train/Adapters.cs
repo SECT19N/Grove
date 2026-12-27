@@ -6,6 +6,8 @@ using Grove.Nn;
 namespace Grove.Train;
 
 /// <summary>Fine-tunes a large model by training only small additions to its weights (LoRA and DoRA). The additions are a few percent of the size and are saved on their own.</summary>
+/// <remarks>Use it to teach a large model something new with little memory and a small file. For small models, normal training is better. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Adapters" /></example>
 public static class Adapters {
     const string MetadataKey = "adapters";
 

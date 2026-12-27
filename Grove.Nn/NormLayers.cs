@@ -4,6 +4,8 @@ using Buffer = Grove.Core.Buffer;
 namespace Grove.Nn;
 
 /// <summary>Batch normalization of [batch, channels, ...].</summary>
+/// <remarks>The usual norm for CNNs, right after a convolution. Use <see cref="GroupNorm"/> for batches of fewer than about 8 samples, and <see cref="LayerNorm"/> for texts and series. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="BatchNorm" /></example>
 public sealed class BatchNorm : Module {
     private readonly float momentum;
     private readonly float epsilon;
@@ -45,6 +47,7 @@ public sealed class BatchNorm : Module {
 }
 
 /// <summary>Normalizes groups of channels within each sample.</summary>
+/// <remarks>Use it instead of <see cref="BatchNorm"/> for small batches, and for diffusion models. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class GroupNorm : Module {
     private readonly int groups;
     private readonly float epsilon;
@@ -71,6 +74,7 @@ public sealed class GroupNorm : Module {
 }
 
 /// <summary>Normalizes each channel of each sample on its own.</summary>
+/// <remarks>Use it to change the style of images, where the contrast of a single image should not matter. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class InstanceNorm : Module {
     private readonly float epsilon;
     private Parameter? scale;
@@ -92,6 +96,8 @@ public sealed class InstanceNorm : Module {
 }
 
 /// <summary>Normalizes over the last dimension.</summary>
+/// <remarks>The usual norm for transformers, series and tables. It does not depend on the other samples in the batch. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="LayerNorm" /></example>
 public sealed class LayerNorm : Module {
     private readonly float epsilon;
     private Parameter? scale;
@@ -112,6 +118,7 @@ public sealed class LayerNorm : Module {
 }
 
 /// <summary>Divides by the root mean square of the last dimension.</summary>
+/// <remarks>Use it like <see cref="LayerNorm"/>. It is a little cheaper, and newer language models have it. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class RmsNorm : Module {
     private readonly float epsilon;
     private Parameter? scale;

@@ -1,5 +1,7 @@
 - name: Getting started
   href: getting-started.md
+- name: What should I use?
+  href: choosing.md
 - name: Images
   href: images.md
 - name: Sound and speech

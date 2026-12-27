@@ -12,6 +12,8 @@ using Grove.Train;
 namespace Grove.Reports;
 
 /// <summary>Keeps one HTML file up to date during a training run: loss, scores, gradients, confusion matrix, example predictions and settings. An open page refreshes itself until the run ends.</summary>
+/// <remarks>Use it for every run that takes longer than a minute. You see early if something goes wrong, and can compare runs later. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="HtmlReport" /></example>
 public sealed class HtmlReport : Callback {
     const int MostGradientRows = 40;
     const int MostRatePoints = 2000;

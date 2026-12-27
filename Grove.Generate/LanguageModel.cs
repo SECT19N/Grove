@@ -10,7 +10,11 @@ using Grove.Text;
 namespace Grove.Generate;
 
 /// <summary>A published language model with its tokenizer, ready to write or to be trained further.</summary>
-/// <remarks>It reads models built like Llama: Llama, SmolLM2, Qwen 2 and 2.5, and Mistral. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face.</remarks>
+/// <remarks>
+/// <para>Use it to chat or to write with a published model on your own computer. It also is the starting point for teaching one new facts with <c>Adapters</c>.</para>
+/// <para>It reads models built like Llama: Llama, SmolLM2, Qwen 2 and 2.5, and Mistral. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModel" /></example>
 public sealed partial class LanguageModel {
     private LanguageModel(Gpt network, JsonTokenizer tokenizer, ChatTemplate? chat, int[] stopTokens) {
         Network = network;

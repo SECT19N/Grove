@@ -14,8 +14,12 @@ namespace Grove.IO;
 public sealed record SavedModel(Module Model, IReadOnlyDictionary<string, string> Notes);
 
 /// <summary>Saves a model together with its structure, so that loading needs no code. The files are plain safetensors files.</summary>
-/// <remarks>Your own layers work too if they keep their constructor arguments in private fields of the same name, or call Remember in the constructor.
-/// Use <see cref="Checkpoint"/> to continue training later.</remarks>
+/// <remarks>
+/// <para>The simplest way to keep a model. If it contains a <c>Lambda</c>, which cannot be saved, or if you want to continue training, use <see cref="Checkpoint"/>.</para>
+/// <para>Your own layers work too if they keep their constructor arguments in private fields of the same name, or call Remember in the constructor.
+/// Use <see cref="Checkpoint"/> to continue training later. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="ModelFile" /></example>
 public static class ModelFile {
     const string StructureKey = "structure";
     const string InputsKey = "inputs";

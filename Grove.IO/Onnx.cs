@@ -12,7 +12,11 @@ namespace Grove.IO;
 public sealed record OnnxFile(int Operations, bool AnyBatchSize, string Reason = "");
 
 /// <summary>Saves networks in the ONNX format, so that other programs can run them, such as ONNX Runtime and OpenVINO.</summary>
-/// <remarks>The network runs twice with an example, and every calculation with the input is written down. So this also works for networks of your own, but decisions that depend on the values of the input are not part of the file.</remarks>
+/// <remarks>
+/// <para>Use it to run a finished network where Grove is not available, or faster than Grove can.</para>
+/// <para>The network runs twice with an example, and every calculation with the input is written down. So this also works for networks of your own, but decisions that depend on the values of the input are not part of the file. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="Onnx" /></example>
 public static class Onnx {
     /// <summary>Version of the ONNX operations used here.</summary>
     const int OperationSet = 17;

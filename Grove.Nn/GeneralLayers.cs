@@ -9,6 +9,8 @@ public sealed class Identity : Module {
 }
 
 /// <summary>Runs any function that has no weights of its own.</summary>
+/// <remarks>Use it for small steps without weights inside a <see cref="Sequential"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Lambda" /></example>
 public sealed class Lambda : Module {
     private readonly Func<Tensor, Tensor> function;
 
@@ -96,6 +98,8 @@ public sealed class Maxout : Module {
 }
 
 /// <summary>Sends each token to the few experts that a learned router picks. Works on [..., features].</summary>
+/// <remarks>Use it to give a large model more weights without more work per token. Small models gain nothing. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MixtureOfExperts" /></example>
 public sealed class MixtureOfExperts : Module {
     private readonly Module[] experts;
     private readonly int topCount;
@@ -125,6 +129,8 @@ public sealed class MixtureOfExperts : Module {
 }
 
 /// <summary>Graph convolution: each node averages its neighbours. Input is [nodes, features].</summary>
+/// <remarks>Use it if the connections between things matter, as in molecules or networks of people. <see cref="GraphAttention"/> also learns which neighbors are important. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="GraphConv" /></example>
 public sealed class GraphConv : Module {
     private readonly int units;
     private readonly Tensor adjacency;

@@ -7,6 +7,8 @@ using Grove.Core;
 namespace Grove.Backends.OpenCl;
 
 /// <summary>Runs large tensor operations on a graphics chip through OpenCL, which is part of the graphics driver. Tested with Intel Iris Xe.</summary>
+/// <remarks>Use it for CNNs on a computer with integrated graphics. No extra software is needed. More in the <see href="https://sect19n.github.io/Grove/guides/graphics-chip.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Device" /></example>
 public sealed unsafe class OpenCl : Device {
     const ulong GraphicsDevice = 4;
     const uint DeviceNameInfo = 0x102B, ExtensionsInfo = 0x1030, SubgroupSizesInfo = 0x4108, LargestBufferInfo = 0x1010, LargestGroupInfo = 0x1004;

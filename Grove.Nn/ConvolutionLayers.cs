@@ -65,6 +65,7 @@ public abstract class ConvolutionLayer : Module {
 }
 
 /// <summary>Convolution over one spatial dimension.</summary>
+/// <remarks>Use it for series and sounds, [batch, channels, time], when patterns are short. For long memory use <see cref="Lstm"/> or attention. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Conv1D : ConvolutionLayer {
     /// <summary>Creates the layer. The number of input channels is taken from the first call.</summary>
     /// <param name="filters">Number of output channels.</param>
@@ -79,6 +80,8 @@ public sealed class Conv1D : ConvolutionLayer {
 }
 
 /// <summary>Convolution over two spatial dimensions.</summary>
+/// <remarks>The layer for images. Small filters of size 3 with padding 1 are the usual choice. Use a stride of 2 to halve the image. For sounds and series use <see cref="Conv1D"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Conv2D" /></example>
 public sealed class Conv2D : ConvolutionLayer {
     /// <summary>Creates the layer. The number of input channels is taken from the first call.</summary>
     /// <param name="filters">Number of output channels.</param>
@@ -93,6 +96,7 @@ public sealed class Conv2D : ConvolutionLayer {
 }
 
 /// <summary>Convolution over three spatial dimensions.</summary>
+/// <remarks>Use it for volumes such as medical scans, and for short videos. It needs much memory. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Conv3D : ConvolutionLayer {
     /// <summary>Creates the layer. The number of input channels is taken from the first call.</summary>
     /// <param name="filters">Number of output channels.</param>
@@ -122,6 +126,8 @@ public sealed class ConvTranspose1D : ConvolutionLayer {
 }
 
 /// <summary>Transposed convolution over two spatial dimensions.</summary>
+/// <remarks>Use it to make images larger inside a network, for example in a generator. <see cref="Upsample"/> followed by <see cref="Conv2D"/> avoids the checkerboard patterns it can leave. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="ConvTranspose2D" /></example>
 public sealed class ConvTranspose2D : ConvolutionLayer {
     /// <summary>Creates the layer. The number of input channels is taken from the first call.</summary>
     /// <param name="filters">Number of output channels.</param>
@@ -192,6 +198,8 @@ public sealed class MaxPool1D : PoolingLayer {
 }
 
 /// <summary>Max pooling over two spatial dimensions.</summary>
+/// <remarks>Use it between convolutions to make images smaller. It keeps the strongest answer of each square, wherever it was. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MaxPool2D" /></example>
 public sealed class MaxPool2D : PoolingLayer {
     /// <summary>Creates the layer.</summary>
     /// <param name="size">Window length on every axis.</param>
@@ -237,6 +245,8 @@ public sealed class AvgPool3D : PoolingLayer {
 }
 
 /// <summary>Averages each channel over all spatial positions.</summary>
+/// <remarks>Use it at the end of a CNN. Unlike <see cref="Flatten"/>, it works for every image size and needs far fewer weights after it. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="GlobalAvgPool" /></example>
 public sealed class GlobalAvgPool : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => input.Reshape(input.Size(0), input.Size(1), -1).Mean(-1);

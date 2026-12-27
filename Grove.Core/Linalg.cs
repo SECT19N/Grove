@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Matrix routines. They work in double precision inside. Only Diagonal and Trace pass gradients on.</summary>
+/// <remarks>Use it to solve equations and to take matrices apart, for example in statistics. To solve equations, prefer <c>Solve</c> to <c>Inverse</c>: it is faster and more exact.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Linalg" /></example>
 public static class Linalg {
     /// <summary>Reduced QR decomposition.</summary>
     /// <param name="a">Matrix to decompose.</param>

@@ -5,7 +5,11 @@ using Grove.Nn;
 namespace Grove.Models;
 
 /// <summary>Finds objects in images and draws a box around each. It lays three grids over the image, from fine for small objects to coarse for large ones, and every cell may name one object.</summary>
-/// <remarks>Train it with <see cref="DetectionLoss"/> and read its output with <see cref="Find"/>. There are no preset box shapes to choose.</remarks>
+/// <remarks>
+/// <para>Use it to find objects and count them. If one answer for the whole photo is enough, a classifier is easier.</para>
+/// <para>Train it with <see cref="DetectionLoss"/> and read its output with <see cref="Find"/>. There are no preset box shapes to choose. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Detector" /></example>
 public sealed class Detector : Module {
     const int GridCount = 3;
 

@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Metrics;
 
 /// <summary>Turns text into numbers for <c>CtcLoss</c>, and the output of a speech model back into text. Number 0 means "no letter", and the letters start at 1.</summary>
+/// <remarks>Use it with a <c>SpeechReader</c> and <c>CtcLoss</c>. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="LetterReader" /></example>
 public sealed class LetterReader {
     private readonly string letters;
 

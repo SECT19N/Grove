@@ -5,6 +5,8 @@ using Grove.Optim;
 namespace Grove.Models;
 
 /// <summary>Weighted sum of the columns, fitted exactly by least squares.</summary>
+/// <remarks>Use it as a first yardstick for numbers, and if you want to know how much each column counts. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="LinearRegression" /></example>
 /// <param name="Weights">One weight per column and output, [columns, outputs].</param>
 /// <param name="Bias">Offset per output.</param>
 public sealed record LinearRegression(Tensor Weights, Tensor Bias) : ITableModel {
@@ -26,6 +28,8 @@ public sealed record LinearRegression(Tensor Weights, Tensor Bias) : ITableModel
 }
 
 /// <summary>Linear classifier with one score per class.</summary>
+/// <remarks>Use it as a first yardstick for classes. If a network is not better, the extra effort is not worth it. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="LogisticRegression" /></example>
 /// <param name="Weights">One weight per column and class, [columns, classes].</param>
 /// <param name="Bias">Offset per class.</param>
 public sealed record LogisticRegression(Tensor Weights, Tensor Bias) : ITableModel {
@@ -60,6 +64,8 @@ public sealed record LogisticRegression(Tensor Weights, Tensor Bias) : ITableMod
 }
 
 /// <summary>Groups rows around centers without needing labels.</summary>
+/// <remarks>Use it to find groups of similar size if you can guess how many there are. For groups of any shape, use <see cref="Dbscan"/>. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="KMeans" /></example>
 /// <param name="Centers">One center per group, [groups, columns].</param>
 /// <param name="Spread">Mean squared distance of the training rows to their center.</param>
 public sealed record KMeans(Tensor Centers, float Spread) {
@@ -110,6 +116,8 @@ public sealed record KMeans(Tensor Centers, float Spread) {
 }
 
 /// <summary>Answers with the average of the most similar training rows. Scale the columns first.</summary>
+/// <remarks>Use it for small tables. It learns nothing in advance, so predictions get slow with many rows. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="NearestNeighbors" /></example>
 public sealed class NearestNeighbors : ITableModel {
     private readonly Tensor inputs;
     private readonly Tensor targets;
@@ -149,6 +157,8 @@ public sealed class NearestNeighbors : ITableModel {
 }
 
 /// <summary>Principal component analysis: keeps the directions in which rows differ most.</summary>
+/// <remarks>Use it to draw tables with many columns, or to make them smaller before another model. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Pca" /></example>
 /// <param name="Mean">Mean of each column.</param>
 /// <param name="Components">Directions, most important first, [components, columns].</param>
 /// <param name="ExplainedShare">Part of the total variance along each direction.</param>
@@ -177,6 +187,8 @@ public sealed record Pca(Tensor Mean, Tensor Components, Tensor ExplainedShare) 
 }
 
 /// <summary>Assumes that each column is normally distributed within a class, independent of the others.</summary>
+/// <remarks>Use it as a very fast first try, also with few rows. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="NaiveBayes" /></example>
 /// <param name="Means">Mean per class and column.</param>
 /// <param name="Variances">Variance per class and column.</param>
 /// <param name="LogShares">Logarithm of the share of each class.</param>

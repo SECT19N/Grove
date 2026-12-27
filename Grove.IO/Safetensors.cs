@@ -22,6 +22,8 @@ public sealed record StoredArray(string Type, int[] Shape, byte[] Bytes) {
 }
 
 /// <summary>Reads and writes safetensors files, the format most Python tools use for weights.</summary>
+/// <remarks>Use it to exchange several named tensors with other programs. For models, use <see cref="ModelFile"/> or <see cref="Checkpoint"/>. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="Safetensors" /></example>
 public static class Safetensors {
     const string MetadataKey = "__metadata__";
     const int LargestHeader = 100_000_000;
@@ -154,6 +156,8 @@ public static class Safetensors {
 }
 
 /// <summary>Reads and writes single arrays in the format of numpy.save.</summary>
+/// <remarks>Use it to exchange single arrays with Python. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="Npy" /></example>
 public static class Npy {
     /// <summary>Writes a tensor as 32-bit floats.</summary>
     /// <param name="path">File to create or replace.</param>

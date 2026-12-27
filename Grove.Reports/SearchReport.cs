@@ -5,6 +5,8 @@ using Grove.Train;
 namespace Grove.Reports;
 
 /// <summary>Shows the results of a <see cref="SettingsSearch"/> on one page.</summary>
+/// <remarks>Use it after a <c>SettingsSearch</c>, to see which settings matter. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="SettingsSearch" /></example>
 public static class SearchReport {
     /// <summary>Writes the page.</summary>
     /// <param name="path">File to create or replace.</param>

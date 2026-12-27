@@ -4,6 +4,8 @@ using Grove.Nn;
 namespace Grove.Train;
 
 /// <summary>Training a small model to copy a large one.</summary>
+/// <remarks>Use it if a large model is good but too slow. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Distillation" /></example>
 public static class Distillation {
     /// <summary>The temperature softens both distributions. Its square keeps the gradient size steady as it changes.</summary>
     /// <param name="studentLogits">Scores from the model being trained.</param>

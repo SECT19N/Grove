@@ -3,7 +3,11 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Sounds as WAV or FLAC files, sorted into folders by class. The input of each sample is the sound itself, [samples], with one channel and one rate for all files.</summary>
-/// <remarks>Turn the sounds into pictures of their pitches in the loader: new Compose(new SoundAugment(16000), new LogMel(16000), new HideBands()).OnInput().</remarks>
+/// <remarks>
+/// <para>Use it if every sound belongs to one class. To write down speech, use <c>SpeechToText</c> or train a <c>SpeechReader</c>.</para>
+/// <para>Turn the sounds into pictures of their pitches in the loader: new Compose(new SoundAugment(16000), new LogMel(16000), new HideBands()).OnInput(). More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="AudioFolder" /></example>
 public sealed class AudioFolder : IDataset<Sample>, IVersioned {
     static readonly string[] OtherFormats = [".mp3", ".ogg", ".m4a", ".aac", ".wma", ".opus", ".aif", ".aiff"];
 
@@ -112,6 +116,8 @@ public sealed record SoundAugment(int SampleRate, float Speed = 0.15f, float Noi
 }
 
 /// <summary>Turns a sound, [samples], into a picture of its pitches over time. Each picture gets mean 0 and spread 1, so the loudness of the recording does not matter.</summary>
+/// <remarks>Networks learn far more easily from this picture than from the raw sound. Train <c>Networks.AudioCnn</c> on it. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LogMel" /></example>
 /// <param name="SampleRate">Samples per second.</param>
 /// <param name="Bands">Number of pitch bands, the height of the picture.</param>
 /// <param name="WindowSeconds">Sound looked at for one column. It is rounded up to a power of two in samples.</param>

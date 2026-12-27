@@ -119,6 +119,8 @@ public sealed class ReplayBuffer {
 }
 
 /// <summary>A network that has learned to act.</summary>
+/// <remarks>Use it if there are no right answers to learn from, only a reward. Start with <c>TrainPpo</c>. If you have examples of right answers, normal training is far easier. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Agent" /></example>
 /// <param name="Network">Turns states [batch, size] into one score per action [batch, actions]. The action with the highest score is the best.</param>
 /// <param name="EpisodeRewards">Sum of the rewards of each finished episode during the training, in order. With random actions in between, so <see cref="Evaluate"/> gives better values.</param>
 public sealed record Agent(Module Network, IReadOnlyList<double> EpisodeRewards) {

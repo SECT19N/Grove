@@ -8,6 +8,8 @@ using Grove.Optim;
 namespace Grove.Train;
 
 /// <summary>A network and the preparation of its table, which belong together. It goes from raw rows to answers.</summary>
+/// <remarks>Use it for raw tables with texts, dates and gaps. For fewer than a few thousand rows, also try <c>BoostedTrees</c>. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="TableModel" /></example>
 public sealed class TableModel {
     const string PreparationNote = "table";
 

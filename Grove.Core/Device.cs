@@ -4,6 +4,8 @@ namespace Grove.Core;
 enum PairOperation { Add, Subtract, Multiply, Divide, Left, Root, Maximum, Minimum, Greater, GreaterOrEqual, Equal, Exponential, Sigmoid, HyperbolicTangent, ErrorFunction }
 
 /// <summary>A processor for large tensor operations, such as a graphics chip. Whatever it cannot do runs on the CPU, and tensors move between the two by themselves.</summary>
+/// <remarks>Everything inside the block uses the device, training and prediction alike. Worth it for CNNs with larger images. Small networks gain nothing. More in the <see href="https://sect19n.github.io/Grove/guides/graphics-chip.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Device" /></example>
 public abstract class Device {
     [ThreadStatic] private static Device? current;
 

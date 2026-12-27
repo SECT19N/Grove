@@ -4,6 +4,8 @@ using Grove.Models;
 namespace Grove.Generate;
 
 /// <summary>How new tokens are chosen and when to stop.</summary>
+/// <remarks>A <c>Temperature</c> of 0 gives the same, safest answer every time. 0.7 to 1 is more varied. Set <c>MaxTokens</c>, or a model may not stop. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="Generator" /></example>
 public sealed record GenerationOptions {
     /// <summary>Largest number of new tokens.</summary>
     public int MaxTokens { get; init; } = 100;
@@ -28,6 +30,8 @@ public sealed record GenerationOptions {
 }
 
 /// <summary>Writes text with a trained language model.</summary>
+/// <remarks>Use it with a <c>Gpt</c> that you trained. <c>Stream</c> gives the tokens one by one. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="Generator" /></example>
 public static class Generator {
     /// <summary>Continues a text.</summary>
     /// <param name="model">Trained model.</param>

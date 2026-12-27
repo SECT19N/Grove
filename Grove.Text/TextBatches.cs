@@ -9,6 +9,8 @@ namespace Grove.Text;
 public sealed record TokenBatch(Tensor Tokens, Tensor Mask);
 
 /// <summary>Bringing token lists to the same length.</summary>
+/// <remarks>Use it to give several texts to a model at once. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextBatches" /></example>
 public static class TextBatches {
     /// <summary>Pads and cuts texts so they fit in one tensor.</summary>
     /// <param name="texts">Token ids of each text.</param>
@@ -32,6 +34,8 @@ public static class TextBatches {
 }
 
 /// <summary>Cuts a long text into pieces for training a language model. The target is the input moved by one token.</summary>
+/// <remarks>Use it to train a <c>Gpt</c>. A smaller <c>stride</c> gives more pieces, which overlap. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModelDataset" /></example>
 public sealed class LanguageModelDataset : IDataset<Sample> {
     private readonly float[] tokens;
     private readonly int length;
@@ -103,6 +107,8 @@ public sealed record ChatFormat {
 }
 
 /// <summary>Writes conversations as tokens. Each message is a role token, the text and an end token. Text can never imitate these tokens. A <see cref="ChatFormat"/> writes them as a published model expects.</summary>
+/// <remarks>Use it to train a model on conversations. <c>LanguageModel</c> uses it by itself. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="ChatTemplate" /></example>
 public sealed class ChatTemplate {
     /// <summary>Role of the instructions.</summary>
     public const string System = "system";

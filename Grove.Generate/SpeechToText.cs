@@ -9,7 +9,11 @@ using Grove.Text;
 namespace Grove.Generate;
 
 /// <summary>A published Whisper model that writes down speech.</summary>
-/// <remarks>It lies in a folder with config.json, generation_config.json, tokenizer.json and safetensors files, as on Hugging Face.</remarks>
+/// <remarks>
+/// <para>Use it to write down recordings. For a few fixed words, a small model of your own is enough.</para>
+/// <para>It lies in a folder with config.json, generation_config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="SpeechToText" /></example>
 public sealed class SpeechToText {
     const int SampleRate = 16000, WindowSeconds = 30, FrameSize = 400, Hop = 160, Bins = FrameSize / 2 + 1, Window = SampleRate * WindowSeconds;
 

@@ -3,6 +3,7 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>A sample with several named inputs or targets, for a <c>MultiModule</c>. Also used for whole batches. As a plain <see cref="Sample"/> it shows its first input and its first target.</summary>
+/// <remarks>Use it for models that see several things at once, or give several answers. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed record MultiSample : Sample {
     private readonly (string Name, Tensor Value)[] inputs;
     private readonly (string Name, Tensor Value)[] targets;

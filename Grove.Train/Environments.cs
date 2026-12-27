@@ -8,6 +8,8 @@ namespace Grove.Train;
 public readonly record struct StepResult(float[] State, float Reward, bool IsOver, bool IsCut = false);
 
 /// <summary>A task that is learned by trying: a game, a control or a simulation with a fixed number of actions.</summary>
+/// <remarks>Write one for your own game or simulation. Give small rewards on the way if the goal is hard to reach by chance. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="IEnvironment" /></example>
 public interface IEnvironment {
     /// <summary>How many numbers describe a state.</summary>
     int StateSize { get; }
@@ -27,7 +29,10 @@ public interface IEnvironment {
 }
 
 /// <summary>A pole stands on a cart and falls over unless the cart is pushed to the left (action 0) or to the right (action 1) at the right times. Each step gives a reward of 1.</summary>
-/// <remarks>The classic task with the usual constants: it is over when the pole leans by more than 12 degrees or the cart is 2.4 meters away from the middle, and is cut off after 500 steps.</remarks>
+/// <remarks>
+/// <para>Use it to check that a method works before trying your own task.</para>
+/// <para>The classic task with the usual constants: it is over when the pole leans by more than 12 degrees or the cart is 2.4 meters away from the middle, and is cut off after 500 steps. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</para>
+/// </remarks>
 public sealed class CartPole : IEnvironment {
     const double Gravity = 9.8, CartMass = 1, PoleMass = 0.1, HalfLength = 0.5, Force = 10, Seconds = 0.02, LargestAngle = 12 * Math.PI / 180, LargestDistance = 2.4;
 

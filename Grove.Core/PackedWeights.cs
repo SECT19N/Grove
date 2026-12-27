@@ -30,6 +30,8 @@ public enum NumberType {
 }
 
 /// <summary>Weights stored in a small number type. They cannot be trained. Layers unpack them while they run, or calculate with them directly.</summary>
+/// <remarks>You rarely need this class yourself: <c>model.Quantize(NumberType.Int8)</c> packs a whole model. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="PackedWeights" /></example>
 public sealed class PackedWeights {
     const int Int4Block = 32;
     const int Nf4Block = 64;

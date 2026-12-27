@@ -4,6 +4,8 @@ using Grove.Nn;
 namespace Grove.Metrics;
 
 /// <summary>Scores for generated text.</summary>
+/// <remarks>Use ROUGE for summaries and BLEU for translations. Both only count shared words, so also read some texts yourself. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="LanguageMetrics" /></example>
 public static class LanguageMetrics {
     /// <summary>logits [tokens, vocabularySize].</summary>
     /// <param name="logits">Raw scores, before softmax or sigmoid.</param>

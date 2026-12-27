@@ -123,6 +123,7 @@ public static class MetricLosses {
 }
 
 /// <summary>Overlap loss that weighs missed and extra pixels differently.</summary>
+/// <remarks>Use it for segmentation if missing something is worse than marking too much, or the other way round. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 public sealed class TverskyLoss : Loss {
     private readonly float extraWeight;
     private readonly float missedWeight;
@@ -140,6 +141,8 @@ public sealed class TverskyLoss : Loss {
 }
 
 /// <summary>Teaches the model to predict a quantile.</summary>
+/// <remarks>Use it if you need a range or a safe upper limit, such as how much to keep in stock. For series, <c>Forecaster</c> gives the range by itself. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="QuantileLoss" /></example>
 public sealed class QuantileLoss : Loss {
     private readonly float quantile;
 
@@ -164,6 +167,8 @@ public sealed class BoxLoss : Loss {
 }
 
 /// <summary>Matches each query with the key in the same row.</summary>
+/// <remarks>Use it to learn vectors, so that things that belong together lie close, for example for a search. Large batches help. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="ContrastiveLoss" /></example>
 public sealed class ContrastiveLoss : Loss {
     private readonly float temperature;
 
@@ -177,6 +182,7 @@ public sealed class ContrastiveLoss : Loss {
 
 /// <summary>Asks of every image and every text in the batch whether they belong together, as SigLIP does. The predictions are scores shaped [images, texts].
 /// The targets are ids: image and text belong together if they have the same id, so a caption may appear several times in a batch.</summary>
+/// <remarks>Use it to train a model for images and texts. It works with smaller batches than <see cref="ContrastiveLoss"/>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
 public sealed class PairLoss : Loss {
     /// <inheritdoc/>
     public override Tensor Compute(Tensor prediction, Tensor target) {
@@ -201,6 +207,7 @@ public sealed class SupervisedContrastiveLoss : Loss {
 }
 
 /// <summary>CTC for a batch: log-probabilities [batch, time, classes] and labels [batch, length], padded with negative numbers. Samples with more labels than the time steps can hold are skipped.</summary>
+/// <remarks>Use it for speech and handwriting, where the text is known but not when each letter comes. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
 public sealed class CtcLoss : Loss {
     private readonly int blank;
 
@@ -223,6 +230,8 @@ public sealed class CtcLoss : Loss {
 }
 
 /// <summary>Cross-entropy against a share per class, as MixUp and CutMix produce. Plain class ids work too, so validation data needs no mixing.</summary>
+/// <remarks>Use it if a target is a mix of classes, as with <c>MixUp</c> and <c>CutMix</c>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="SoftCrossEntropyLoss" /></example>
 public sealed class SoftCrossEntropyLoss : Loss {
     /// <inheritdoc/>
     public override Tensor Compute(Tensor prediction, Tensor target)

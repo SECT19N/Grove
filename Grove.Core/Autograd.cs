@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Turns gradient recording on and off.</summary>
+/// <remarks>Use <c>NoGrad</c> when you only want answers from a model. It saves memory and time. <c>Predict</c> does this by itself.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Autograd" /></example>
 public static class Autograd {
     [ThreadStatic] private static int pauseDepth;
 

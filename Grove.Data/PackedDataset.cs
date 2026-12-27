@@ -14,7 +14,11 @@ public interface IVersioned {
 }
 
 /// <summary>Samples that were prepared once and written into one large file. Reading them is much faster than decoding images again in every epoch, and the file may be larger than the memory.</summary>
-/// <remarks>Pack the whole dataset first and split it afterwards. Augmentation belongs into the loader, so that it stays different in every epoch. A <see cref="MultiSample"/> keeps its names.</remarks>
+/// <remarks>
+/// <para>Use it if reading large photos takes longer than training on them.</para>
+/// <para>Pack the whole dataset first and split it afterwards. Augmentation belongs into the loader, so that it stays different in every epoch. A <see cref="MultiSample"/> keeps its names. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="PackedDataset" /></example>
 public sealed class PackedDataset : IDataset<Sample>, IDisposable {
     static ReadOnlySpan<byte> Signature => "GROVEPK2"u8;
 

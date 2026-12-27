@@ -5,6 +5,8 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Reads JPEG, PNG and BMP files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
+/// <remarks>Use it for single images, for example to classify one photo. For a folder of training images, use <see cref="ImageFolder"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFile" /></example>
 public static class ImageFile {
     /// <summary>File endings that can be read.</summary>
     public static readonly string[] Extensions = [".jpg", ".jpeg", ".png", ".bmp"];
@@ -302,6 +304,8 @@ public static class ImageFile {
 }
 
 /// <summary>Images sorted into folders by class. The folder names are the class names.</summary>
+/// <remarks>Use it if every image belongs to one class. For one class per pixel, use <see cref="MaskFolder"/>, and for boxes around objects <see cref="DetectionDataset"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFolder" /></example>
 public sealed class ImageFolder : IDataset<Sample>, IVersioned {
     static readonly string[] OtherFormats = [".webp", ".gif", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jfif", ".jp2", ".jxl", ".ico", ".svg"];
 

@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Models;
 
 /// <summary>Finds groups of any shape by following rows that lie close together. The number of groups need not be known, and rows without neighbors belong to none.</summary>
+/// <remarks>Use it if you do not know the number of groups, or if some points belong to none. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Dbscan" /></example>
 public static class Dbscan {
     /// <summary>Puts rows into groups. Bring the columns to the same scale first, for example with ColumnScaler. The time grows with the square of the number of rows.</summary>
     /// <param name="inputs">Table shaped [rows, columns].</param>
@@ -48,6 +50,8 @@ public static class Dbscan {
 }
 
 /// <summary>Describes a table as several clouds, each with its own center, size and direction. Tells how likely a row belongs to each cloud, and how unusual it is.</summary>
+/// <remarks>Use it if groups overlap, or to find rows whose values do not fit together. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="GaussianMixture" /></example>
 public sealed class GaussianMixture {
     private readonly double[] logShares;
     private readonly double[][] centers;

@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Nn;
 
 /// <summary>Fully connected layer. The input size is taken from the first call.</summary>
+/// <remarks>The layer for tables and for the end of almost every network. For images use <see cref="Conv2D"/> first, because a dense layer does not know which pixels are neighbors. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Dense" /></example>
 public sealed class Dense : Module {
     private readonly int units;
     private readonly bool useBias;
@@ -35,6 +37,8 @@ public sealed class Dense : Module {
 }
 
 /// <summary>Looks up a learned vector for each token id.</summary>
+/// <remarks>The first layer for texts, and for table columns with many categories. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Embedding" /></example>
 public sealed class Embedding : Module {
     private readonly int count;
     private readonly int size;
@@ -56,12 +60,15 @@ public sealed class Embedding : Module {
 }
 
 /// <summary>Joins every dimension after the first into one.</summary>
+/// <remarks>Use it before a <see cref="Dense"/> layer if the exact place matters. The image size is then fixed. Otherwise use <see cref="GlobalAvgPool"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Flatten : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => input.Reshape(input.Size(0), -1);
 }
 
 /// <summary>Runs modules one after another.</summary>
+/// <remarks>Use it whenever each layer takes the output of the one before. For anything else, write a <see cref="Module"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Sequential" /></example>
 public sealed class Sequential : Module {
     private readonly Module[] layers;
 
@@ -117,6 +124,8 @@ public sealed class Sequential : Module {
 }
 
 /// <summary>Adds the input back onto the output of a module.</summary>
+/// <remarks>Use it in networks with more than a few layers. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Residual" /></example>
 public sealed class Residual : Module {
     private readonly Module body;
 
@@ -154,6 +163,8 @@ public sealed class Concatenate : Module {
 }
 
 /// <summary>Stacks several separate copies of a block, each with its own weights.</summary>
+/// <remarks>Use it for deep networks of equal blocks. To use the same weights several times instead, put the same object into a <see cref="Sequential"/> more than once. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Repeat" /></example>
 public sealed class Repeat : Module {
     private readonly Sequential copies;
 

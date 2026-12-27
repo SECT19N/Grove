@@ -101,6 +101,8 @@ static class ReportPage {
 }
 
 /// <summary>Compares several training runs.</summary>
+/// <remarks>Use it once you have several reports, to see which settings were better. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="HtmlReport" /></example>
 public static class RunOverview {
     /// <summary>Writes a page with one row per run, from the reports in a folder.</summary>
     /// <param name="folder">Folder with files written by <see cref="HtmlReport"/>.</param>

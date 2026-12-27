@@ -1,0 +1,4 @@
+/* Long comments in examples wrap instead of hiding behind a scroll bar. */
+pre code {
+  white-space: pre-wrap;
+}

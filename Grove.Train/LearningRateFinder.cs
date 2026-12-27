@@ -13,6 +13,8 @@ namespace Grove.Train;
 public sealed record RateTrial(IReadOnlyList<double> Rates, IReadOnlyList<double> Losses, double Suggestion);
 
 /// <summary>Finds a learning rate by a short training during which the rate rises from tiny to huge. Too low hardly changes the loss, and too high makes it explode.</summary>
+/// <remarks>Use it for a new network or new data, before the first long run. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="LearningRateFinder" /></example>
 public static class LearningRateFinder {
     const double Smoothing = 0.9;
 

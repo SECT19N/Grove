@@ -4,6 +4,8 @@ using Grove.Nn;
 namespace Grove.Models;
 
 /// <summary>Ready-made networks. All of them return raw scores, so train classifiers with <see cref="CrossEntropyLoss"/>.</summary>
+/// <remarks>Start here. <c>Mlp</c> is for tables, <c>Cnn</c> for small images, <c>AudioCnn</c> for sounds. With fewer than a few thousand photos, use <see cref="Pretrained"/>. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Networks" /></example>
 public static class Networks {
     /// <summary>Plain fully connected network for tables. Inputs of more dimensions are flattened.</summary>
     /// <param name="hidden">Size of each hidden layer.</param>
@@ -83,6 +85,8 @@ public static class Networks {
 }
 
 /// <summary>Finds a class for every pixel. It shrinks the image, grows it back, and reuses fine details from the way down.</summary>
+/// <remarks>Use it if every pixel needs an answer. With few photos, <c>UNet.On</c> starts from a pretrained network. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="UNet" /></example>
 public sealed class UNet : Module {
     private readonly Module[] down;
     private readonly Module[] grow;
@@ -205,6 +209,8 @@ public sealed class BackboneUNet : Module {
 }
 
 /// <summary>Squeezes the input through a small code and rebuilds it. Train it with the input as target.</summary>
+/// <remarks>Use it to make data smaller, or to find unusual samples: those are rebuilt badly.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Autoencoder" /></example>
 public sealed class Autoencoder : Module {
     private readonly Module encoder;
     private readonly Module decoder;
@@ -232,6 +238,8 @@ public sealed class Autoencoder : Module {
 }
 
 /// <summary>Autoencoder whose codes follow a normal distribution, so new samples can be made from random codes. Train it with <see cref="VaeLoss"/>.</summary>
+/// <remarks>Use it if you want new samples and a smooth space of codes. For sharp images, use <see cref="Diffusion"/>. More in the <see href="https://sect19n.github.io/Grove/guides/drawing-images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Vae" /></example>
 public sealed class Vae : Module {
     private readonly int codeSize;
     private readonly Module encoder;

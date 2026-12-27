@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Moves and stretches each column: (value - Offset) / Scale. Fit it on training data only.</summary>
+/// <remarks>Use it when columns have very different sizes, such as age and income. Networks, <c>KMeans</c> and nearest neighbors need this, trees do not. <see cref="TablePreparation"/> already does it. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ColumnScaler" /></example>
 /// <param name="Offset">Value of each column that becomes 0.</param>
 /// <param name="Scale">Size of each column that becomes 1.</param>
 public sealed record ColumnScaler(Tensor Offset, Tensor Scale) {
@@ -31,6 +33,8 @@ public sealed record ColumnScaler(Tensor Offset, Tensor Scale) {
 }
 
 /// <summary>Turns categories into numbers.</summary>
+/// <remarks>Use one-hot columns for a few categories, and ids with an <c>Embedding</c> for many. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="CategoryEncoder" /></example>
 public sealed class CategoryEncoder {
     private readonly Dictionary<string, int> ids;
 

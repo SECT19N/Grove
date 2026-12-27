@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>A multi-dimensional array of numbers, the base type of the library.</summary>
+/// <remarks>Everything in Grove takes and returns tensors: images, tables, texts as token ids, and weights. Operations never change a tensor, they return a new one. Shapes are written like [rows, columns], and most layers expect the batch, the number of samples, as the first dimension. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor" /></example>
 public sealed partial class Tensor {
     private readonly Storage storage;
     private readonly int[] shape;
@@ -281,6 +283,7 @@ public sealed partial class Tensor {
     public Tensor Eq(float other) => OperationTrace.Add("Equal", Combine<EqualOperation>(this, Scalar(other)), this, Scalar(other));
 
     /// <summary>Picks each element from one of two tensors.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Where" /></example>
     /// <param name="cond">Where this is not 0, a is used.</param>
     /// <param name="a">Values used where the condition holds.</param>
     /// <param name="b">Values used elsewhere.</param>
@@ -329,12 +332,14 @@ public sealed partial class Tensor {
     public Tensor Min() => Reshape(-1).Min(0);
 
     /// <summary>Index of the largest element.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Argmax" /></example>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <param name="keepDim">Keep the reduced dimension with size 1.</param>
     /// <returns>The indices of the largest values.</returns>
     public Tensor Argmax(int dim, bool keepDim = false) => ExtremeIndex(dim, keepDim, largest: true);
 
     /// <summary>The k largest elements and their indices.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.TopK" /></example>
     /// <param name="k">How many to return.</param>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <returns>The largest values and where they were.</returns>
@@ -348,6 +353,7 @@ public sealed partial class Tensor {
 
     // Shape and indexing
     /// <summary>Same elements in a new shape.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Reshape" /></example>
     /// <param name="shape">New sizes. One of them may be -1 to be worked out.</param>
     /// <returns>The reshaped tensor.</returns>
     public Tensor Reshape(params int[] shape) => ReshapeTo(shape);
@@ -362,6 +368,7 @@ public sealed partial class Tensor {
     public Tensor T => shape.Length < 2 ? this : Swap(-2, -1);
 
     /// <summary>Reorders all dimensions.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Permute" /></example>
     /// <param name="dims">Old dimension to place at each new position.</param>
     /// <returns>The reordered tensor.</returns>
     public Tensor Permute(params int[] dims) => Reorder(dims);
@@ -377,6 +384,7 @@ public sealed partial class Tensor {
     public Tensor Squeeze(int dim) => RemoveDimension(dim);
 
     /// <summary>A range of one dimension.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Slice" /></example>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <param name="start">First index kept.</param>
     /// <param name="end">Index to stop before.</param>
@@ -384,6 +392,7 @@ public sealed partial class Tensor {
     public Tensor Slice(int dim, int start, int end) => Range(dim, start, end);
 
     /// <summary>Picks elements along a dimension by index.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Gather" /></example>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <param name="index">Which element to take for each output position.</param>
     /// <returns>A tensor shaped like the index.</returns>
@@ -402,6 +411,7 @@ public sealed partial class Tensor {
     public Tensor RepeatInterleave(int repeats, int dim) => RepeatEach(repeats, dim);
 
     /// <summary>Joins tensors along one dimension.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Cat" /></example>
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <param name="ts">Tensors to join.</param>
     /// <returns>The joined tensor.</returns>
@@ -409,6 +419,7 @@ public sealed partial class Tensor {
 
     // Linear algebra and autograd
     /// <summary>Matrix multiply, batched over leading dimensions.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.MatMul" /></example>
     /// <param name="other">Right side of the multiply.</param>
     /// <returns>The matrix product.</returns>
     public Tensor MatMul(Tensor other) => Product(other);

@@ -5,6 +5,8 @@ using Grove.Nn;
 namespace Grove.Generate;
 
 /// <summary>Follows several likely answers at once and returns the best whole one.</summary>
+/// <remarks>Use it for translations and other tasks with one right answer. For free writing it tends to give dull texts. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="BeamSearch" /></example>
 public static class BeamSearch {
     /// <summary>Score of a partial answer in beam search.</summary>
     /// <param name="sumLogProbability">Total log-probability of its tokens.</param>

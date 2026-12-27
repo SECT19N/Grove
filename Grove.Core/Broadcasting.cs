@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Shapes line up from the right. Each pair of sizes must match, or one of them must be 1.</summary>
+/// <remarks>This is why a table and a single row can be added. You rarely call this class yourself, but its rule explains most errors about shapes that do not fit.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Broadcasting" /></example>
 public static class Broadcasting {
     /// <summary>The shape two tensors broadcast to.</summary>
     /// <param name="leftShape">Shape of the first tensor.</param>

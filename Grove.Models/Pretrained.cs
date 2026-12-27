@@ -5,8 +5,12 @@ using Grove.Nn;
 namespace Grove.Models;
 
 /// <summary>Networks that have already learned from 1.3 million photos (ImageNet). They use the network only when asked to download.</summary>
-/// <remarks>The parts are called colors, stem, stage1 to stage4, pool and head, and some networks have a few more. Use them with <see cref="Sequential.Until"/> and <see cref="Sequential.FreezeUntil"/>.
-/// Give them color images with values from 0 to 1. Around 224 by 224 pixels works best, and 32 is the smallest size.</remarks>
+/// <remarks>
+/// <para>Use it for photos, above all if you have only a few hundred. <c>ConvNextAtto</c> and <c>MobileNetV3</c> are small, <c>ResNet18</c> is a solid middle.</para>
+/// <para>The parts are called colors, stem, stage1 to stage4, pool and head, and some networks have a few more. Use them with <see cref="Sequential.Until"/> and <see cref="Sequential.FreezeUntil"/>.
+/// Give them color images with values from 0 to 1. Around 224 by 224 pixels works best, and 32 is the smallest size. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Pretrained" /></example>
 public static class Pretrained {
     /// <summary>ResNet-18, small and fast. The weights come from torchvision and are free to use (BSD license).</summary>
     /// <param name="head">Keep the last layer, which knows 1000 kinds of objects. Without it, the network returns 512 features per image for your own last layer.</param>

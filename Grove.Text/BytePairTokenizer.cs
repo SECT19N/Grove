@@ -5,6 +5,8 @@ using System.Text.RegularExpressions;
 namespace Grove.Text;
 
 /// <summary>Byte-level pair encoding as in GPT. It can write any text, so nothing is ever unknown. Ids 0 to 255 are the plain bytes.</summary>
+/// <remarks>The first choice for your own language model. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="BytePairTokenizer" /></example>
 public sealed partial class BytePairTokenizer : ITokenizer {
     private readonly List<(int Left, int Right)> merges;
     private readonly Dictionary<(int Left, int Right), int> mergedIds = [];

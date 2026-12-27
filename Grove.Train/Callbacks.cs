@@ -8,6 +8,8 @@ using Buffer = Grove.Core.Buffer;
 namespace Grove.Train;
 
 /// <summary>Does something at fixed points of the training. Override only what you need.</summary>
+/// <remarks>Use it for anything that should happen during training, such as writing to your own log. See <see cref="EarlyStopping"/>, <see cref="SaveBest"/> and <see cref="ProgressBar"/> for ready ones. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Callback" /></example>
 public abstract class Callback {
     /// <summary>Called once before training.</summary>
     /// <param name="trainer">The running trainer.</param>
@@ -91,6 +93,8 @@ public abstract class BestValueCallback : Callback {
 }
 
 /// <summary>Ends training when a value stops getting better.</summary>
+/// <remarks>Use it if you do not know how many epochs are needed. It needs validation data. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="EarlyStopping" /></example>
 public sealed class EarlyStopping : BestValueCallback {
     private readonly int patience;
     private readonly bool restoreBest;
@@ -130,6 +134,8 @@ public sealed class EarlyStopping : BestValueCallback {
 }
 
 /// <summary>Saves the model whenever a value gets better.</summary>
+/// <remarks>Use it for long runs, because the last epoch is often not the best one. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="SaveBest" /></example>
 public sealed class SaveBest : BestValueCallback {
     private readonly string path;
 
@@ -148,6 +154,7 @@ public sealed class SaveBest : BestValueCallback {
 }
 
 /// <summary>Lowers the learning rate when a value stops getting better. It also works on top of a schedule, for example after a warm-up.</summary>
+/// <remarks>Use it if you do not want to plan a schedule: the rate falls when learning stops. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class LowerRateOnPlateau : BestValueCallback {
     private readonly float factor;
     private readonly int patience;
@@ -180,6 +187,8 @@ public sealed class LowerRateOnPlateau : BestValueCallback {
 }
 
 /// <summary>Fine-tuning in two steps: first only the new layers learn, then the pretrained ones join with a smaller learning rate.</summary>
+/// <remarks>Use it with pretrained networks. The new layer first makes wild steps, which would damage what the network already knows. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="UnfreezeLater" /></example>
 public sealed class UnfreezeLater : Callback {
     private readonly int epochs;
     private readonly float rateScale;
@@ -236,6 +245,8 @@ public sealed class PrintProgress : Callback {
 }
 
 /// <summary>Writes one row per epoch to a CSV file.</summary>
+/// <remarks>Use it to look at runs in a spreadsheet. For charts, use <c>HtmlReport</c>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="SaveBest" /></example>
 public sealed class CsvLog : Callback {
     private readonly string path;
 
@@ -261,6 +272,8 @@ public sealed class CsvLog : Callback {
 }
 
 /// <summary>Removes more and more small weights during training, until the wanted share is gone.</summary>
+/// <remarks>Use it to find out how many weights a model really needs. The file only becomes smaller after compressing it. To save memory and time, use <c>Quantize</c>. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="PruneGradually" /></example>
 public sealed class PruneGradually : Callback {
     private readonly float sparsity;
     private readonly int interval;

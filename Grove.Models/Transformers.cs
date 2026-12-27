@@ -53,6 +53,8 @@ public sealed record TransformerOptions {
 }
 
 /// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
+/// <remarks>Use it to train a small language model of your own. To use a published one, see <c>LanguageModel</c>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Gpt" /></example>
 public sealed class Gpt : Module {
     private readonly Parameter table;
     private readonly Parameter output;
@@ -123,6 +125,8 @@ public sealed class Gpt : Module {
 }
 
 /// <summary>Model that sees the whole text at once. Train it to guess hidden tokens, then use its vectors for other tasks.</summary>
+/// <remarks>Use it to understand texts, for classes or search. To write texts, use <see cref="Gpt"/>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="TextClassifier" /></example>
 public sealed class Bert : Module {
     private readonly int paddingId;
     private readonly int maxLength;
@@ -181,6 +185,8 @@ public sealed class Bert : Module {
 }
 
 /// <summary>Puts a whole text into a class, using the average of its token vectors.</summary>
+/// <remarks>Use it to sort texts by topic or mood. With few examples, start from the network of a published <c>TextEncoder</c>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="TextClassifier" /></example>
 public sealed class TextClassifier : Module {
     private readonly Bert encoder;
     private readonly Dropout dropout;
@@ -203,6 +209,8 @@ public sealed class TextClassifier : Module {
 }
 
 /// <summary>Image classifier that treats square patches as tokens. All images must have the same size.</summary>
+/// <remarks>Needs very many images if it starts from nothing. For your own photos, use <c>Pretrained.VitTiny</c> or a CNN. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="VisionTransformer" /></example>
 public sealed class VisionTransformer : Module {
     private readonly PatchEmbedding patches;
     private readonly PositionalEmbedding positions;
@@ -237,6 +245,8 @@ public sealed class VisionTransformer : Module {
 }
 
 /// <summary>Turns one sequence into another, for example a translation.</summary>
+/// <remarks>Use it if a whole input becomes a whole output, such as a translation or a date in another format. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Seq2Seq" /></example>
 public sealed class Seq2Seq : Module {
     private readonly int sourceLength;
     private readonly int paddingId;

@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Blends random pairs of samples and their labels. Pass Apply to the loader as batch transform.</summary>
+/// <remarks>Use it if a network for images is much better on the training data than on new data. <see cref="CutMix"/> is the other common choice. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="MixUp" /></example>
 /// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
 /// <param name="Alpha">Small values keep one of the two samples dominant.</param>
 public sealed record MixUp(int ClassCount, float Alpha = 0.2f) {
@@ -23,6 +25,8 @@ public sealed record MixUp(int ClassCount, float Alpha = 0.2f) {
 }
 
 /// <summary>Pastes a rectangle of one image into another and mixes the labels by area. Pass Apply to the loader as batch transform.</summary>
+/// <remarks>Use it like <see cref="MixUp"/>, if a network for images is much better on the training data than on new data. The pieces stay natural pictures. It replaces <c>MixUp</c> in the example. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="MixUp" /></example>
 /// <param name="ClassCount">Number of classes. Targets become one share per class, for a soft cross-entropy.</param>
 /// <param name="Alpha">1 makes every rectangle size equally likely.</param>
 public sealed record CutMix(int ClassCount, float Alpha = 1) {

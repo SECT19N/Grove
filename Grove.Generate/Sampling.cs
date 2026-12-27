@@ -1,6 +1,8 @@
 namespace Grove.Generate;
 
 /// <summary>Picking the next token from logits.</summary>
+/// <remarks>Use it if you write your own loop. <see cref="Generator"/> does all of it. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="Sampling" /></example>
 public static class Sampling {
     /// <summary>Temperature, then top-k, then top-p on what is left. Temperature 0 is greedy.</summary>
     /// <param name="logits">Score of each token.</param>

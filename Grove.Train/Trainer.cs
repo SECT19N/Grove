@@ -10,6 +10,8 @@ using Grove.Optim;
 namespace Grove.Train;
 
 /// <summary>Settings of a training run.</summary>
+/// <remarks>Start with <c>Epochs</c> and <c>Metrics</c>. Add <c>ClipNorm</c> if the loss jumps, and a checkpoint if a run takes longer than you want to repeat. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="TrainingOptions" /></example>
 public sealed record TrainingOptions {
     /// <summary>Passes over the training data.</summary>
     public int Epochs { get; init; } = 10;
@@ -78,6 +80,8 @@ public sealed record TestResult(double Loss, IReadOnlyDictionary<string, double>
 }
 
 /// <summary>Trains a model on batches.</summary>
+/// <remarks>Use it if you want metrics, checkpoints, reports or a schedule. For a first try, <c>model.Fit(...)</c> from <see cref="QuickTraining"/> is shorter. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Trainer" /></example>
 public sealed class Trainer {
     private readonly Loss loss;
     private readonly TrainingOptions options;

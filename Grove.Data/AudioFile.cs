@@ -1,6 +1,8 @@
 namespace Grove.Data;
 
 /// <summary>Reads sound files. The format is found from the content, not from the name. Samples run from -1 to 1.</summary>
+/// <remarks>Use it for single sounds. For a folder of training sounds, use <see cref="AudioFolder"/>. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LogMel" /></example>
 public static class AudioFile {
     /// <summary>Endings of the files that can be read.</summary>
     internal static readonly string[] Extensions = [".wav", ".flac"];

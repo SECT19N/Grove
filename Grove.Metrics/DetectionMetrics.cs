@@ -59,6 +59,7 @@ public static class DetectionOutput {
 }
 
 /// <summary>Mean average precision of a detector, the usual score for finding objects. It counts both missed objects and wrong boxes.</summary>
+/// <remarks>Use <c>AtHalf</c> if finding objects is enough, and <c>Strict</c> if the boxes must fit exactly. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 public sealed class DetectionPrecision : Metric {
     private readonly float[] overlaps;
     private readonly List<Detection> found = [];

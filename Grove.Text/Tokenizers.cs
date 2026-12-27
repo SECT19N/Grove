@@ -27,6 +27,8 @@ public interface ITokenizer {
 }
 
 /// <summary>One token per character. Needs no training and suits small experiments.</summary>
+/// <remarks>Use it for first experiments and very small texts. Models then need many more steps per word. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="CharacterTokenizer" /></example>
 public sealed class CharacterTokenizer : ITokenizer {
     /// <summary>Creates the tokenizer.</summary>
     /// <param name="vocabulary">Known characters.</param>
@@ -57,6 +59,8 @@ public sealed class CharacterTokenizer : ITokenizer {
 }
 
 /// <summary>One token per word. Punctuation is separate, and the original spacing is lost.</summary>
+/// <remarks>Use it to sort texts into classes. New words become "unknown", so it does not suit writing. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="WordTokenizer" /></example>
 public sealed class WordTokenizer : ITokenizer {
     private readonly bool lowercase;
 
@@ -94,6 +98,7 @@ public sealed class WordTokenizer : ITokenizer {
 }
 
 /// <summary>The tokenizer of BERT. Words are split into the longest known pieces, and pieces inside a word start with ##.</summary>
+/// <remarks>Use it to train a <c>Bert</c> of your own. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
 public sealed class WordPieceTokenizer : ITokenizer {
     /// <summary>Longer words become unknown, as in BERT.</summary>
     const int LongestWord = 100;

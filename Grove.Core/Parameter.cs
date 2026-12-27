@@ -1,6 +1,7 @@
 namespace Grove.Core;
 
 /// <summary>A weight tensor together with its gradient.</summary>
+/// <remarks>You get one from <c>AddParameter</c> when you write a layer of your own, and pass them to an optimizer when you write your own training loop. Otherwise the layers and the trainer handle them. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Parameter {
     private Tensor value = null!;
     private PackedWeights? packed;

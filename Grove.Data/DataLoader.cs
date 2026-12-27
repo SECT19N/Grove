@@ -4,6 +4,8 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Ways to turn a list of samples into one batch.</summary>
+/// <remarks>The loader stacks samples of the same shape by itself. Use <c>Pad</c> for texts and sounds of different lengths, and <c>Boxes</c> for detection.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Collate" /></example>
 public static class Collate {
     /// <summary>Puts samples of equal shape on top of each other.</summary>
     /// <param name="samples">Samples of the batch.</param>
@@ -49,6 +51,8 @@ public static class Collate {
 }
 
 /// <summary>Cuts a dataset into batches. Loop over it once per epoch.</summary>
+/// <remarks>Use it whenever you train on more than one batch. Shuffle the training data, but not the validation data. For photos, set <c>workers</c> so that several files are read at once. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="DataLoader" /></example>
 public sealed class DataLoader : IEnumerable<Sample> {
     private readonly IDataset<Sample> dataset;
     private readonly int batchSize;

@@ -32,9 +32,13 @@ public sealed record SiglipOptions {
 }
 
 /// <summary>Tells how well texts describe images, without training on your classes. One part turns images into vectors and another does the same for texts. Vectors that fit together point the same way.</summary>
-/// <remarks>The inputs are "images", [images, 3, height, width] with values from 0 to 1, and "texts", token ids shaped [texts, length].
+/// <remarks>
+/// <para>Use it to sort or search photos by descriptions, without training.</para>
+/// <para>The inputs are "images", [images, 3, height, width] with values from 0 to 1, and "texts", token ids shaped [texts, length].
 /// The outputs are "scores", [images, texts], and the vectors as "images" and "texts". The sigmoid of a score is the chance that the two belong together.
-/// The parts are called "vision" and "text", so <see cref="Compression.Quantize(Module, Func{string, NumberType})"/> can treat them differently.</remarks>
+/// The parts are called "vision" and "text", so <see cref="Compression.Quantize(Module, Func{string, NumberType})"/> can treat them differently. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="Siglip" /></example>
 public sealed class Siglip : MultiModule {
     const float Epsilon = 1e-6f;
     private readonly VisionPart vision;

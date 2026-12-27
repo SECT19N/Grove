@@ -33,6 +33,8 @@ public sealed class SearchSettings {
 }
 
 /// <summary>The settings to choose from.</summary>
+/// <remarks>Use <c>logarithmic: true</c> for values such as learning rates, where 0.001 and 0.01 are as far apart as 0.01 and 0.1. <c>Random</c> usually finds more than <c>Grid</c> in the same time. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="SettingsSearch" /></example>
 public sealed class SearchSpace {
     private readonly List<(string Name, Func<Random, object> Draw, Func<int, object[]> Steps)> parts = [];
 
@@ -149,6 +151,8 @@ public sealed record SearchResult(IReadOnlyList<SearchTrial> Trials, string? Met
 }
 
 /// <summary>Tries many settings and compares the results.</summary>
+/// <remarks>Use it when the model works and you want the last percent. Better data usually helps more. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="SettingsSearch" /></example>
 public static class SettingsSearch {
     /// <summary>Other runs that are needed before a run can be called weak.</summary>
     const int FewestRivals = 3;

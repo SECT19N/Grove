@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Nn;
 
 /// <summary>A model with several named inputs or outputs, such as a photo and a table row that lead to a price and a class.</summary>
+/// <remarks>Use it if a model sees several things, such as a photo and a table row, or gives several answers. Combine it with <see cref="MultiLoss"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MultiModule" /></example>
 public abstract class MultiModule : Module {
     private Dictionary<string, int[]>? inputShapes;
 
@@ -36,6 +38,8 @@ public abstract class MultiModule : Module {
 }
 
 /// <summary>Adds up one loss for each output of a <see cref="MultiModule"/>.</summary>
+/// <remarks>Use it with a <see cref="MultiModule"/>. Choose the weights so that no part is much larger than the others. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="MultiLoss" /></example>
 public sealed class MultiLoss : Loss {
     private readonly (string Output, Loss Loss, float Weight)[] parts;
 

@@ -11,6 +11,8 @@ namespace Grove.IO;
 public sealed record WeightSource(int[] Shape, Func<Tensor> Read);
 
 /// <summary>Loads weights that another program saved under its own names.</summary>
+/// <remarks>Use it for published weights of an architecture that you rebuilt. For files from PyTorch, set <c>outputsFirst: true</c>. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="WeightMap" /></example>
 public static class WeightMap {
     /// <summary>Loads a safetensors file into a model of the same structure. Nothing changes if the file does not fit.</summary>
     /// <param name="path">File to read.</param>

@@ -6,7 +6,11 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>Photos with boxes around objects. The input of each sample is the photo, and each row of its target is one object: class, left, top, right and bottom in pixels.</summary>
-/// <remarks>Use <see cref="TransformExtensions.OnBoxes"/> to resize and augment, and <see cref="Collate.Boxes"/> to join photos with different numbers of objects.</remarks>
+/// <remarks>
+/// <para>Use it to find objects and where they are. Train a <c>Detector</c> on it.</para>
+/// <para>Use <see cref="TransformExtensions.OnBoxes"/> to resize and augment, and <see cref="Collate.Boxes"/> to join photos with different numbers of objects. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="DetectionDataset" /></example>
 public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
     /// <summary>Numbers per object: its class and its box.</summary>
     public const int ObjectSize = 5;

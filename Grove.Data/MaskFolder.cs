@@ -16,7 +16,11 @@ public enum MaskKind {
 }
 
 /// <summary>Photos and mask images that belong together by name. The input of each sample is the photo, and the target holds one class per pixel, [height, width].</summary>
-/// <remarks>Use <see cref="TransformExtensions.OnMask"/> to resize and augment, so that the mask moves along.</remarks>
+/// <remarks>
+/// <para>Use it for segmentation, where every pixel gets a class. Train a <c>UNet</c> on it.</para>
+/// <para>Use <see cref="TransformExtensions.OnMask"/> to resize and augment, so that the mask moves along. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="MaskFolder" /></example>
 public sealed class MaskFolder : IDataset<Sample>, IVersioned {
     /// <summary>Marks pixels that no loss and no metric looks at.</summary>
     public const int Ignored = -100;

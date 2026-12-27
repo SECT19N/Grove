@@ -12,6 +12,7 @@
   <Project Path="Grove.Data/Grove.Data.csproj" />
   <Project Path="Grove.Diagnostics.Tests/Grove.Diagnostics.Tests.csproj" />
   <Project Path="Grove.Diagnostics/Grove.Diagnostics.csproj" />
+  <Project Path="Grove.Examples.Tests/Grove.Examples.Tests.csproj" />
   <Project Path="Grove.Generate.Tests/Grove.Generate.Tests.csproj" />
   <Project Path="Grove.Generate/Grove.Generate.csproj" />
   <Project Path="Grove.IO.Tests/Grove.IO.Tests.csproj" />

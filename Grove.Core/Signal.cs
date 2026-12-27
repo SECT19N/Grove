@@ -4,6 +4,8 @@ using System.Numerics;
 namespace Grove.Core;
 
 /// <summary>Fourier transforms and mel filters.</summary>
+/// <remarks>Use it to find the frequencies in a signal. To prepare sound for a network, <c>LogMel</c> in Grove.Data does all steps at once. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Signal" /></example>
 public static class Signal {
     /// <summary>Radix-2 FFT. The length must be a power of two.</summary>
     /// <param name="samples">Values to transform.</param>

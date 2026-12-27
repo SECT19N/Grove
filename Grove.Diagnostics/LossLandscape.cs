@@ -4,6 +4,8 @@ using Grove.Nn;
 namespace Grove.Diagnostics;
 
 /// <summary>The loss around the trained weights. Two random directions stand for the many thousand real ones, so it is a picture to compare models with and not a proof.</summary>
+/// <remarks>Use it to compare two trained models, or to explain training. It takes many predictions, so give it one batch and not the whole dataset. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="LossLandscape" /></example>
 /// <param name="Losses">Loss at each point of the grid. The trained weights are in the middle.</param>
 /// <param name="Reach">Distance from the middle to the edge. 1 moves each filter by its own length.</param>
 public sealed record LossLandscape(double[,] Losses, double Reach) {

@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Nn;
 
 /// <summary>Zeros random values during training.</summary>
+/// <remarks>Use it if a model is much better on the training data than on new data. 0.1 to 0.5 is usual. In CNNs, put it only before the last layer. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Dropout" /></example>
 public sealed class Dropout : Module {
     private readonly float probability;
 

@@ -7,6 +7,8 @@ namespace Grove.Optim;
 public delegate double LearningRateSchedule(int step, int totalSteps);
 
 /// <summary>baseRate is the starting learning rate, step the step or epoch. Constant is just baseRate.</summary>
+/// <remarks>A rate that rises for a moment and then falls gives better results than a fixed one. <c>WarmupCosine</c> suits almost everything. Set it as <c>Schedule</c> in <c>TrainingOptions</c>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Schedulers" /></example>
 public static class Schedulers {
     /// <summary>Drops the rate at fixed intervals.</summary>
     /// <param name="baseRate">Starting learning rate.</param>

@@ -4,6 +4,7 @@ using Grove.Models;
 namespace Grove.Generate;
 
 /// <summary>Faster generation: a small draft model proposes tokens and a large one checks them.</summary>
+/// <remarks>Use it if a small and a large model share the same tokens. The result follows the large one, only faster. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
 public static class Speculative {
     /// <summary>A draft model proposes a token and the target model checks it. The output follows the target exactly.</summary>
     /// <param name="proposedToken">Token the draft model chose.</param>

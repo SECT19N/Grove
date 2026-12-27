@@ -29,6 +29,7 @@ public sealed record TreeOptions {
 }
 
 /// <summary>Asks yes-or-no questions about single columns.</summary>
+/// <remarks>Use it if people must be able to follow a decision. <see cref="RandomForest"/> and <see cref="BoostedTrees"/> are more exact. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
 public sealed class DecisionTree : ITableModel {
     private readonly List<Node> nodes = [];
     private readonly TreeOptions options;
@@ -156,6 +157,8 @@ public sealed class DecisionTree : ITableModel {
 }
 
 /// <summary>Average of many trees, each fitted to random rows and columns.</summary>
+/// <remarks>Use it for tables if you want good results without tuning anything. <see cref="BoostedTrees"/> are often a little better. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="RandomForest" /></example>
 public sealed class RandomForest : ITableModel {
     private readonly DecisionTree[] trees;
 
@@ -211,6 +214,8 @@ public sealed record BoostingOptions {
 }
 
 /// <summary>Gradient boosting: each tree repairs the mistakes of the ones before. Often the best choice for tables.</summary>
+/// <remarks>The first thing to try for tables. It needs no scaling. For images, sounds and texts, use networks. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="BoostedTrees" /></example>
 public sealed class BoostedTrees : ITableModel {
     private readonly float[] start;
     private readonly DecisionTree[][] rounds;

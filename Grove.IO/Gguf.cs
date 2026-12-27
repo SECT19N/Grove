@@ -17,6 +17,7 @@ public sealed record GgufTensor(string Name, int[] Shape, string Type) {
 }
 
 /// <summary>Reads GGUF files, the format of llama.cpp for language models. Weights are converted to 32-bit floats one at a time, so large files do not have to fit into memory twice.</summary>
+/// <remarks>Use it to look into a file of llama.cpp. To run its model, use <c>LanguageModel.LoadGguf</c>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
 public sealed class GgufFile : IDisposable {
     const uint Magic = 0x46554747;
     const int LongestText = 1 << 26;

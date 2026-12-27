@@ -19,6 +19,7 @@ public sealed partial class Tensor {
     public Tensor Detach() => OperationTrace.Add("Identity", new Tensor(storage, shape), this);
 
     /// <summary>Computes the gradient of this one-element tensor for every weight that was used. Gradients add up until they are cleared.</summary>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Backward" /></example>
     public void Backward() {
         if (storage.Length is not 1) {
             throw new InvalidOperationException($"Backward needs a one-element tensor, got shape [{string.Join(", ", shape)}].");

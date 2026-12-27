@@ -10,6 +10,8 @@ using Grove.Optim;
 namespace Grove.Train;
 
 /// <summary>Settings of a <see cref="Forecaster"/>.</summary>
+/// <remarks>Set <c>Season</c> to the length of the pattern that repeats: 7 for days with a weekly rhythm, 24 for hours, 12 for months. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Forecaster" /></example>
 public sealed record ForecastOptions {
     /// <summary>Number of values to predict at once.</summary>
     public int Steps { get; init; } = 1;
@@ -50,6 +52,8 @@ public sealed record BacktestResult(double Error, double SeasonalError, double I
 }
 
 /// <summary>Continues series of numbers, such as sales per day. A small network learns how the next values differ from the last season.</summary>
+/// <remarks>Use it for sales, visitors, temperatures and the like. Always run the backtest first: if repeating the last season is as good, do that. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Forecaster" /></example>
 public sealed class Forecaster {
     const string Note = "forecaster";
 

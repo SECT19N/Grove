@@ -14,11 +14,15 @@ public interface IDataset<out T> {
 }
 
 /// <summary>What a model gets and what it should answer. Also used for whole batches, with a batch dimension in front.</summary>
+/// <remarks>Every dataset gives these, and every loss compares a prediction with <c>Target</c>. Class targets are plain numbers: 0, 1, 2 and so on.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="TensorDataset" /></example>
 /// <param name="Input">Model input.</param>
 /// <param name="Target">Wanted output.</param>
 public record Sample(Tensor Input, Tensor Target);
 
 /// <summary>Samples stored in two large tensors.</summary>
+/// <remarks>Use it if all data fits into memory. For files, see <see cref="ImageFolder"/>, <see cref="AudioFolder"/> and <see cref="CsvFile"/>. For any other source, see <see cref="MapDataset{TSource, T}"/>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="TensorDataset" /></example>
 public sealed class TensorDataset : IDataset<Sample> {
     /// <summary>Creates the dataset.</summary>
     /// <param name="inputs">Inputs, [samples, ...].</param>
@@ -76,6 +80,8 @@ public sealed class MultiTensorDataset : IDataset<Sample> {
 }
 
 /// <summary>Items from a list.</summary>
+/// <remarks>Use it to turn a list of anything, such as file names, into a dataset.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="MapDataset" /></example>
 /// <typeparam name="T">Type of one item.</typeparam>
 public sealed class ListDataset<T> : IDataset<T> {
     private readonly IReadOnlyList<T> items;
@@ -92,6 +98,8 @@ public sealed class ListDataset<T> : IDataset<T> {
 }
 
 /// <summary>Another dataset with a function applied to each item when it is loaded.</summary>
+/// <remarks>The easiest way to train on a format that Grove does not know: list the files, and give a function that turns one into a <see cref="Sample"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="MapDataset" /></example>
 /// <typeparam name="TSource">Type of the original items.</typeparam>
 /// <typeparam name="T">Type of the new items.</typeparam>
 public sealed class MapDataset<TSource, T> : IDataset<T> {
@@ -162,6 +170,8 @@ public sealed class ConcatDataset<T> : IDataset<T> {
 }
 
 /// <summary>Ways to divide a dataset.</summary>
+/// <remarks>Always keep some data that the model never sees while learning. Use <c>Stratified</c> if some classes are rare, and <c>KFold</c> if there is little data. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="DatasetSplit" /></example>
 public static class DatasetSplit {
     /// <summary>Divides at random, for example into training, validation and test data.</summary>
     /// <param name="source">Dataset to divide.</param>

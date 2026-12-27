@@ -17,6 +17,8 @@ public enum TextPooling {
 }
 
 /// <summary>A published BERT with its tokenizer. It turns texts into vectors, and texts with a similar meaning get similar vectors.</summary>
+/// <remarks>Use it to search by meaning, to find duplicates, and as a start for sorting texts. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoder" /></example>
 public sealed class TextEncoder {
     const string Start = "[CLS]", End = "[SEP]", Padding = "[PAD]";
 

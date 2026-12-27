@@ -21,6 +21,7 @@ Tensor scores = loaded.Predict(images);
 ## Guides
 
 - [Getting started](guides/getting-started.md): setup, all samples, projects and limits
+- [What should I use?](guides/choosing.md): the right model, loss and score for your task
 - [Images](guides/images.md): classes, pretrained networks, segmentation and detection
 - [Sound and speech](guides/sound.md): sorting sounds, reading speech, Whisper
 - [Language models and texts](guides/language.md): chat models, fine-tuning, search by meaning, SigLIP

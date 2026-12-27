@@ -19,6 +19,8 @@ public sealed record Series(string Name, IReadOnlyList<double> X, IReadOnlyList<
 }
 
 /// <summary>A chart as an SVG picture. Browsers, editors and office programs can show the saved file. It fits light and dark pages.</summary>
+/// <remarks>Use it for your own numbers. <see cref="HtmlReport"/> already draws those of a training run. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Chart" /></example>
 public sealed class Chart {
     const int Width = 640, Height = 320, Left = 62, Right = 62, Top = 58, Bottom = 44;
     const int MostSeries = 8;

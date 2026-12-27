@@ -85,6 +85,8 @@ public static class TransformExtensions {
 }
 
 /// <summary>Runs any function as a transform.</summary>
+/// <remarks>Use it for a change that Grove does not have. For the usual ones, see <see cref="RandomHorizontalFlip"/>, <see cref="ColorJitter"/> and <see cref="RandomResizedCrop"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="FunctionTransform" /></example>
 public sealed class FunctionTransform : ITransform {
     private readonly Func<Tensor, Random, Tensor> function;
 
@@ -97,6 +99,8 @@ public sealed class FunctionTransform : ITransform {
 }
 
 /// <summary>Runs transforms one after another.</summary>
+/// <remarks>Use it to change training images a little differently in every epoch, so that the model learns from more variety. Do not change validation images at random, only resize them. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Compose" /></example>
 public sealed class Compose : ITransform {
     /// <summary>Creates the pipeline.</summary>
     /// <param name="steps">Transforms in order.</param>
@@ -143,6 +147,8 @@ public sealed class OneOf : ITransform {
 }
 
 /// <summary>Changes the size.</summary>
+/// <remarks>Use it for validation and prediction, and wherever all images must have one size. It changes the proportions. <see cref="ResizeShortSide"/> keeps them. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFolder" /></example>
 /// <param name="Height">New height.</param>
 /// <param name="Width">New width.</param>
 public sealed record Resize(int Height, int Width) : IGeometricTransform {
@@ -195,6 +201,8 @@ public sealed record RandomCrop(int Height, int Width, int Border = 0) : IGeomet
 }
 
 /// <summary>Cuts out a part of random size and proportions and stretches it to a fixed size.</summary>
+/// <remarks>The most useful single augmentation for photos. Raise <c>SmallestShare</c> if objects are small or lie at the edge. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Compose" /></example>
 /// <param name="Height">New height.</param>
 /// <param name="Width">New width.</param>
 /// <param name="SmallestShare">Smallest part of the image area to use.</param>
@@ -216,6 +224,8 @@ public sealed record RandomResizedCrop(int Height, int Width, float SmallestShar
 }
 
 /// <summary>Mirrors left and right.</summary>
+/// <remarks>Good for most photos. Do not use it if left and right matter, as in texts, digits or traffic signs. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Compose" /></example>
 /// <param name="Probability">Chance of doing it.</param>
 public sealed record RandomHorizontalFlip(float Probability = 0.5f) : IGeometricTransform {
     /// <inheritdoc/>
@@ -224,6 +234,7 @@ public sealed record RandomHorizontalFlip(float Probability = 0.5f) : IGeometric
 }
 
 /// <summary>Mirrors top and bottom.</summary>
+/// <remarks>Good for pictures without a natural top, such as satellite and microscope images. Photos of daily life are rarely upside down. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <param name="Probability">Chance of doing it.</param>
 public sealed record RandomVerticalFlip(float Probability = 0.5f) : IGeometricTransform {
     /// <inheritdoc/>
@@ -260,6 +271,7 @@ public sealed record RandomPerspective(float Strength = 0.5f, float Probability 
 }
 
 /// <summary>Bends the image like rubber. Boxes cannot follow it, but masks can.</summary>
+/// <remarks>Use it for tissue, handwriting and other soft shapes. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <param name="Strength">Typical move in pixels.</param>
 /// <param name="Smoothness">Larger values bend in wider waves.</param>
 public sealed record ElasticDeform(float Strength = 3, float Smoothness = 5) : ITransform {
@@ -287,6 +299,8 @@ public sealed record Normalize(float[] Mean, float[] StandardDeviation) : ITrans
 }
 
 /// <summary>Changes brightness, contrast, saturation and hue by random amounts.</summary>
+/// <remarks>Use it if light and cameras differ. Do not change the hue if color decides the class. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Compose" /></example>
 /// <param name="Brightness">Largest change: 0.4 means a factor of 0.6 to 1.4.</param>
 /// <param name="Contrast">Largest change of the contrast factor.</param>
 /// <param name="Saturation">Largest change of the saturation factor. Needs a color image.</param>
@@ -338,6 +352,7 @@ public sealed record Cutout(int Size, int Holes = 1) : ITransform {
 }
 
 /// <summary>Empties a rectangle of random size and proportions.</summary>
+/// <remarks>Use it if objects are often partly hidden. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <param name="Probability">Chance of doing it.</param>
 /// <param name="SmallestShare">Smallest erased part of the image area.</param>
 /// <param name="LargestShare">Largest erased part of the image area.</param>
@@ -356,6 +371,7 @@ public sealed record RandomErasing(float Probability = 0.5f, float SmallestShare
 }
 
 /// <summary>Applies a few random changes of the same strength.</summary>
+/// <remarks>Use it if you want to control the strength. <see cref="TrivialAugment"/> needs no settings. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <param name="Count">Changes per image.</param>
 /// <param name="Strength">From 0 for no change to 1 for the strongest.</param>
 public sealed record RandAugment(int Count = 2, float Strength = 0.3f) : ITransform {
@@ -393,6 +409,7 @@ public sealed record RandAugment(int Count = 2, float Strength = 0.3f) : ITransf
 }
 
 /// <summary>Applies one random change of random strength. It has nothing to tune.</summary>
+/// <remarks>A good first choice if you do not want to pick augmentations by hand. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 public sealed record TrivialAugment : ITransform {
     /// <inheritdoc/>
     public Tensor Apply(Tensor input, Random random) => RandAugment.ApplyRandomChange(input, random.NextSingle(), random);

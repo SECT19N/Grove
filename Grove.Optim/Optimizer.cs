@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Optim;
 
 /// <summary>Updates weights from their gradients and keeps its own state for each weight.</summary>
+/// <remarks><c>Trainer</c> calls it for you. Write the loop yourself only for unusual training, such as two networks that compete. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Optimizer" /></example>
 public abstract class Optimizer {
     private readonly Dictionary<Parameter, Slot> slots = [];
     private readonly Dictionary<Parameter, (float RateScale, float? WeightDecay)> groups = [];
@@ -39,6 +41,7 @@ public abstract class Optimizer {
     }
 
     /// <summary>Gives some weights their own settings, for example no weight decay for biases or a small step for pretrained layers.</summary>
+    /// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Optimizer.SetGroup" /></example>
     /// <param name="parameters">Weights to treat differently.</param>
     /// <param name="rateScale">Multiplier on the learning rate, so schedules still work.</param>
     /// <param name="weightDecay">Own weight decay, or null for the usual one.</param>
@@ -167,6 +170,7 @@ public abstract class Optimizer {
 }
 
 /// <summary>Gradient descent, with optional momentum.</summary>
+/// <remarks>Use it with momentum 0.9 for CNNs if there is time to tune the rate. It can beat <see cref="AdamW"/>, but forgives less. Rates around 0.1 are usual. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Sgd : Optimizer {
     private readonly float momentum;
     private readonly bool nesterov;
@@ -215,6 +219,7 @@ public sealed class Adagrad : Optimizer {
 }
 
 /// <summary>Scales each step by a running average of squared gradients.</summary>
+/// <remarks>Use it to repeat older results, often for recurrent networks and reinforcement learning. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class RmsProp : Optimizer {
     private readonly float decay;
     private readonly float epsilon;
@@ -234,6 +239,7 @@ public sealed class RmsProp : Optimizer {
 }
 
 /// <summary>Adam. Weight decay is added to the gradient.</summary>
+/// <remarks>Use <see cref="AdamW"/> instead, unless you want to repeat an older result. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Adam : Optimizer {
     private readonly float beta1;
     private readonly float beta2;
@@ -263,6 +269,8 @@ public sealed class Adam : Optimizer {
 }
 
 /// <summary>Adam with weight decay applied apart from the gradient.</summary>
+/// <remarks>The first choice for almost everything. Try rates from 0.0001 to 0.01, and much smaller ones for pretrained models. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Optimizer" /></example>
 public sealed class AdamW : Optimizer {
     private readonly float beta1;
     private readonly float beta2;
@@ -292,6 +300,7 @@ public sealed class AdamW : Optimizer {
 }
 
 /// <summary>Steps by the sign of a momentum.</summary>
+/// <remarks>Use it to save memory, because it keeps one value per weight instead of two. It needs a rate 3 to 10 times smaller than <see cref="AdamW"/>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Lion : Optimizer {
     private readonly float beta1;
     private readonly float beta2;
@@ -317,6 +326,7 @@ public sealed class Lion : Optimizer {
 }
 
 /// <summary>Adam with a trust ratio for each weight tensor, for large batches.</summary>
+/// <remarks>Use it for very large batches of thousands of samples. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Lamb : Optimizer {
     private readonly float beta1;
     private readonly float beta2;
@@ -345,6 +355,7 @@ public sealed class Lamb : Optimizer {
 }
 
 /// <summary>Keeps one statistic per row and column, which saves memory.</summary>
+/// <remarks>Use it if the memory is too small for <see cref="AdamW"/>. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Adafactor : Optimizer {
     private readonly float clipThreshold;
     private readonly bool automaticRate;
@@ -368,6 +379,7 @@ public sealed class Adafactor : Optimizer {
 }
 
 /// <summary>Makes matrix updates orthogonal. Vectors use Adam.</summary>
+/// <remarks>Use it for the large matrices of transformers. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Muon : Optimizer {
     private readonly float momentum;
 
@@ -477,6 +489,7 @@ public sealed class RAdam : Optimizer {
 }
 
 /// <summary>Adam that stores its moments in 8 bits.</summary>
+/// <remarks>Use it if the memory is too small for <see cref="AdamW"/> and you want nearly the same results. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class EightBitAdam : Optimizer {
     private readonly float beta1;
     private readonly float beta2;
@@ -500,6 +513,7 @@ public sealed class EightBitAdam : Optimizer {
 }
 
 /// <summary>Limited-memory quasi-Newton steps, kept separately for each weight tensor, without a line search.</summary>
+/// <remarks>Use it for small problems where all data is one batch. It does not suit noisy small batches. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 public sealed class Lbfgs : Optimizer {
     private readonly int historySize;
 

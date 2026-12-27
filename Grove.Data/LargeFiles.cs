@@ -6,6 +6,8 @@ using Microsoft.Win32.SafeHandles;
 namespace Grove.Data;
 
 /// <summary>Lines of a text file that may be larger than the memory. Only the place of each line is remembered. The file must be UTF-8. Blank lines are left out.</summary>
+/// <remarks>Use it to train on a large file with one text per line.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="TextFile" /></example>
 public sealed class TextFile : IDataset<string>, IDisposable {
     private readonly RowIndex rows;
 
@@ -24,6 +26,8 @@ public sealed class TextFile : IDataset<string>, IDisposable {
 }
 
 /// <summary>Rows of a CSV or TSV file that may be larger than the memory. For files that fit, <see cref="CsvTable"/> offers more. The file must be UTF-8.</summary>
+/// <remarks>Use it for tables that are too large for the memory. For all others, <see cref="CsvTable"/> can do more. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="CsvFile" /></example>
 public sealed class CsvFile : IDataset<string[]>, IDisposable {
     private readonly RowIndex rows;
     private readonly char separator;

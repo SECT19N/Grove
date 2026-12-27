@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Random sampling.</summary>
+/// <remarks>Use it to draw from chances. For tensors full of random numbers, use <c>Tensor.Randn</c> or <c>Tensor.Rand</c>.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="RandomOps" /></example>
 public static class RandomOps {
     /// <summary>Box-Muller turns two uniforms into a normal.</summary>
     /// <param name="random">Random number source.</param>

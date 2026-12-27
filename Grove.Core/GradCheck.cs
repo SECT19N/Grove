@@ -1,6 +1,7 @@
 namespace Grove.Core;
 
 /// <summary>Central difference per element. Run real checks in double precision.</summary>
+/// <remarks>Use it in tests of an operation whose gradient you wrote by hand. Gradients of code made from tensor operations need no check.</remarks>
 public static class GradCheck {
     /// <summary>Largest relative error between an analytic and a numeric gradient.</summary>
     /// <param name="function">Function that returns the loss for an input.</param>

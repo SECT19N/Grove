@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Models;
 
 /// <summary>Finds unusual rows without being told what is normal. Random cuts through the table separate an unusual row from all others sooner.</summary>
+/// <remarks>Use it to find broken machines, fraud or wrong entries if nobody has marked them. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="IsolationForest" /></example>
 public sealed class IsolationForest {
     const double EulerConstant = 0.5772156649;
 

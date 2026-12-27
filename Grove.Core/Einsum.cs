@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Sums of products written with index letters, such as "bij,bjk->bik".</summary>
+/// <remarks>Use it when a product over several dimensions would need many calls of <c>Permute</c>, <c>Reshape</c> and <c>MatMul</c>. For a plain matrix product, <c>MatMul</c> is easier to read.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Einsum" /></example>
 public static class Einsum {
     /// <summary>Evaluates a pattern. Letters missing from the output are summed over.</summary>
     /// <param name="pattern">Letters of each input separated by commas, then "->" and the letters of the output.</param>

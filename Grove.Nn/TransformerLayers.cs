@@ -20,6 +20,8 @@ public sealed class ContextCache {
 }
 
 /// <summary>Attention with several heads over [batch, time, features]. With one input it attends to itself.</summary>
+/// <remarks>Use it in blocks of your own. For a complete block with norm and dense layers, use <see cref="TransformerEncoderLayer"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MultiHeadAttention" /></example>
 public sealed class MultiHeadAttention : Module {
     private readonly int features;
     private readonly int heads;
@@ -228,6 +230,8 @@ public sealed class SwiGlu : Module {
 }
 
 /// <summary>Self-attention followed by a feed-forward block, usually with a norm before each. Causal layers make a GPT, others a BERT or ViT.</summary>
+/// <remarks>Use it for texts, long series and image patches if there is enough data or a pretrained model. It does not know the order of its input, so add <see cref="SinusoidalEncoding"/> or <see cref="PositionalEmbedding"/> before it. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="TransformerEncoderLayer" /></example>
 public sealed class TransformerEncoderLayer : Module {
     private readonly MultiHeadAttention attention;
     private readonly Module feedForward;

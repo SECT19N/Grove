@@ -55,7 +55,11 @@ public sealed record ColumnPlan(string Name, ColumnKind Kind, string Reason = ""
                                 IReadOnlyList<string>? Categories = null, bool HasOther = false);
 
 /// <summary>Turns raw tables into numbers for a model. It finds out what each column holds, fills gaps, and takes dates apart. Fit it on training rows only, then use it for all rows.</summary>
-/// <remarks>Numbers and dates are filled with the median and brought to the same size. Each category gets an input of its own, and a category that was never seen gives zeros.</remarks>
+/// <remarks>
+/// <para>Networks need numbers without gaps, and real tables are not like that. Fit it on the training rows only, and use the same preparation for every later row. <c>TableModel</c> keeps the two together.</para>
+/// <para>Numbers and dates are filled with the median and brought to the same size. Each category gets an input of its own, and a category that was never seen gives zeros. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="TablePreparation" /></example>
 public sealed class TablePreparation {
     const string Missing = "(missing)", Other = "(other)";
     static readonly string[] UsualDates = ["yyyy-MM-dd", "yyyy/MM/dd", "dd.MM.yyyy", "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ssZ", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", "dd.MM.yyyy HH:mm"];

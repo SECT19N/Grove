@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Nn;
 
 /// <summary>Makes trained models smaller by storing their weights in other number types.</summary>
+/// <remarks>Use it after training, to save memory and often time. <c>Int8</c> is the safe choice. Always measure the result on test data again. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Compression" /></example>
 public static class Compression {
     /// <summary>Stores each chosen weight in the type you name for it. The model can then no longer be trained, except for adapters and the weights that stay 32-bit floats.</summary>
     /// <param name="model">Trained model. A new model must be built or loaded first.</param>

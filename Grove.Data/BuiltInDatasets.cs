@@ -50,6 +50,8 @@ public class LabelledImages : IDataset<Sample> {
 }
 
 /// <summary>Well-known datasets. They use the network only when asked to download.</summary>
+/// <remarks>Use them to try out a model or to compare results with others. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="BuiltInDatasets" /></example>
 public static class BuiltInDatasets {
     static readonly string[] Digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     static readonly string[] Clothes = ["T-shirt", "Trouser", "Pullover", "Dress", "Coat", "Sandal", "Shirt", "Sneaker", "Bag", "Ankle boot"];
@@ -136,6 +138,8 @@ public static class BuiltInDatasets {
 }
 
 /// <summary>Made-up data for trying out models.</summary>
+/// <remarks>Use it for quick experiments and tests, when you do not want to download anything. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="DatasetSplit" /></example>
 public static class SyntheticData {
     /// <summary>Two-dimensional points on spiral arms, one class per arm.</summary>
     /// <param name="random">Random number source.</param>

@@ -29,6 +29,7 @@ dotnet run -c Release --project Grove.Benchmarks
 - **No third-party packages in the library.** Only the test projects use some, for xUnit.
 - Follow `.editorconfig`: braces on the same line and around every body, and written-out types instead of `var`.
 - Document public types and members with XML comments.
+- Say in the `<remarks>` of a new public type when to use it and when not. Put its example into `Grove.Examples.Tests`, where it is tested, and link it with `<example><code source="..." region="..." /></example>`.
 - Add tests for new behaviour, and a test that fails without the fix for bugs.
 - Update the guides in `docs/guides` when something changes for users. To see the site, run `dotnet tool restore` once and then `dotnet docfx docs/docfx.json --serve`.
 - Do not commit datasets, model weights or build output.

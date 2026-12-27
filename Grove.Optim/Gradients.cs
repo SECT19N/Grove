@@ -3,6 +3,8 @@ using Grove.Core;
 namespace Grove.Optim;
 
 /// <summary>Gradient processing.</summary>
+/// <remarks>Use it in your own training loop. With a <c>Trainer</c>, set <c>ClipNorm</c> in its options. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Gradients" /></example>
 public static class Gradients {
     /// <summary>Scales all gradients so their joint norm is at most maxNorm. Returns the norm before clipping.</summary>
     /// <param name="parameters">Parameters whose gradients are used.</param>

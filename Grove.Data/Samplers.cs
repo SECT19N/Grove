@@ -44,6 +44,8 @@ public sealed class RandomSampler : ISampler {
 }
 
 /// <summary>Draws items in proportion to a weight, with repeats. Large weights for rare classes balance a dataset.</summary>
+/// <remarks>Use it if a class is so rare that the model hardly sees it. Giving the class more weight in the loss is the other way. Do not use it for validation data. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="WeightedSampler" /></example>
 public sealed class WeightedSampler : ISampler {
     private readonly double[] runningSum;
 
@@ -91,6 +93,7 @@ public sealed class WeightedSampler : ISampler {
 }
 
 /// <summary>A random order in which every stretch has about the same mix of classes as the whole dataset.</summary>
+/// <remarks>Use it for small batches of data with rare classes, so that no batch misses a class.</remarks>
 public sealed class StratifiedSampler : ISampler {
     private readonly int[] labels;
 
@@ -116,6 +119,8 @@ public sealed class StratifiedSampler : ISampler {
 }
 
 /// <summary>Puts items of similar length into the same batch, so little padding is needed.</summary>
+/// <remarks>Use it with <c>Collate.Pad</c> for texts of very different lengths. Less filling means faster training.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LengthBucketSampler" /></example>
 public sealed class LengthBucketSampler : ISampler {
     private readonly int[] lengths;
     private readonly int batchSize;

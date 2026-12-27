@@ -7,8 +7,12 @@ using Grove.Optim;
 namespace Grove.Train;
 
 /// <summary>Training in one line, with settings that work well for most models. Use <see cref="Trainer"/> for everything beyond that.</summary>
-/// <remarks>Without an optimizer, it is <see cref="AdamW"/> with a rate of 0.001. The rate rises during the first 5 percent of the updates and then falls slowly to 0.
-/// With <see cref="CrossEntropyLoss"/> and without metrics, the accuracy is reported, also for each such output in a <see cref="MultiLoss"/>.</remarks>
+/// <remarks>
+/// <para>The shortest way to a trained model. Change to a <see cref="Trainer"/> when you need checkpoints or more control.</para>
+/// <para>Without an optimizer, it is <see cref="AdamW"/> with a rate of 0.001. The rate rises during the first 5 percent of the updates and then falls slowly to 0.
+/// With <see cref="CrossEntropyLoss"/> and without metrics, the accuracy is reported, also for each such output in a <see cref="MultiLoss"/>. More in the <see href="https://sect19n.github.io/Grove/guides/getting-started.html">guide</see>.</para>
+/// </remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="QuickTraining" /></example>
 public static class QuickTraining {
     const int UsualBatch = 32;
 

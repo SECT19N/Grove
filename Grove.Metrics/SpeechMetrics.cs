@@ -1,6 +1,8 @@
 namespace Grove.Metrics;
 
 /// <summary>Scores for speech recognition and synthesis.</summary>
+/// <remarks>Use <c>Wer</c> to compare speech recognition. 0 is perfect, and it can be above 1. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="SpeechMetrics" /></example>
 public static class SpeechMetrics {
     /// <summary>Edit distance.</summary>
     /// <param name="source">Sequence to change.</param>

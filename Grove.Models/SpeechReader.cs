@@ -4,8 +4,11 @@ using Grove.Nn;
 namespace Grove.Models;
 
 /// <summary>Turns speech into letters. Convolutions look at short sounds, and two recurrent layers read the whole recording from both ends.</summary>
-/// <remarks>Input is [batch, times, bands], as LogMel(..., TimeFirst: true) and Collate.Pad make it. Train it with <see cref="CtcLoss"/>, which needs no information about when each letter is spoken, and read the output with LetterReader.
-/// Rows of zeros at the end of a recording count as filling, so a recording gives the same letters alone and in a batch with longer ones.</remarks>
+/// <remarks>
+/// <para>Use it to train your own small speech recognition for a few words. For normal speech, use <c>SpeechToText</c>.</para>
+/// <para>Input is [batch, times, bands], as LogMel(..., TimeFirst: true) and Collate.Pad make it. Train it with <see cref="CtcLoss"/>, which needs no information about when each letter is spoken, and read the output with LetterReader.
+/// Rows of zeros at the end of a recording count as filling, so a recording gives the same letters alone and in a batch with longer ones. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</para>
+/// </remarks>
 public sealed class SpeechReader : Module {
     /// <summary>Logarithm of a chance that is practically 0.</summary>
     const float Never = -30;

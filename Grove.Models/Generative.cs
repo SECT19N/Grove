@@ -5,6 +5,8 @@ using Grove.Optim;
 namespace Grove.Models;
 
 /// <summary>Two networks that compete: the generator makes samples from random codes, and the discriminator tells them from real ones.</summary>
+/// <remarks>Makes sharp samples very quickly, but training easily gets out of balance. <see cref="Diffusion"/> is easier to train. More in the <see href="https://sect19n.github.io/Grove/guides/drawing-images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Gan" /></example>
 public sealed class Gan : Module {
     private readonly int codeSize;
 
@@ -94,6 +96,8 @@ public sealed class TimeConditioned : Module {
 }
 
 /// <summary>Diffusion model: it learns to remove noise, and makes new samples by starting from pure noise.</summary>
+/// <remarks>The first choice for making new images. Drawing takes many steps, so it is slower than a <see cref="Gan"/>. More in the <see href="https://sect19n.github.io/Grove/guides/drawing-images.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Diffusion" /></example>
 public sealed class Diffusion {
     private readonly Func<Tensor, Tensor, Tensor> model;
     private readonly double[] alphaBar;

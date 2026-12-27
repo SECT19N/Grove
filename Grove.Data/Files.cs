@@ -7,6 +7,8 @@ using Grove.Core;
 namespace Grove.Data;
 
 /// <summary>A table read from a CSV or TSV file.</summary>
+/// <remarks>Use it for tables that fit into memory. To train on raw columns with texts, dates and gaps, continue with <see cref="TablePreparation"/>. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="CsvTable" /></example>
 public sealed class CsvTable {
     private readonly List<string[]> rows;
 
@@ -205,6 +207,8 @@ public static class LineFiles {
 }
 
 /// <summary>Reads and writes WAV files. Samples run from -1 to 1.</summary>
+/// <remarks>Use it to write sounds. To read them, <see cref="AudioFile"/> also knows FLAC. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LogMel" /></example>
 public static class WavFile {
     /// <summary>Reads a file with whole numbers of 8 to 32 bits or with 32-bit floats.</summary>
     /// <param name="path">File to read.</param>

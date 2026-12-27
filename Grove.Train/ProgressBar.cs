@@ -72,6 +72,8 @@ public static class Show {
 }
 
 /// <summary>Shows a bar that moves with every batch, and leaves one line per epoch. When the output goes to a file, only those lines are written.</summary>
+/// <remarks>Choose what it shows with <c>Parts</c>. For output that goes into a file, <see cref="PrintProgress"/> is enough. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Trainer" /></example>
 public sealed class ProgressBar : Callback {
     const int BarWidth = 24;
 

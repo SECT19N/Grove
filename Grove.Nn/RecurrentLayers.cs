@@ -77,6 +77,7 @@ public abstract class RecurrentLayer : Module {
 }
 
 /// <summary>Plain recurrent layer with a tanh state.</summary>
+/// <remarks>Forgets quickly. Use <see cref="Gru"/> or <see cref="Lstm"/> for real tasks. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Rnn : RecurrentLayer {
     /// <summary>Creates the layer.</summary>
     /// <param name="units">Size of the hidden state.</param>
@@ -90,6 +91,8 @@ public sealed class Rnn : RecurrentLayer {
 }
 
 /// <summary>Long short-term memory layer.</summary>
+/// <remarks>Use it for series and texts if there is little data, or if values arrive one by one. With much data, <see cref="TransformerEncoderLayer"/> usually does better. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Lstm" /></example>
 public sealed class Lstm : RecurrentLayer {
     /// <summary>Creates the layer.</summary>
     /// <param name="units">Size of the hidden state.</param>
@@ -107,6 +110,7 @@ public sealed class Lstm : RecurrentLayer {
 }
 
 /// <summary>Gated recurrent unit layer.</summary>
+/// <remarks>Use it like <see cref="Lstm"/>. It has fewer weights and is often as good. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Gru : RecurrentLayer {
     /// <summary>Creates the layer.</summary>
     /// <param name="units">Size of the hidden state.</param>

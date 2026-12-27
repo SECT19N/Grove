@@ -1,6 +1,8 @@
 namespace Grove.Core;
 
 /// <summary>Math built from tensor operations.</summary>
+/// <remarks>Use it for the spread of columns, the length of vectors, and sums of exponentials that would overflow otherwise.</remarks>
+/// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="MathOps" /></example>
 public static class MathOps {
     /// <summary>Variance along one dimension.</summary>
     /// <param name="input">The tensor to work on.</param>

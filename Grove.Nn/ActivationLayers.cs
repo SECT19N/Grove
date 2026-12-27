@@ -3,36 +3,44 @@ using Grove.Core;
 namespace Grove.Nn;
 
 /// <summary>Zero for negative values.</summary>
+/// <remarks>The first choice for CNNs and small networks. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Sequential" /></example>
 public sealed class Relu : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Relu(input);
 }
 
 /// <summary>Smooth version of ReLU.</summary>
+/// <remarks>The usual choice in transformers. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="Residual" /></example>
 public sealed class Gelu : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Gelu(input);
 }
 
 /// <summary>input * sigmoid(input).</summary>
+/// <remarks>Use it in newer CNNs, such as EfficientNet. It is a little slower than <see cref="Relu"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Silu : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Silu(input);
 }
 
 /// <summary>Squashes values to between 0 and 1.</summary>
+/// <remarks>Use it for gates between 0 and 1 inside a network. Do not put it at the end of a classifier: <see cref="BinaryCrossEntropyLoss"/> expects raw scores. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Sigmoid : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Sigmoid(input);
 }
 
 /// <summary>Squashes values to between -1 and 1.</summary>
+/// <remarks>Use it if outputs must lie between -1 and 1, and in small networks for control tasks. In deep networks it slows learning. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Tanh : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Tanh(input);
 }
 
 /// <summary>Scaled ELU that keeps activations normalized.</summary>
+/// <remarks>Use it in deep stacks of dense layers without norms, together with <see cref="AlphaDropout"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Selu : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Selu(input);
@@ -45,24 +53,28 @@ public sealed class Relu6 : Module {
 }
 
 /// <summary>Smooth, always positive version of ReLU.</summary>
+/// <remarks>Use it for outputs that must be positive, such as a spread. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Softplus : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Softplus(input);
 }
 
 /// <summary>input * tanh(softplus(input)).</summary>
+/// <remarks>An alternative to <see cref="Silu"/> with similar results. It is slower. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Mish : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.Mish(input);
 }
 
 /// <summary>Cheap piecewise version of SiLU.</summary>
+/// <remarks>Use it instead of <see cref="Silu"/> if speed on small processors matters. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class HardSwish : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Activations.HardSwish(input);
 }
 
 /// <summary>ReLU with a small fixed slope below zero.</summary>
+/// <remarks>Use it if many outputs of <see cref="Relu"/> stay 0 forever, and in the discriminator of a GAN. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class LeakyRelu : Module {
     private readonly float slope;
 
@@ -87,6 +99,7 @@ public sealed class Elu : Module {
 }
 
 /// <summary>Turns scores into probabilities along one dimension.</summary>
+/// <remarks>Use it to show chances to people. Do not put it at the end of a network that you train: <see cref="CrossEntropyLoss"/> expects raw scores. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 public sealed class Softmax : Module {
     private readonly int dim;
 

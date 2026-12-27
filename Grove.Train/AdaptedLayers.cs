@@ -50,6 +50,8 @@ public sealed class LoraLayer : Module {
 }
 
 /// <summary>Rounds the weights of a layer to a few bits while training, so the model learns to live with it.</summary>
+/// <remarks>Use it for very small types such as <c>Ternary</c>. For <c>Int8</c>, packing after training is enough. More in the <see href="https://sect19n.github.io/Grove/guides/smaller-models.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="QuantizationAware" /></example>
 public sealed class QuantizationAware : Module {
     private readonly Module layer;
     private readonly Func<Tensor, bool, Tensor> round;

@@ -1,0 +1,5 @@
+apiRules:
+- exclude:
+    uidRegex: ^Grove\.Backends\.Cpu
+- exclude:
+    uidRegex: ^System\.(Object|ValueType|Enum)\.

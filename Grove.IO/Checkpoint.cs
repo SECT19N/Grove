@@ -7,6 +7,8 @@ using Buffer = Grove.Core.Buffer;
 namespace Grove.IO;
 
 /// <summary>Saves and loads models. The files are plain safetensors files, so other programs can read the weights.</summary>
+/// <remarks>Use it to continue training later. To hand on a finished model, <see cref="ModelFile"/> is easier, because it also knows the structure. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="Checkpoint" /></example>
 public static class Checkpoint {
     const string OptimizerPrefix = "__optimizer__.";
     const string OptimizerKey = "optimizer";

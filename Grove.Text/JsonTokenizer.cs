@@ -8,7 +8,10 @@ using System.Text.RegularExpressions;
 namespace Grove.Text;
 
 /// <summary>Reads the tokenizer.json files of published models. Three kinds are known: joined characters with "▁" for spaces (Gemma, SigLIP 2), joined bytes (GPT-2, Llama 3, Qwen, SmolLM2), and word pieces (BERT).</summary>
-/// <remarks>Files with other rules are refused with a clear error instead of giving wrong tokens. Special tokens in a text are treated as plain text, and start and end tokens are not added. Use <see cref="SpecialId"/> or <see cref="ChatTemplate"/> for them.</remarks>
+/// <remarks>
+/// <para>Use it with published models. Loading them already brings the right one along.</para>
+/// <para>Files with other rules are refused with a clear error instead of giving wrong tokens. Special tokens in a text are treated as plain text, and start and end tokens are not added. Use <see cref="SpecialId"/> or <see cref="ChatTemplate"/> for them. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// </remarks>
 public sealed class JsonTokenizer : ITokenizer {
     const string Space = "▁";
     const string Inside = "##";
