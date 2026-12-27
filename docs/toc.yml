@@ -1,0 +1,7 @@
+- name: Guides
+  href: guides/
+- name: API reference
+  href: api/
+  homepage: api/Grove.Core.yml
+- name: Example report
+  href: example/mnist.html

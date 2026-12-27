@@ -1,0 +1,32 @@
+{
+  "metadata": [
+    {
+      "src": [
+        {
+          "src": "..",
+          "files": ["Core/*.csproj", "Grove.*/*.csproj"],
+          "exclude": ["*.Tests/**", "Grove.Samples/**", "Grove.Benchmarks/**", "Grove.TestSupport/**", "Grove.Backends.Cuda/**"]
+        }
+      ],
+      "dest": "api"
+    }
+  ],
+  "build": {
+    "content": [
+      { "files": ["index.md", "toc.yml", "guides/**.{md,yml}", "api/**.yml"] }
+    ],
+    "resource": [
+      { "files": ["images/**", "example/**"] }
+    ],
+    "output": "_site",
+    "template": ["default", "modern"],
+    "globalMetadata": {
+      "_appName": "Grove",
+      "_appTitle": "Grove",
+      "_appLogoPath": "images/logo.svg",
+      "_appFaviconPath": "images/logo.svg",
+      "_appFooter": "Grove is licensed under Apache 2.0.",
+      "_enableSearch": true
+    }
+  }
+}

@@ -1,0 +1,24 @@
+- name: Getting started
+  href: getting-started.md
+- name: Images
+  href: images.md
+- name: Sound and speech
+  href: sound.md
+- name: Language models and texts
+  href: language.md
+- name: Tables and forecasts
+  href: tables.md
+- name: Training and reports
+  href: training.md
+- name: Building networks
+  href: networks.md
+- name: Adapters and smaller models
+  href: smaller-models.md
+- name: Working with other programs
+  href: other-programs.md
+- name: Using the graphics chip
+  href: graphics-chip.md
+- name: Learning by trying
+  href: learning-by-trying.md
+- name: Drawing new images
+  href: drawing-images.md

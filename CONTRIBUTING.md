@@ -30,7 +30,7 @@ dotnet run -c Release --project Grove.Benchmarks
 - Follow `.editorconfig`: braces on the same line and around every body, and written-out types instead of `var`.
 - Document public types and members with XML comments.
 - Add tests for new behaviour, and a test that fails without the fix for bugs.
-- Update the README when something changes for users.
+- Update the guides in `docs/guides` when something changes for users. To see the site, run `dotnet tool restore` once and then `dotnet docfx docs/docfx.json --serve`.
 - Do not commit datasets, model weights or build output.
 
 ## Pull requests

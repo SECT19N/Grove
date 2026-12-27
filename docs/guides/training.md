@@ -1,0 +1,79 @@
+# Training and reports
+
+## Watching the training
+
+`ProgressBar` shows a moving bar and leaves one line per epoch. Both can be changed:
+
+```csharp
+new ProgressBar {
+    Parts = [Show.Loss, Show.Score("accuracy"), Show.LearningRate, Show.TimeLeft, progress => $"step {progress.Trainer.Step}"],
+    EpochLine = result => $"{result.Epoch}: {result.Metrics["accuracy"]:P1}"
+}
+```
+
+Useful companions in `TrainingOptions`:
+
+```csharp
+ClipNorm = 1,
+Schedule = Schedulers.WithWarmup(200, (step, total) => 0.001),                  // warm up, then stay
+CheckpointPath = "run.safetensors", Resume = true,                               // continue after a stop
+Metrics = [new Accuracy(), ConfusionMetric.MacroF1(classCount), new FunctionMetric("error", (prediction, target) => (prediction - target).Abs())],
+Callbacks = [
+    new ProgressBar(),
+    new LowerRateOnPlateau(factor: 0.5f, patience: 3),
+    new EarlyStopping(patience: 8, restoreBest: true),
+    new CsvLog("history.csv")
+]
+```
+
+`Console.WriteLine(model.Summary(sample))` prints a table of all layers with shapes, weights and times. It needs `using Grove.Diagnostics;`.
+
+## Finding good settings
+
+`SettingsSearch` trains with many settings and ends weak runs early. After the first few runs, a run stops once its best value is worse than that of half of the others at the same epoch:
+
+```csharp
+SearchSpace space = new SearchSpace().Range("rate", 1e-4, 0.1, logarithmic: true).Whole("size", 16, 256, logarithmic: true).Choice("batch", 32, 64);
+SearchResult result = SettingsSearch.Run(space.Random(20, new Random(1)), settings => {
+    Module model = Networks.Mlp([settings.Get<int>("size")], 3);
+    Trainer trainer = new(model, new CrossEntropyLoss(), new AdamW(settings.Get<float>("rate")), new TrainingOptions { Epochs = 10, Metrics = [new Accuracy()] });
+    return new SearchRun(trainer, new DataLoader(training, settings.Get<int>("batch"), shuffle: true), new DataLoader(validation, 256));
+}, "accuracy", higherIsBetter: true, log: Console.Out);
+SearchReport.Write("search.html", result);
+```
+
+`space.Grid()` tries every combination instead. The best value of a search is a little too good, because it was picked for being the best. Train once more with `result.Best.Settings` and measure that on test data. The sample `search` does this: 98.2 % in the search, 97.7 % on the test data.
+
+## Long runs
+
+```csharp
+TrainingOptions options = new() { CheckpointPath = "run.safetensors", CheckpointEvery = 500, KeepCheckpoints = 3, Resume = true };
+```
+
+This saves after every epoch and also after every 500 updates, and keeps the last three files. If the program is stopped, start it again: it continues in the middle of the epoch, with the same result as without the pause.
+
+## Reports and charts
+
+See the [report of a real run](../example/mnist.html): LeNet on MNIST for five epochs, made with the sample `mnist`. Its example digits come from the MNIST database by Yann LeCun, Corinna Cortes and Christopher J.C. Burges.
+
+`HtmlReport` writes one HTML file per run and keeps it up to date. Open it in a browser and watch the training: loss, scores, learning rate, gradient size per layer, confusion matrix, example answers, the most confident mistakes, all settings and all layers. It needs `using Grove.Reports;`.
+
+```csharp
+HtmlReport report = new("runs/first.html", "First try") { Classes = images.Classes, SampleInput = Tensor.Zeros(1, 3, 64, 64) };
+Callbacks = [new ProgressBar(), report]
+
+RunOverview.Write("runs", "accuracy", higherIsBetter: true);         // compares all reports in a folder: runs/overview.html
+```
+
+Before training, `LearningRateFinder` suggests a learning rate. After training, `LossLandscape` shows how the loss changes around the weights:
+
+```csharp
+RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
+trial.ToChart().Save("rates.svg");                                   // trial.Suggestion is the rate to start with
+
+Sample batch = validation.First();
+LossLandscape landscape = LossLandscape.Compute(model, new CrossEntropyLoss(), batch.Input, batch.Target, new Random(1));
+report.Add(trainer, landscape.ToSurface());
+```
+
+`Chart` draws lines, points, bars, histograms, heat maps and image grids from your own numbers. `chart.Save("name.svg")` writes a picture.

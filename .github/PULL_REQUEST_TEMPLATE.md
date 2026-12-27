@@ -10,6 +10,6 @@
 
 - [ ] `dotnet test Grove.slnx` passes
 - [ ] New behaviour has tests
-- [ ] The README and XML comments are up to date
+- [ ] The guides in `docs` and the XML comments are up to date
 - [ ] The library gains no third-party packages
 - [ ] Copied or ported code names its source and licence
