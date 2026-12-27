@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Grove.Core;
 
-/// <summary>Common calculations of several steps, done in one pass. They give the same as their single steps, with far less memory to go through.</summary>
+// Common calculations of several steps, done in one pass. They give the same as their single steps, with far less memory to go through.
 public sealed partial class Tensor {
     /// <summary>Probabilities over the last dimension, or their logarithms.</summary>
     /// <param name="input">Raw scores.</param>

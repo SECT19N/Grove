@@ -1,6 +1,6 @@
 namespace Grove.Core;
 
-/// <summary>The places where a tensor operation may run on a device. Each returns null to let the CPU do the work.</summary>
+// The places where a tensor operation may run on a device. Each returns null to let the CPU do the work.
 public sealed partial class Tensor {
     /// <summary>Below this many elements, element-wise work is faster on the CPU, even with the copy.</summary>
     const int SmallestDeviceTensor = 4096;

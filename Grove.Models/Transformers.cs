@@ -305,7 +305,7 @@ public sealed class Seq2Seq : Module {
     /// <param name="targetLength">Length to pad targets to. Must have room for one more token.</param>
     /// <param name="startId">Token before the target.</param>
     /// <param name="endId">Token after the target.</param>
-    /// <returns>Input for <see cref="Forward"/>, and the wanted next tokens with -100 for padding, which cross-entropy skips.</returns>
+    /// <returns>Input for <see cref="Module.Forward(Tensor)"/>, and the wanted next tokens with -100 for padding, which cross-entropy skips.</returns>
     public (Tensor Input, Tensor Target) CreateSample(int[] source, int[] target, int targetLength, int startId, int endId) {
         if (source.Length is 0 || source.Length > sourceLength || target.Length >= targetLength) {
             throw new ArgumentException($"The source must have 1 to {sourceLength} tokens and the target at most {targetLength - 1}, got {source.Length} and {target.Length}.");

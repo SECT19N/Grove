@@ -71,7 +71,7 @@ public static class WeightMap {
         }
     }
 
-    /// <summary>Makes a function for <see cref="Load(string, Module, Func{string, string?})"/> from patterns that are applied one after the other.</summary>
+    /// <summary>Makes a function for <see cref="Load(string, Module, Func{string, string}, bool)"/> from patterns that are applied one after the other.</summary>
     /// <param name="rules">Regular expressions and what to put in their place. Null as replacement leaves out every tensor that matches.</param>
     /// <returns>The function.</returns>
     public static Func<string, string?> Rules(params (string Pattern, string? Replacement)[] rules) => name => {
