@@ -330,4 +330,25 @@ public sealed class TrainerTests : IDisposable {
         float[] weights = model.NamedParameters().First(entry => entry.Name is "0.weights").Value.Value.ToArray();
         Assert.Equal(16, weights.Count(value => value is 0));
     }
+
+    /// <summary>The usual accuracy looks for the classes where the loss does.</summary>
+    [Fact]
+    public void FitMeasuresAModelWithAScoreForEveryToken() {
+        // Four classes and four places, so that the wrong dimension would fit as well.
+        Random random = new(1);
+        Tensor tokens = Tensor.FromArray([.. Enumerable.Range(0, 32 * 4).Select(_ => (float) random.Next(4))], 32, 4);
+        Module model = new Sequential(new Embedding(4, 16), new Dense(4));
+        EpochResult last = model.Fit(tokens, tokens, new CrossEntropyLoss(), epochs: 30, optimizer: new AdamW(0.05f), quiet: true)[^1];
+        Check.Close(1, last.TrainingMetrics["accuracy"]);
+    }
+
+    /// <summary>Padding must not count as a wrong answer.</summary>
+    [Fact]
+    public void FitDoesNotMeasureWhatTheLossSkips() {
+        Tensor tokens = Tensor.Zeros(8, 3);
+        Tensor targets = Tensor.FromArray([.. Enumerable.Range(0, 8).SelectMany(_ => new float[] { 0, -1, -1 })], 8, 3);
+        Module model = new Sequential(new Embedding(2, 8), new Dense(2));
+        EpochResult last = model.Fit(tokens, targets, new CrossEntropyLoss(ignoreIndex: -1), epochs: 20, optimizer: new AdamW(0.05f), quiet: true)[^1];
+        Check.Close(1, last.TrainingMetrics["accuracy"]);
+    }
 }

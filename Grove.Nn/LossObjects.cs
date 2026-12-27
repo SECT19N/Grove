@@ -164,20 +164,22 @@ public sealed class IntersectionOverUnionLoss : Loss {
 /// <remarks>The loss for picking exactly one of several classes. The network must end with raw scores, without softmax. If several answers can be right at once, use <see cref="BinaryCrossEntropyLoss"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="CrossEntropyLoss" /></example>
 public sealed class CrossEntropyLoss : Loss {
-    private readonly int ignoreIndex;
     private readonly Tensor? classWeights;
+
+    /// <summary>Target id that does not count.</summary>
+    public int IgnoreIndex { get; }
 
     /// <summary>Creates the loss.</summary>
     /// <param name="ignoreIndex">Target id that does not count.</param>
     /// <param name="classWeights">One weight per class, or null to weigh all the same.</param>
     public CrossEntropyLoss(int ignoreIndex = -100, Tensor? classWeights = null) {
-        this.ignoreIndex = ignoreIndex;
+        IgnoreIndex = ignoreIndex;
         this.classWeights = classWeights;
     }
 
     /// <inheritdoc/>
     public override Tensor Compute(Tensor prediction, Tensor target)
-        => Losses.MaskedCrossEntropy(prediction, target, ignoreIndex, classWeights);
+        => Losses.MaskedCrossEntropy(prediction, target, IgnoreIndex, classWeights);
 }
 
 /// <summary>Cross-entropy for segmentation: scores are [batch, classes, height, width] and targets hold a class id per pixel.</summary>

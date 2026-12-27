@@ -79,7 +79,7 @@ public class TextExamples : Example {
         CharacterTokenizer tokenizer = CharacterTokenizer.FromText(text);
         Gpt model = new(tokenizer.VocabularySize, new TransformerOptions { Features = 32, Heads = 4, Layers = 1, MaxLength = 16 }, modern: true);
         LanguageModelDataset pieces = new(tokenizer.Encode(text), 16, stride: 4);
-        model.Fit(pieces, new CrossEntropyLoss(), epochs: 15, optimizer: new AdamW(0.01f), metrics: []);  // Accuracy, the usual metric, does not fit here
+        model.Fit(pieces, new CrossEntropyLoss(), epochs: 15, optimizer: new AdamW(0.01f));
 
         GenerationOptions options = new() { MaxTokens = 6, Temperature = 0 };  // 0 always takes the most likely token
         int[] written = Generator.Generate(model, tokenizer.Encode("ab"), new Random(1), options);

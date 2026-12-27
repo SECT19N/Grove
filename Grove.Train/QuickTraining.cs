@@ -109,9 +109,15 @@ public static class QuickTraining {
         => new Trainer(model, new MseLoss(), new Sgd(0)).Predict(inputs, batchSize);
 
     private static IReadOnlyList<Metric> MetricsFor(Loss loss, IReadOnlyList<Metric>? metrics) => metrics ?? loss switch {
-        CrossEntropyLoss or SoftCrossEntropyLoss => [new Accuracy()],
-        MultiLoss several => [.. several.Parts.Where(part => part.Loss is CrossEntropyLoss or SoftCrossEntropyLoss).Select(part => new OutputMetric(part.Output, new Accuracy()))],
-        _ => []
+        MultiLoss several => [.. several.Parts.Where(part => AccuracyFor(part.Loss) is not null).Select(part => new OutputMetric(part.Output, AccuracyFor(part.Loss)!))],
+        _ => AccuracyFor(loss) is { } accuracy ? [accuracy] : []
+    };
+
+    // These losses find the classes in the last dimension, also when there is a class per token.
+    private static Accuracy? AccuracyFor(Loss loss) => loss switch {
+        CrossEntropyLoss classes => new Accuracy(classDimension: -1, classes.IgnoreIndex),
+        SoftCrossEntropyLoss => new Accuracy(classDimension: -1),
+        _ => null
     };
 
     // Tensors in memory need no preparation, so background work would only cost time.

@@ -99,4 +99,22 @@ public class AccumulatorTests {
         Detection[] found = [new(0, 0, 0.9f, box), new(0, 0, 0.8f, box), new(1, 0, 0.7f, box)];
         Check.Close((0.5 * 1 + 0.5 * 2 / 3) / 2, VisionMetrics.MeanAveragePrecision(found, truths));
     }
+
+    /// <summary>One class per token, where padding does not count.</summary>
+    [Fact]
+    public void AccuracyPerToken() {
+        Tensor scores = Check.Of([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0], 2, 3, 2);         // classes 0, 1, 0 and 1, 0, 0
+        Accuracy accuracy = new(classDimension: -1);
+        accuracy.Update(scores, Check.Of([0, 1, 1, 1, -100, -100], 2, 3));
+        Check.Close(0.75, accuracy.Compute());
+    }
+
+    /// <summary>A batch that holds only padding changes nothing.</summary>
+    [Fact]
+    public void AccuracyWithoutTargets() {
+        Accuracy accuracy = new();
+        accuracy.Update(Check.Of([1, 0], 1, 2), Check.Of([0], 1));
+        accuracy.Update(Check.Of([1, 0], 1, 2), Check.Of([-100], 1));
+        Check.Close(1, accuracy.Compute());
+    }
 }

@@ -46,16 +46,30 @@ public abstract class MeanMetric : Metric {
     private protected abstract Tensor Measure(Tensor prediction, Tensor target);
 }
 
-/// <summary>Share of correct classes. Scores are [batch, classes], or [batch, classes, ...] with one class per pixel. Targets are class ids or shares per class.</summary>
+/// <summary>Share of correct classes. Scores are [batch, classes], or [batch, classes, ...] with one class per pixel. Targets are class ids or shares per class. Padding is skipped.</summary>
 /// <remarks>Easy to explain, but misleading if one class is much more frequent. Then use <see cref="ConfusionMetric"/> as well. More in the <see href="https://sect19n.github.io/Grove/guides/training.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/MetricExamples.cs" region="Accuracy" /></example>
 public sealed class Accuracy : MeanMetric {
+    private readonly int classDimension, ignoreIndex;
+
+    /// <summary>Creates the metric.</summary>
+    /// <param name="classDimension">Where the scores of the classes are: 1 for images, and -1 for a class per token, [batch, time, classes].</param>
+    /// <param name="ignoreIndex">Target id that does not count, as in the loss.</param>
+    public Accuracy(int classDimension = 1, int ignoreIndex = -100) => (this.classDimension, this.ignoreIndex) = (classDimension, ignoreIndex);
+
     /// <inheritdoc/>
     public override string Name => "accuracy";
 
     /// <inheritdoc/>
-    private protected override Tensor Measure(Tensor prediction, Tensor target)
-        => prediction.Argmax(1).Eq(target.Rank == prediction.Rank ? target.Argmax(1) : target);
+    private protected override Tensor Measure(Tensor prediction, Tensor target) {
+        Tensor chosen = prediction.Argmax(classDimension);
+        if (target.Rank == prediction.Rank) {
+            return chosen.Eq(target.Argmax(classDimension));
+        }
+        float[] right = chosen.Eq(target).ToArray(), wanted = target.ToArray();
+        float[] counted = [.. right.Where((_, i) => wanted[i] != ignoreIndex)];
+        return Tensor.FromArray(counted, counted.Length);
+    }
 }
 
 /// <summary>Share of correct yes-or-no answers. A raw score above 0 means yes.</summary>
