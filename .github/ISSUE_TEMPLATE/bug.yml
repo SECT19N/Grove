@@ -1,0 +1,41 @@
+name: Bug report
+description: Something is wrong or crashes
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For a security problem, stop here and follow the [security policy](https://github.com/SECT19N/Grove/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Also say what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Smallest program that shows it
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message and stack trace
+      description: Remove private paths, names and keys.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Commit
+      placeholder: e21fa14
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: Operating system, .NET version (`dotnet --version`), processor, and the graphics chip if you use it.
+    validations:
+      required: true

@@ -746,3 +746,12 @@ Layers find out their input size on the first call. Call `model.Build(sample)` w
 dotnet test Grove.slnx
 dotnet run -c Release --project Grove.Benchmarks
 ```
+
+## Taking part
+
+- [Contributing](CONTRIBUTING.md): how to build, test and send a change
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Security policy](SECURITY.md)
+- [Accessibility](ACCESSIBILITY.md)
+
+Grove is licensed under [Apache 2.0](LICENSE.txt).

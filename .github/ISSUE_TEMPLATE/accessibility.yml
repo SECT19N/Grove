@@ -1,0 +1,26 @@
+name: Accessibility barrier
+description: A report, chart, console output or document is hard or impossible to use
+labels: [accessibility]
+body:
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What did you try to do, and what got in the way?
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where?
+      placeholder: Confusion matrix in an HTML report
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Browser, system and assistive technology
+      description: Only what you are comfortable sharing.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would make it work for you?
