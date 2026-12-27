@@ -76,7 +76,7 @@ Tensor scores = loaded.Predict(images);
 
 | Project | What is inside |
 |---|---|
-| `Core` | Tensors, automatic gradients, linear algebra, signal processing |
+| `Grove.Core` | Tensors, automatic gradients, linear algebra, signal processing |
 | `Grove.Backends.OpenCl` | Runs large operations on the graphics chip |
 | `Grove.Nn` | Layers, activations, losses |
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |

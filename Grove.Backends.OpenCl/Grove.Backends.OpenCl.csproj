@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Core\Grove.Core.csproj" />
   </ItemGroup>
 
 </Project>

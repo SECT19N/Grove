@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Core\Grove.Core.csproj" />
     <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
     <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
   </ItemGroup>

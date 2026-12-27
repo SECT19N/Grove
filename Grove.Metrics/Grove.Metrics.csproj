@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\Core\Grove.Core.csproj" />
+    <ProjectReference Include="..\Grove.Core\Grove.Core.csproj" />
     <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
   </ItemGroup>
 

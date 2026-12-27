@@ -4,7 +4,7 @@
       "src": [
         {
           "src": "..",
-          "files": ["Core/*.csproj", "Grove.*/*.csproj"],
+          "files": ["Grove.*/*.csproj"],
           "exclude": ["*.Tests/**", "Grove.Samples/**", "Grove.Benchmarks/**", "Grove.TestSupport/**", "Grove.Backends.Cuda/**"]
         }
       ],

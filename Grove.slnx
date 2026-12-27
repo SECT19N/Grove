@@ -1,5 +1,5 @@
 <Solution>
-  <Project Path="Core/Grove.Core.csproj" />
+  <Project Path="Grove.Core/Grove.Core.csproj" />
   <Project Path="Grove.Backends.Cpu.Tests/Grove.Backends.Cpu.Tests.csproj" />
   <Project Path="Grove.Backends.Cpu/Grove.Backends.Cpu.csproj" />
   <Project Path="Grove.Backends.Cuda.Tests/Grove.Backends.Cuda.Tests.csproj" />

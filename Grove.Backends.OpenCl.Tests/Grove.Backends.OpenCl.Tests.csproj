@@ -21,7 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Core/Grove.Core.csproj" />
+    <ProjectReference Include="../Grove.Core/Grove.Core.csproj" />
     <ProjectReference Include="../Grove.Backends.OpenCl/Grove.Backends.OpenCl.csproj" />
     <ProjectReference Include="../Grove.Data/Grove.Data.csproj" />
     <ProjectReference Include="../Grove.Nn/Grove.Nn.csproj" />
