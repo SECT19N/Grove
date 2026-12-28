@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Grove.Diagnostics;
@@ -144,10 +145,30 @@ public static class RunOverview {
 
 /// <summary>Draws results of other parts of the library.</summary>
 public static class ChartExtensions {
-    /// <summary>Loss at each tried rate, with the suggestion marked.</summary>
+    /// <summary>Loss of the first sweep at each rate, with the suggestion marked. Without a sweep, it is the same as <see cref="ToRunsChart"/>.</summary>
     /// <param name="trial">Result of <see cref="LearningRateFinder"/>.</param>
     /// <returns>The chart.</returns>
-    public static Chart ToChart(this RateTrial trial) => Chart.Lines("Loss while the learning rate rises", "learning rate", [new Series("loss", trial.Rates, trial.Losses)], logX: true, mark: trial.Suggestion);
+    public static Chart ToChart(this RateTrial trial) => trial.Rates.Count is 0 ? trial.ToRunsChart() : Chart.Lines("Loss while the learning rate rises", "learning rate", [new Series("loss", trial.Rates, trial.Losses)], logX: true, mark: trial.Suggestion);
+
+    /// <summary>Smoothed losses of the short trainings, one line for each rate. It shows why a rate was suggested. Lines stop where the loss is far above the start.</summary>
+    /// <param name="trial">Result of <see cref="LearningRateFinder"/>.</param>
+    /// <returns>The chart. With more than eight rates, it shows those that trained longest.</returns>
+    public static Chart ToRunsChart(this RateTrial trial) {
+        const int MostLines = 8;
+        const double Smoothing = 0.9, Highest = 2;
+        double limit = Highest * trial.Runs.SelectMany(run => run.Losses.Take(1)).Select(Math.Abs).DefaultIfEmpty(1).Max();
+        return Chart.Lines("Loss with each learning rate", "update", [.. trial.Runs.OrderByDescending(run => run.Losses.Count).Take(MostLines).OrderBy(run => run.Rate)
+            .Select(run => new Series(run.Rate.ToString("G2", CultureInfo.InvariantCulture) + (run.Rate == trial.Suggestion ? " (suggested)" : ""), [.. Smooth(run.Losses).TakeWhile(loss => loss < limit)]))
+            .Where(series => series.Y.Count > 0)]);
+
+        static IEnumerable<double> Smooth(IReadOnlyList<double> losses) {
+            double average = 0, weight = 0;
+            foreach (double loss in losses) {
+                (average, weight) = (Smoothing * average + (1 - Smoothing) * loss, Smoothing * weight + 1 - Smoothing);
+                yield return average / weight;
+            }
+        }
+    }
 
     /// <summary>The landscape from above.</summary>
     /// <param name="landscape">Measured landscape.</param>

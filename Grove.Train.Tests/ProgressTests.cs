@@ -153,7 +153,7 @@ public class ProgressTests {
         DataLoader data = new(Data, 16, shuffle: true) { Epoch = 3 };
         RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new Sgd(0.1f), data, 1e-5, 100);
         Assert.Equal(before, Remember.All(model));
-        Assert.Equal(3, data.Epoch);
+        Assert.Equal((3, 0), (data.Epoch, data.Skip));
         Assert.True(model.IsTraining);
         double suggestion = Assert.NotNull(trial.Suggestion);
         Assert.InRange(suggestion, 0.001, 10);
@@ -193,6 +193,91 @@ public class ProgressTests {
             => new Trainer(Create(), new CrossEntropyLoss(), new AdamW((float) rate), new TrainingOptions { Epochs = 15 }).Fit(data)[^1].TrainingLoss;
         double loss = Trained(suggestion), unchanged = Trained(1e-6);
         Assert.True(loss < 0.7 * unchanged, $"The loss is {loss} with a rate of {suggestion}, and {unchanged} with almost no training.");
+    }
+
+    /// <summary>All rates start from the same weights and see the same batches. The better ones train on, and the best one is suggested.</summary>
+    [Fact]
+    public void ComparesRatesFairly() {
+        RateTrialOptions options = new() { SweepSteps = 60, Rates = 5, FirstSteps = 20, Kept = 2, SecondSteps = 30 };
+        RateTrial trial = LearningRateFinder.Run(CreateModel(), new CrossEntropyLoss(), () => new AdamW(), new DataLoader(Data, 16, shuffle: true), options: options);
+        Assert.Equal(5, trial.Runs.Count);
+        Assert.Single(trial.Runs.Select(run => run.Losses[0]).Distinct());
+        Assert.Equal([20, 20, 20, 50, 50], trial.Runs.Select(run => run.Losses.Count).Order());
+        Assert.All(trial.Runs, run => Assert.Equal(run.Losses.Count is 20, run.WasDropped));
+        Assert.Equal(trial.Runs.Where(run => !run.WasDropped).MinBy(run => run.Losses.TakeLast(11).Average())!.Rate, trial.Suggestion);
+
+        // A run is the same as a training with that rate, although others came between its two rounds.
+        RateRun kept = trial.Runs.First(run => !run.WasDropped);
+        Module model = CreateModel();
+        AdamW optimizer = new((float) kept.Rate);
+        DataLoader data = new(Data, 16, shuffle: true);
+        List<double> losses = [];
+        foreach (Sample batch in Enumerable.Repeat(data, 50).SelectMany(repeated => repeated).Take(50)) {
+            model.ZeroGrad();
+            Tensor loss = new CrossEntropyLoss().Compute(model.Forward(batch.Input), batch.Target);
+            losses.Add(loss.Item());
+            loss.Backward();
+            optimizer.Step(model.Parameters());
+        }
+        Assert.All(losses.Zip(kept.Losses), pair => Check.Close(pair.First, pair.Second, 1e-5));
+    }
+
+    /// <summary>Too few steps for a clear sweep still lead to a comparison over a wide range.</summary>
+    [Fact]
+    public void ComparesRatesWithoutAClearSweep() {
+        RateTrial trial = LearningRateFinder.Run(CreateModel(), new CrossEntropyLoss(), () => new AdamW(), new DataLoader(Data, 16, shuffle: true), options: new RateTrialOptions { SweepSteps = 10 });
+        Check.Close(3e4, trial.Runs[^1].Rate / trial.Runs[0].Rate, 1);
+        Assert.InRange(Assert.NotNull(trial.Suggestion), 1e-3, 1);
+    }
+
+    /// <summary>The user can set one or both ends of the compared range. With both, no sweep is needed.</summary>
+    [Fact]
+    public void ComparesRatesInAChosenRange() {
+        RateTrial Run(RateTrialOptions options) => LearningRateFinder.Run(CreateModel(), new CrossEntropyLoss(), () => new AdamW(), new DataLoader(Data, 16, shuffle: true), options: options);
+        RateTrialOptions both = new() { Rates = 4, LowestRate = 1e-4, HighestRate = 0.1 };
+        RateTrial trial = Run(both);
+        Assert.Empty(trial.Rates);
+        Assert.Equal(400, both.Updates);
+        Assert.All(trial.Runs.Zip([1e-4, 1e-3, 1e-2, 0.1]), pair => Check.Close(1, pair.First.Rate / pair.Second, 1e-6));
+        Assert.NotNull(trial.Suggestion);
+
+        trial = Run(new RateTrialOptions { LowestRate = 0.002 });
+        Assert.Equal((0.002, trial.Rates[^1]), (trial.Runs[0].Rate, trial.Runs[^1].Rate), (one, other) => Math.Abs(one.Item1 / other.Item1 - 1) + Math.Abs(one.Item2 / other.Item2 - 1) < 1e-6);
+        trial = Run(new RateTrialOptions { HighestRate = 1e-5 });
+        Assert.True(trial.Runs[0].Rate < trial.Runs[^1].Rate);
+        Check.Close(1, trial.Runs[^1].Rate / 1e-5, 1e-6);
+        Assert.Contains("exploded", Assert.Throws<InvalidOperationException>(() => Run(new RateTrialOptions { LowestRate = 5 })).Message);
+        foreach (RateTrialOptions wrong in new RateTrialOptions[] { new() { LowestRate = 0 }, new() { HighestRate = double.NaN }, new() { LowestRate = 0.1, HighestRate = 0.01 } }) {
+            Assert.Throws<ArgumentException>(() => Run(wrong));
+        }
+    }
+
+    /// <summary>An error in the middle leaves no trace either.</summary>
+    [Fact]
+    public void RateTrialCleansUpAfterErrors() {
+        Module model = CreateModel();
+        model.SetTraining(false);
+        float[] before = Remember.All(model);
+        int left = 230;
+        DataLoader data = new(Data, 16, shuffle: true, batchTransform: (batch, _) => left-- > 0 ? batch : throw new IOException("gone")) { Epoch = 2, Skip = 1 };
+        Assert.Throws<IOException>(() => LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), data));
+        Assert.Equal(before, Remember.All(model));
+        Assert.Equal((2, 1, false), (data.Epoch, data.Skip, model.IsTraining));
+    }
+
+    /// <summary>A share of the training scales all steps, but never to a trial that only measures chance.</summary>
+    [Fact]
+    public void RateTrialTakesAShareOfTheTraining() {
+        Assert.Equal(680, new RateTrialOptions().Updates);
+        RateTrialOptions large = RateTrialOptions.ShareOf(27200, 0.05);
+        Assert.Equal((400, 6, 80, 3, 160, 1360), (large.SweepSteps, large.Rates, large.FirstSteps, large.Kept, large.SecondSteps, large.Updates));
+        Assert.Equal(340, RateTrialOptions.ShareOf(100, 0.05).Updates);
+        Assert.Throws<ArgumentOutOfRangeException>(() => RateTrialOptions.ShareOf(0, 0.05));
+        Assert.Throws<ArgumentOutOfRangeException>(() => RateTrialOptions.ShareOf(100, 5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => RateTrialOptions.ShareOf(100, double.NaN));
+        foreach (RateTrialOptions wrong in new RateTrialOptions[] { new() { Kept = 7 }, new() { Kept = 0 }, new() { Rates = 1 }, new() { FirstSteps = 1 }, new() { SecondSteps = 0 }, new() { SweepSteps = 5 } }) {
+            Assert.Throws<ArgumentOutOfRangeException>(() => LearningRateFinder.Run(CreateModel(), new CrossEntropyLoss(), () => new AdamW(), new DataLoader(Data, 16), options: wrong));
+        }
     }
 
     /// <summary>Noisy pictures of vertical and horizontal stripes.</summary>

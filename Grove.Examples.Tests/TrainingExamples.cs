@@ -147,10 +147,19 @@ public class TrainingExamples : Example {
         Module model = Networks.Mlp([32], 3);
         RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
 
-        AdamW optimizer = new((float) (trial.Suggestion ?? 0.001));    // null if no rate made the loss fall clearly
-        trial.ToChart().Save("rates.svg");  // look at it: the suggestion is only a guess
+        AdamW optimizer = new((float) (trial.Suggestion ?? 0.001));    // null if no rate clearly made the model better
+        trial.ToRunsChart().Save("rates.svg");  // one line for each rate that was tried
         #endregion
         Assert.InRange(optimizer.LearningRate, 1e-6f, 1);
+        #region RateTrialOptions
+        const int Epochs = 20;
+        RateTrialOptions share = RateTrialOptions.ShareOf(training.BatchCount * Epochs, 0.05);      // 5 percent of the training
+        RateTrialOptions own = new() { SweepSteps = 100, Rates = 5, FirstSteps = 30, Kept = 2, SecondSteps = 60 };
+        RateTrialOptions range = new() { LowestRate = 1e-4, HighestRate = 0.1 };                    // these ends instead of a sweep
+        RateTrial other = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training, options: own);
+        #endregion
+        Assert.Equal((340, 480), (share.Updates, range.Updates));
+        Assert.Equal([5, 3], [other.Runs.Count, other.Runs.Count(run => run.WasDropped)]);
         Assert.True(File.Exists("rates.svg"));
     }
 

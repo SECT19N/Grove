@@ -34,7 +34,7 @@ static class ImageSamples {
         HtmlReport report = new(Path.Combine(folder, "report.html"), "MNIST with LeNet") {
             Classes = test.Classes, Examples = test, SampleInput = Tensor.Zeros(1, 1, 28, 28), Settings = new Dictionary<string, string> { ["batch size"] = "64" }
         };
-        report.With("Learning rate trial", trial.ToChart);
+        report.With("Learning rate sweep", trial.ToChart).With("Learning rates", trial.ToRunsChart);
         Console.WriteLine($"Report: {Path.Combine(folder, "report.html")}");
         Trainer trainer = new(model, loss, new AdamW(), new TrainingOptions {
             Epochs = epochs, Schedule = Schedulers.WarmupCosine(rate, 200), Metrics = [new Accuracy(), ConfusionMetric.MacroF1(10)], Callbacks = [new ProgressBar(), report]
