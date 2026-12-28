@@ -64,6 +64,19 @@ public sealed class ReportTests : IDisposable {
         XDocument.Load(At("chart.svg"));
     }
 
+    /// <summary>One line for each tried rate. A line stops before the loss explodes, and a trial without a sweep has only this chart.</summary>
+    [Fact]
+    public void ShowsTriedRates() {
+        RateRun[] runs = [new(0.001, [2, 1.9, 1.8], true), new(0.01, [2, 1.5, 1, 0.5], false), new(1, [2, 500, 9000], true)];
+        RateTrial trial = new([], [], 0.01, runs);
+        Assert.Equal(["update", "0.001", "0.01 (suggested)", "1"], trial.ToRunsChart().Table[0]);
+        Assert.Equal(5, trial.ToRunsChart().Table.Count);
+        Assert.Equal("", trial.ToRunsChart().Table[2][3]);
+        Assert.Equal(trial.ToRunsChart().Table[0], trial.ToChart().Table[0]);
+        Assert.Equal(["learning rate", "loss"], (trial with { Rates = [0.1, 1], Losses = [2, 1] }).ToChart().Table[0]);
+        Assert.Equal(9, new RateTrial([], [], null, [.. Enumerable.Range(1, 12).Select(i => new RateRun(i, [2, 1], false))]).ToRunsChart().Table[0].Length);
+    }
+
     /// <summary>Marks are where the values say, and the table holds the numbers.</summary>
     [Fact]
     public void MarksFitTheValues() {

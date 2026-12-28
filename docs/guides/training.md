@@ -69,13 +69,24 @@ Before training, `LearningRateFinder` suggests a learning rate. After training, 
 
 ```csharp
 RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
-trial.ToChart().Save("rates.svg");                                   // trial.Suggestion is the rate to start with, or null
+trial.ToRunsChart().Save("rates.svg");                               // trial.Suggestion is the rate to start with, or null
 
 Sample batch = validation.First();
 LossLandscape landscape = LossLandscape.Compute(model, new CrossEntropyLoss(), batch.Input, batch.Target, new Random(1));
 report.Add(trainer, landscape.ToSurface());
 ```
 
-The suggestion is `null` if the loss did not fall clearly at any rate. That happens with small batches, whose losses differ a lot, and with models that learn little at first. Try more `steps` or larger batches. If that does not help, the model may be hard to train, for example because of many `Sigmoid` layers in a row. `Relu` or `Gelu` between the layers and normalization help then.
+The finder first lets the rate rise during one short training, to see which range matters. Then it trains with 6 rates from this range for a few steps each, always from the same weights and with the same batches. The best 3 train on, and the one with the lowest loss is suggested. The best rate of a short training is a good start, but not always the best one for a long training.
+
+This takes 680 updates. You can also set a share of your training, every number, or the range of the rates. With both ends of the range, there is no first training, which saves 200 updates:
+
+```csharp
+RateTrialOptions share = RateTrialOptions.ShareOf(training.BatchCount * epochs, 0.05);     // 5 percent of the training, but at least 340 updates
+RateTrialOptions own = new() { SweepSteps = 300, Rates = 8, FirstSteps = 60, Kept = 3, SecondSteps = 120 };
+RateTrialOptions range = new() { LowestRate = 1e-4, HighestRate = 0.1 };                    // compares rates between these
+LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training, options: share);
+```
+
+The suggestion is `null` if no rate made the model clearly better. Try a longer trial or larger batches, because the losses of small batches differ a lot. If that does not help, the model may be hard to train, for example because of many `Sigmoid` layers in a row. `Relu` or `Gelu` between the layers and normalization help then.
 
 `Chart` draws lines, points, bars, histograms, heat maps and image grids from your own numbers. `chart.Save("name.svg")` writes a picture.
