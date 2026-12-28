@@ -29,14 +29,15 @@ static class ImageSamples {
         DataLoader loader = new(training, 64, shuffle: true, transform: new RandomCrop(28, 28, Border: 2).OnInput(), workers: 4);
         CrossEntropyLoss loss = new();
         RateTrial trial = LearningRateFinder.Run(model, loss, () => new AdamW(), loader);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Suggested learning rate: {trial.Suggestion:G2}"));
+        double rate = trial.Suggestion ?? 0.001;
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{(trial.Suggestion is null ? "No clear suggestion, so the usual learning rate" : "Suggested learning rate")}: {rate:G2}"));
         HtmlReport report = new(Path.Combine(folder, "report.html"), "MNIST with LeNet") {
             Classes = test.Classes, Examples = test, SampleInput = Tensor.Zeros(1, 1, 28, 28), Settings = new Dictionary<string, string> { ["batch size"] = "64" }
         };
         report.With("Learning rate trial", trial.ToChart);
         Console.WriteLine($"Report: {Path.Combine(folder, "report.html")}");
         Trainer trainer = new(model, loss, new AdamW(), new TrainingOptions {
-            Epochs = epochs, Schedule = Schedulers.WarmupCosine(trial.Suggestion, 200), Metrics = [new Accuracy(), ConfusionMetric.MacroF1(10)], Callbacks = [new ProgressBar(), report]
+            Epochs = epochs, Schedule = Schedulers.WarmupCosine(rate, 200), Metrics = [new Accuracy(), ConfusionMetric.MacroF1(10)], Callbacks = [new ProgressBar(), report]
         });
         trainer.Fit(loader, new DataLoader(test, 256, workers: 4));
 
