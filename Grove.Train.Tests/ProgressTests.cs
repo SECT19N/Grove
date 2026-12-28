@@ -155,14 +155,71 @@ public class ProgressTests {
         Assert.Equal(before, Remember.All(model));
         Assert.Equal(3, data.Epoch);
         Assert.True(model.IsTraining);
-        Assert.InRange(trial.Suggestion, 0.001, 10);
+        double suggestion = Assert.NotNull(trial.Suggestion);
+        Assert.InRange(suggestion, 0.001, 10);
         Assert.True(trial.Rates.Zip(trial.Rates.Skip(1)).All(pair => pair.First < pair.Second));
 
         double Trained(double rate) {
             Module fresh = CreateModel();
             return new Trainer(fresh, new CrossEntropyLoss(), new Sgd((float) rate), new TrainingOptions { Epochs = 5 }).Fit(data)[^1].TrainingLoss;
         }
-        Assert.True(Trained(trial.Suggestion) < 0.7 * Trained(trial.Suggestion / 100));
+        Assert.True(Trained(suggestion) < 0.7 * Trained(suggestion / 100));
+    }
+
+    /// <summary>Small batches differ a lot. That must not look like a fall at the lowest rate, whatever the network.</summary>
+    [Theory]
+    [InlineData("relu", 1)]
+    [InlineData("relu", 2)]
+    [InlineData("relu", 3)]
+    [InlineData("sigmoid", 1)]
+    [InlineData("sigmoid", 2)]
+    [InlineData("sigmoid", 3)]
+    [InlineData("cnn", 1)]
+    [InlineData("cnn", 2)]
+    [InlineData("cnn", 3)]
+    public void FindsALearningRateForNoisyTraining(string kind, int seed) {
+        Module Create() {
+            Tensor.Seed(seed);
+            Func<Module> activation = kind is "sigmoid" ? () => new Sigmoid() : () => new Relu();
+            return kind is "cnn"
+                ? new Sequential(new Conv2D(4, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(), new MaxPool2D(2), new Conv2D(8, 3, padding: 1, useBias: false), new BatchNorm(), new Relu(), new GlobalAvgPool(), new Dense(2))
+                : new Sequential(new Dense(16), activation(), new Dense(16), activation(), new Dense(16), activation(), new Dense(2));
+        }
+        DataLoader data = new(kind is "cnn" ? Stripes(120) : Data, 8, shuffle: true, seed: seed);
+        double suggestion = Assert.NotNull(LearningRateFinder.Run(Create(), new CrossEntropyLoss(), () => new AdamW(), data).Suggestion);
+        Assert.InRange(suggestion, 3e-4, 0.2);
+
+        double Trained(double rate)
+            => new Trainer(Create(), new CrossEntropyLoss(), new AdamW((float) rate), new TrainingOptions { Epochs = 15 }).Fit(data)[^1].TrainingLoss;
+        double loss = Trained(suggestion), unchanged = Trained(1e-6);
+        Assert.True(loss < 0.7 * unchanged, $"The loss is {loss} with a rate of {suggestion}, and {unchanged} with almost no training.");
+    }
+
+    /// <summary>Noisy pictures of vertical and horizontal stripes.</summary>
+    static TensorDataset Stripes(int count) {
+        const int Size = 8;
+        Random random = new(1);
+        float[] pixels = new float[count * Size * Size], classes = new float[count];
+        for (int i = 0; i < pixels.Length; i++) {
+            int picture = i / (Size * Size), place = picture % 2 is 0 ? i % Size : i / Size % Size;
+            classes[picture] = picture % 2;
+            pixels[i] = place % 2 + random.NextSingle() * 2;
+        }
+        return new TensorDataset(Tensor.FromArray(pixels, count, 1, Size, Size), Tensor.FromArray(classes, count));
+    }
+
+    /// <summary>If nothing is learned, there is no suggestion instead of the lowest rate.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void SuggestsNothingWithoutAFall(int seed) {
+        Tensor.Seed(seed);
+        Sequential model = new(new Dense(8), new Relu(), new Dense(2));
+        RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new Sgd(0.1f), new DataLoader(Data, 16, shuffle: true, seed: seed), 1e-12, 1e-9);
+        Assert.Null(trial.Suggestion);
+        Assert.Equal(200, trial.Rates.Count);
     }
 
     /// <summary>Precision and recall by hand, and a split that keeps rare classes in every part.</summary>

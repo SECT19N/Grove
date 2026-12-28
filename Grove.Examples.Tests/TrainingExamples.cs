@@ -147,7 +147,7 @@ public class TrainingExamples : Example {
         Module model = Networks.Mlp([32], 3);
         RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
 
-        AdamW optimizer = new((float) trial.Suggestion);
+        AdamW optimizer = new((float) (trial.Suggestion ?? 0.001));    // null if no rate made the loss fall clearly
         trial.ToChart().Save("rates.svg");  // look at it: the suggestion is only a guess
         #endregion
         Assert.InRange(optimizer.LearningRate, 1e-6f, 1);

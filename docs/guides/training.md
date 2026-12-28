@@ -69,11 +69,13 @@ Before training, `LearningRateFinder` suggests a learning rate. After training, 
 
 ```csharp
 RateTrial trial = LearningRateFinder.Run(model, new CrossEntropyLoss(), () => new AdamW(), training);
-trial.ToChart().Save("rates.svg");                                   // trial.Suggestion is the rate to start with
+trial.ToChart().Save("rates.svg");                                   // trial.Suggestion is the rate to start with, or null
 
 Sample batch = validation.First();
 LossLandscape landscape = LossLandscape.Compute(model, new CrossEntropyLoss(), batch.Input, batch.Target, new Random(1));
 report.Add(trainer, landscape.ToSurface());
 ```
+
+The suggestion is `null` if the loss did not fall clearly at any rate. That happens with small batches, whose losses differ a lot, and with models that learn little at first. Try more `steps` or larger batches. If that does not help, the model may be hard to train, for example because of many `Sigmoid` layers in a row. `Relu` or `Gelu` between the layers and normalization help then.
 
 `Chart` draws lines, points, bars, histograms, heat maps and image grids from your own numbers. `chart.Save("name.svg")` writes a picture.
