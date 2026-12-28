@@ -6,7 +6,6 @@ Ideas that are agreed on or worth discussing, most useful first.
 
 Video and rare image formats stay outside. Users read them with a tool of their choice and pass tensors through `IDataset<Sample>`.
 
-- [ ] MP3 sounds, which most people have.
 - [ ] Things that are known in advance as inputs of `Forecaster`, such as holidays and prices.
 
 ## Seeing results
@@ -17,7 +16,6 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 - [ ] Other ways to stretch rotary positions, such as `yarn`. The way of Llama 3.1 is only checked against a second calculation, because its models need a licence click.
 - [ ] Whisper: times for the words, larger models, and other languages than English, which were never tested.
-- [ ] Text encoders of other types than `bert`, such as RoBERTa and MPNet.
 - [ ] Reading ONNX files. Writing them works.
 
 ## Models
