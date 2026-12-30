@@ -6,7 +6,7 @@ Thank you for helping with Grove. Bug reports, documentation, tests and code are
 
 - **Bugs:** open an issue with the smallest program that shows the problem.
 - **Small fixes:** send a pull request directly.
-- **New features or larger changes:** open an issue first, so no work is wasted. [TODO.md](TODO.md) lists ideas that are agreed on or worth discussing.
+- **New features or larger changes:** open an issue first, so no work is wasted. The open issues and [TODO.md](TODO.md) list ideas that are agreed on or worth discussing.
 - **Security problems:** do not open a normal issue. See the [security policy](SECURITY.md).
 
 ## Building and testing

@@ -14,13 +14,10 @@ Video and rare image formats stay outside. Users read them with a tool of their 
 
 ## Models from elsewhere
 
+Missing model families and gaps in reading ONNX files are [issues on GitHub](https://github.com/SECT19N/Grove/issues).
+
 - [ ] Other ways to stretch rotary positions, such as `yarn`. The way of Llama 3.1 is only checked against a second calculation, because its models need a licence click.
 - [ ] Whisper: times for the words, larger models, and other languages than English, which were never tested.
-- [ ] More families of text encoders and language models: T5, DeBERTa, ALBERT, ELECTRA, Gemma 2, Phi-4 mini, models with experts, and encoders built like chat models, such as Qwen3-Embedding. [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-model-family) says how.
-- [ ] Trying Mistral, Phi-3, OLMo 2, Granite, SmolLM3 and XLM-RoBERTa with real weights. Their files are several GB each.
-- [ ] Pictures in Gemma 3. Only texts work.
-- [ ] GGUF files of more families than Llama and Qwen.
-- [ ] ONNX files with loops, conditions or quantized operations, and different strides for height and width.
 
 ## Models
 
