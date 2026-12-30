@@ -66,6 +66,26 @@ public class FileExamples : Example {
     }
 
     [Fact]
+    public void Import() {
+        Tensor.Seed(1);
+        Module original = Networks.LeNet(10);
+        Onnx.Save("other.onnx", original, Tensor.Zeros(1, 1, 28, 28));
+        #region OnnxLoad
+        OnnxModel model = Onnx.Load("other.onnx");  // from PyTorch or another program
+        foreach (OnnxSlot input in model.Inputs) {
+            Console.WriteLine($"{input.Name}: {string.Join(" x ", input.Shape.Select(size => size?.ToString() ?? "any"))}");
+        }
+        IReadOnlyDictionary<string, Tensor> outputs = model.Forward(new Dictionary<string, Tensor> { ["input"] = Tensor.Zeros(2, 1, 28, 28) });
+
+        Module network = model.AsModule();  // simpler with only one input, for example for a trainer
+        Tensor scores = network.Forward(Tensor.Zeros(2, 1, 28, 28));
+        #endregion
+        original.SetTraining(false);
+        Check.Close(original.Forward(Tensor.Zeros(2, 1, 28, 28)).ToArray(), scores, 1e-5);
+        Check.Close(scores.ToArray(), outputs["output"]);
+    }
+
+    [Fact]
     public void OtherNames() {
         #region WeightMap
         // A file from another program calls the layer "encoder.fc".

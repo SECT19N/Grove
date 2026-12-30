@@ -100,12 +100,16 @@ public sealed class OnnxTests : IDisposable {
         images.SetTraining(false);
         Tensor input = Tensor.Randn(5, 3, 12, 14);
         Check.Close(images.Forward(input).ToArray(), Run(("input", input))["output"], 1e-5);
+        Check.Close(images.Forward(input).ToArray(), Onnx.Load(path).AsModule().Forward(input), 1e-5);
 
         Sequential words = new(new Embedding(20, 8), new PositionalEmbedding(6), new TransformerEncoderLayer(8, 2, 16, causal: true), new LayerNorm(), new Dense(4));
         Assert.True(Onnx.Save(path, words, Tensor.FromArray([3, 1, 4, 1, 5, 9], 1, 6), wholeNumbers: true).AnyBatchSize);
         words.SetTraining(false);
         input = Tensor.FromArray([.. Enumerable.Range(0, 18).Select(i => (float) i)], 3, 6);
         Check.Close(words.Forward(input).ToArray(), Run(("input", input))["output"], 1e-5);
+        OnnxModel loaded = Onnx.Load(path);
+        Check.Close(words.Forward(input).ToArray(), loaded.AsModule("output").Forward(input), 1e-5);
+        Assert.True(loaded.Inputs.Single() is { Name: "input", IsWhole: true, Shape: [null, 6] });
         Assert.Contains(Graph().Where(field => field.Number is 5), stored => stored.Inner.Single(field => field.Number is 8).Text == words.NamedParameters().First().Name);
     }
 
@@ -131,6 +135,12 @@ public sealed class OnnxTests : IDisposable {
         IReadOnlyDictionary<string, Tensor> expected = model.Forward(new Dictionary<string, Tensor> { ["price"] = price, ["photo"] = photo });
         Check.Close(expected["good"].ToArray(), found["good"], 1e-6);
         Check.Close(expected["best"].ToArray(), found["best"], 1e-6);
+        OnnxModel loaded = Onnx.Load(path);
+        IReadOnlyDictionary<string, Tensor> again = loaded.Forward(new Dictionary<string, Tensor> { ["price"] = price, ["photo"] = photo });
+        Check.Close(expected["good"].ToArray(), again["good"], 1e-6);
+        Check.Close(expected["best"].ToArray(), again["best"], 1e-6);
+        Assert.Contains("price", Assert.Throws<InvalidOperationException>(() => loaded.AsModule()).Message);
+        Assert.Contains("photo", Assert.Throws<ArgumentException>(() => loaded.Forward(new Dictionary<string, Tensor> { ["price"] = price })).Message);
     }
 
     /// <summary>What a file cannot hold gives an error instead of a wrong file, and a fixed batch size is reported with its reason.</summary>
