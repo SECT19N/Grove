@@ -12,7 +12,7 @@ namespace Grove.Generate;
 /// <summary>A published language model with its tokenizer, ready to write or to be trained further.</summary>
 /// <remarks>
 /// <para>Use it to chat or to write with a published model on your own computer. It also is the starting point for teaching one new facts with <c>Adapters</c>.</para>
-/// <para>It reads models built like Llama: Llama, SmolLM2, Qwen 2 and 2.5, and Mistral. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3, SmolLM2 and 3, Gemma 3 (text), Phi-3, OLMo 2, Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModel" /></example>
 public sealed partial class LanguageModel {
@@ -53,8 +53,9 @@ public sealed partial class LanguageModel {
         // The template is a small program. Only the usual instructions are of interest, and they stand in it as plain text.
         string settings = Path.Combine(folder, "tokenizer_config.json");
         using JsonDocument? json = File.Exists(settings) ? Read(settings) : null;
-        return Create(network, tokenizer, json is not null && json.RootElement.TryGetProperty("chat_template", out JsonElement template) && template.ValueKind is JsonValueKind.String ? template.GetString() : null,
-                      Stops(folder, config.RootElement));
+        string own = Path.Combine(folder, "chat_template.jinja");            // newer models keep it in a file of its own
+        string? template = json is not null && json.RootElement.TryGetProperty("chat_template", out JsonElement inside) && inside.ValueKind is JsonValueKind.String ? inside.GetString() : File.Exists(own) ? File.ReadAllText(own) : null;
+        return Create(network, tokenizer, template, Stops(folder, config.RootElement));
     }
 
     /// <summary>Loads a model from a GGUF file, the format of llama.cpp. It holds the settings, the tokenizer and the weights.</summary>
@@ -141,32 +142,39 @@ public sealed partial class LanguageModel {
     /// <param name="options">How to choose tokens, or null for the defaults.</param>
     /// <returns>Pieces of the answer as soon as they are known.</returns>
     public IEnumerable<string> Answer(IEnumerable<ChatMessage> messages, Random random, GenerationOptions? options = null)
-        => Write((Chat ?? throw new InvalidOperationException("This model knows no marks for messages. Use Continue instead.")).Encode(messages), random, options);
+        => Write((Chat ?? throw new InvalidOperationException("This model knows no marks for messages. Use Continue instead.")).Encode(messages), random, options, isNewText: true);
 
     /// <summary>Continues a text, piece by piece.</summary>
     /// <param name="text">Start of the text.</param>
     /// <param name="random">Random number source.</param>
     /// <param name="options">How to choose tokens, or null for the defaults.</param>
     /// <returns>Pieces of the new text as soon as they are known.</returns>
-    public IEnumerable<string> Continue(string text, Random random, GenerationOptions? options = null) => Write(Tokenizer.Encode(text), random, options);
+    public IEnumerable<string> Continue(string text, Random random, GenerationOptions? options = null) => Write([.. Tokenizer.StartIds, .. Tokenizer.Encode(text)], random, options, isNewText: false);
 
-    private IEnumerable<string> Write(int[] prompt, Random random, GenerationOptions? options) {
+    /// <param name="prompt">Tokens before the new ones.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="options">How to choose tokens.</param>
+    /// <param name="isNewText">The new tokens start a text of their own, so the space that some tokenizers put in front of a text is not part of it.</param>
+    private IEnumerable<string> Write(int[] prompt, Random random, GenerationOptions? options, bool isNewText) {
         const char Broken = '\uFFFD';
         const int LongestCharacter = 4;
         options ??= new GenerationOptions();
         List<int> waiting = [];
         foreach (int token in Generator.Stream(Network, prompt, random, options with { StopTokens = [.. options.StopTokens, .. StopTokens] })) {
             waiting.Add(token);
-            string piece = Tokenizer.Decode(waiting);
+            string piece = Decode();
             // A character of several bytes can be spread over several tokens.
             if (!piece.EndsWith(Broken) || waiting.Count >= LongestCharacter) {
                 waiting.Clear();
+                isNewText = false;
                 yield return piece;
             }
         }
         if (waiting.Count > 0) {
-            yield return Tokenizer.Decode(waiting);
+            yield return Decode();
         }
+
+        string Decode() => isNewText ? Tokenizer.Decode(waiting) : Tokenizer.DecodePiece(waiting);
     }
 
     /// <summary>Finds out how to build a published model.</summary>
@@ -205,6 +213,19 @@ public sealed partial class LanguageModel {
     static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {
         if (tokenizer.HasSpecial("<|start_header_id|>") && tokenizer.HasSpecial("<|eot_id|>")) {
             return ChatFormat.Llama3;
+        }
+        if (tokenizer.HasSpecial("<start_of_turn>") && tokenizer.HasSpecial("<end_of_turn>") && tokenizer.HasSpecial("<bos>")) {
+            return ChatFormat.Gemma;
+        }
+        if (tokenizer.HasSpecial("<|start_of_role|>") && tokenizer.HasSpecial("<|end_of_role|>")) {
+            return ChatFormat.Granite;
+        }
+        if (tokenizer.HasSpecial("<|user|>") && tokenizer.HasSpecial("<|assistant|>") && tokenizer.HasSpecial("<|end|>")) {
+            return ChatFormat.Phi3;
+        }
+        // OLMo 2 also has the tokens of ChatML, but its template does not use them.
+        if (template is not null && template.Contains("<|user|>") && !template.Contains("<|im_start|>")) {
+            return tokenizer.HasSpecial("<|endoftext|>") && !tokenizer.HasSpecial("<|user|>") ? ChatFormat.Olmo2 : null;
         }
         if (!tokenizer.HasSpecial("<|im_start|>") || !tokenizer.HasSpecial("<|im_end|>")) {
             return null;

@@ -25,32 +25,124 @@ internal sealed record DecoderPlan(int VocabularySize, TransformerOptions Option
 internal static class DecoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, DecoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, DecoderPlan>> {
-        ["llama"] = Llama, ["mistral"] = Mistral, ["qwen2"] = settings => With(Llama(settings), options => options with { QueryBias = true }), ["qwen3"] = settings => With(Llama(settings), options => options with { QueryNorms = true })
+        ["llama"] = settings => Llama(settings), ["mistral"] = Mistral, ["qwen2"] = settings => With(Llama(settings), options => options with { QueryBias = true }), ["qwen3"] = settings => With(Llama(settings), options => options with { QueryNorms = true }),
+        ["smollm3"] = SmolLm3, ["gemma3_text"] = Gemma3, ["phi3"] = Phi3, ["olmo2"] = Olmo2, ["granite"] = Granite, ["gpt2"] = Gpt2
     };
 
     static DecoderPlan With(DecoderPlan plan, Func<TransformerOptions, TransformerOptions> change) => plan with { Options = change(plan.Options) };
 
-    static DecoderPlan Mistral(ModelSettings settings) {
-        settings.Refuse(settings.Has("sliding_window"), "attention to nearby tokens only (sliding_window)");
-        return Llama(settings);
+    static DecoderPlan WithNames(DecoderPlan plan, params (string Pattern, string? Replacement)[] first) => plan with { Rename = WeightMap.Rules([.. first, .. LlamaNames(plan.Options.SeparateOutput)]) };
+
+    /// <summary>Llama, in which each token sees only the last few thousand.</summary>
+    static DecoderPlan Mistral(ModelSettings settings)
+        => With(Llama(settings), options => settings.Has("sliding_window") ? options with { Details = new LayerDetails { Window = settings.Number("sliding_window") } } : options);
+
+    /// <summary>Llama, but every fourth layer does not know the positions. In the file, 1 stands for a layer that does.</summary>
+    static DecoderPlan SmolLm3(ModelSettings settings) {
+        DecoderPlan plan = Llama(settings, isTied: true);
+        int interval = settings.Whole("no_rope_layer_interval") ?? 4, layers = plan.Options.Layers;
+        bool[] rotary = settings.Has("no_rope_layers") ? [.. settings.Part("no_rope_layers").EnumerateArray().Select(layer => layer.GetInt32() is not 0)] : [.. Enumerable.Range(1, layers).Select(layer => layer % interval is not 0)];
+        return With(plan, options => options with { LayerAttentions = [.. rotary.Select(uses => new LayerAttention(Rotary: uses))] });
+    }
+
+    /// <summary>Four norms in each layer, gates with GELU, and most layers see only near tokens and turn them with another base.</summary>
+    static DecoderPlan Gemma3(ModelSettings settings) {
+        settings.Refuse(settings.Has("attn_logit_softcapping") || settings.Has("final_logit_softcapping"), "limited scores (attn_logit_softcapping, final_logit_softcapping)");
+        settings.Refuse(settings.IsTrue("use_bidirectional_attention"), "attention in both directions (use_bidirectional_attention)");
+        settings.Expect("hidden_activation", "the activation", "gelu_pytorch_tanh");
+        DecoderPlan plan = Llama(settings, isTied: true, knowsLayerTypes: true);
+        int layers = plan.Options.Layers, every = settings.Whole("sliding_window_pattern") ?? settings.Whole("_sliding_window_pattern") ?? 6;
+        bool[] isNear = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() is not "full_attention")] : [.. Enumerable.Range(1, layers).Select(layer => layer % every is not 0)];
+        LayerAttention near = new(settings.Number("sliding_window"), settings.RotaryBaseOf("sliding_attention") ?? settings.Real("rope_local_base_freq") ?? 10000);
+        return WithNames(With(plan, options => options with {
+            QueryNorms = true, TokenFactor = MathF.Sqrt(options.Features), Activation = FeedForwardActivation.GeluTanh, LayerAttentions = [.. isNear.Select(own => own ? near : new LayerAttention())],
+            RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("rope_theta") ?? 1_000_000,
+            Details = new LayerDetails { Placement = NormPlacement.Around, AttentionScale = 1 / MathF.Sqrt(settings.Real("query_pre_attn_scalar") ?? 256) }
+        }), ("\\.post_attention_layernorm\\.weight$", ".attentionOutputNorm.scale"), ("\\.pre_feedforward_layernorm\\.weight$", ".feedForwardNorm.scale"), ("\\.post_feedforward_layernorm\\.weight$", ".feedForwardOutputNorm.scale")) with {
+            // The file holds how far each scale is from 1.
+            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("norm.weight", StringComparison.Ordinal) ? new WeightSource(entry.Value.Shape, () => entry.Value.Read() + 1f) : entry.Value)
+        };
+    }
+
+    /// <summary>Llama with joined weights.</summary>
+    static DecoderPlan Phi3(ModelSettings settings) {
+        settings.Refuse(settings.Real("partial_rotary_factor") is not (null or 1), "rotary positions for a part of each head (partial_rotary_factor)");
+        DecoderPlan plan = Mistral(settings);
+        int heads = plan.Options.Heads, shared = plan.KeyValueHeads ?? heads;
+        return plan with {
+            Prepare = tensors => {
+                Dictionary<string, WeightSource> parts = [];
+                foreach ((string name, WeightSource joined) in WeightMap.Split(tensors, "\\.gate_up_proj\\.", ".gate_proj.", ".up_proj.")) {
+                    if (!name.Contains(".qkv_proj.")) {
+                        parts.Add(name, joined);
+                        continue;
+                    }
+                    int all = heads + 2 * shared, size = joined.Shape[0] / all;
+                    if (joined.Shape[0] % all is not 0) {
+                        throw new InvalidDataException($"{name} is [{string.Join(", ", joined.Shape)}], which does not fit {heads} heads.");
+                    }
+                    foreach ((string part, int start, int count) in new[] { ("q", 0, heads), ("k", heads, shared), ("v", heads + shared, shared) }) {
+                        parts.Add(name.Replace(".qkv_proj.", $".{part}_proj."), new WeightSource([count * size, .. joined.Shape[1..]], () => joined.Read().Slice(0, start * size, (start + count) * size)));
+                    }
+                }
+                return parts;
+            }
+        };
+    }
+
+    /// <summary>Llama with the norms after each block, and with norms for all queries and all keys together.</summary>
+    static DecoderPlan Olmo2(ModelSettings settings)
+        => WithNames(With(Llama(settings), options => options with { QueryNorms = true, Details = new LayerDetails { Placement = NormPlacement.AfterBlock, JointQueryNorms = true } }),
+                     ("\\.post_attention_layernorm\\.weight$", ".attentionNorm.scale"), ("\\.post_feedforward_layernorm\\.weight$", ".feedForwardNorm.scale"));
+
+    /// <summary>Llama with four fixed factors.</summary>
+    static DecoderPlan Granite(ModelSettings settings) => With(Llama(settings), options => options with {
+        TokenFactor = settings.Real("embedding_multiplier") ?? 1, ScoreFactor = 1 / (settings.Real("logits_scaling") ?? 1),
+        Details = new LayerDetails { AttentionScale = settings.Real("attention_multiplier") ?? 1, OutputFactor = settings.Real("residual_multiplier") ?? 1 }
+    });
+
+    /// <summary>The older design, with learned positions, joined weights, and matrices that are stored the other way round.</summary>
+    static DecoderPlan Gpt2(ModelSettings settings) {
+        settings.Expect("activation_function", "the activation", "gelu_new", "gelu_pytorch_tanh");
+        settings.Refuse(settings.IsTrue("scale_attn_by_inverse_layer_idx"), "scores that depend on the layer (scale_attn_by_inverse_layer_idx)");
+        settings.Refuse(!settings.Flag("scale_attn_weights", true), "attention without scaling (scale_attn_weights)");
+        int features = settings.Number("n_embd");
+        bool isTied = settings.Flag("tie_word_embeddings", true);
+        return new DecoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = features, Heads = settings.Number("n_head"), Layers = settings.Number("n_layer"), HiddenSize = settings.Has("n_inner") ? settings.Number("n_inner") : 4 * features, MaxLength = settings.Number("n_positions"),
+            NormEpsilon = settings.Real("layer_norm_epsilon") ?? 1e-5f, QueryBias = true, OutputBias = true, Activation = FeedForwardActivation.GeluTanh, SeparateOutput = !isTied
+        }, null, WeightMap.Rules(
+            ("^lm_head\\.weight$", isTied ? null : "output"), ("^transformer\\.", ""), ("\\.attn\\.(masked_)?bias$", null), ("^wte\\.weight$", "tokens"), ("^wpe\\.weight$", "positions.table"), ("^ln_f\\.", "norm."), ("^h\\.", "layer"),
+            ("\\.ln_1\\.", ".attentionNorm."), ("\\.ln_2\\.", ".feedForwardNorm."), ("([nN]orm)\\.weight$", "$1.scale"), ("([nN]orm)\\.bias$", "$1.shift"),
+            ("\\.attn\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attn\\.c_proj\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),
+            ("\\.mlp\\.c_fc\\.", ".feedForward.layers.0."), ("\\.mlp\\.c_proj\\.", ".feedForward.layers.1."), ("\\.weight$", ".weights"))) {
+            IsModern = false,
+            Prepare = tensors => WeightMap.Split(tensors.ToDictionary(entry => entry.Key, entry => entry.Value.Shape is [int inputs, int outputs] && (entry.Key.Contains(".c_") && entry.Key.EndsWith(".weight", StringComparison.Ordinal))
+                ? new WeightSource([outputs, inputs], () => entry.Value.Read().T) : entry.Value), "\\.attn\\.c_attn\\.", ".attn.query.", ".attn.key.", ".attn.value.")
+        };
     }
 
     /// <summary>Settings that all families after Llama share.</summary>
-    static DecoderPlan Llama(ModelSettings settings) {
+    /// <param name="settings">Content of config.json.</param>
+    /// <param name="isTied">Whether one table reads and writes tokens if the file does not say so.</param>
+    /// <param name="knowsLayerTypes">The family has layers of several kinds and takes care of them.</param>
+    static DecoderPlan Llama(ModelSettings settings, bool isTied = false, bool knowsLayerTypes = false) {
+        isTied = settings.Flag("tie_word_embeddings", isTied);
         int features = settings.Number("hidden_size"), heads = settings.Number("num_attention_heads");
         // Newer files keep everything about rotary positions in one place, and the base is in there too.
         JsonElement rotary = settings.Has("rope_parameters") ? settings.Part("rope_parameters") : settings.Part("rope_scaling");
+        rotary = knowsLayerTypes && rotary.ValueKind is JsonValueKind.Object && rotary.TryGetProperty("full_attention", out JsonElement whole) ? whole : rotary;
         settings.Refuse(settings.IsTrue("attention_bias"), "offsets in the attention output (attention_bias)");
         settings.Refuse(settings.IsTrue("mlp_bias"), "offsets in the feed-forward blocks (mlp_bias)");
         settings.Refuse(settings.IsTrue("use_sliding_window"), "attention to nearby tokens only (sliding_window)");
-        settings.Refuse(settings.Has("layer_types") && settings.Part("layer_types").EnumerateArray().Any(kind => kind.GetString() is not "full_attention"), "layers that see only a part of the text (layer_types)");
+        settings.Refuse(!knowsLayerTypes && settings.Has("layer_types") && settings.Part("layer_types").EnumerateArray().Any(kind => kind.GetString() is not "full_attention"), "layers that see only a part of the text (layer_types)");
         settings.Expect("hidden_act", "the activation", "silu");
         return new DecoderPlan(settings.Number("vocab_size"), new TransformerOptions {
             Features = features, Heads = heads, Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
             RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? settings.Real("rope_theta") ?? 10000, RotaryScaling = ReadScaling(settings, rotary),
             HeadSize = settings.Has("head_dim") && settings.Number("head_dim") != (float) features / heads ? settings.Number("head_dim") : null,
-            NormEpsilon = settings.Real("rms_norm_eps") ?? throw new InvalidDataException($"{settings.Source} has no valid 'rms_norm_eps'."), SeparateOutput = !settings.IsTrue("tie_word_embeddings")
-        }, settings.Has("num_key_value_heads") ? settings.Number("num_key_value_heads") : null, WeightMap.Rules([.. LlamaNames(!settings.IsTrue("tie_word_embeddings"))]));
+            NormEpsilon = settings.Real("rms_norm_eps") ?? throw new InvalidDataException($"{settings.Source} has no valid 'rms_norm_eps'."), SeparateOutput = !isTied
+        }, settings.Has("num_key_value_heads") ? settings.Number("num_key_value_heads") : null, WeightMap.Rules(LlamaNames(!isTied)));
     }
 
     /// <summary>The names of Llama, which nearly all later families kept.</summary>

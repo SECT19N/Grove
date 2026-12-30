@@ -20,6 +20,9 @@ internal sealed class ModelSettings(JsonElement root, string source) {
     /// <summary>Whether a setting is there and true.</summary>
     public bool IsTrue(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.True;
 
+    /// <summary>Whether a setting is true, with a value for files that leave it out.</summary>
+    public bool Flag(string setting, bool usual) => Has(setting) ? IsTrue(setting) : usual;
+
     /// <summary>A text, or null.</summary>
     public string? Text(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.String ? value.GetString() : null;
 

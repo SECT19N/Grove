@@ -74,7 +74,19 @@ public sealed class LanguageModelDataset : IDataset<Sample> {
 /// <param name="Text">What they say.</param>
 public sealed record ChatMessage(string Role, string Text);
 
-/// <summary>How a model marks the messages of a conversation. The marks are special tokens of its tokenizer.</summary>
+/// <summary>How the name of the speaker is written in front of a message.</summary>
+public enum RoleMark {
+    /// <summary>The name is text between two tokens, or after one.</summary>
+    Between,
+
+    /// <summary>The name and what is around it are one token, such as &lt;|user|&gt;.</summary>
+    OneToken,
+
+    /// <summary>The name and what is around it are plain text.</summary>
+    Text
+}
+
+/// <summary>How a model marks the messages of a conversation. Usually, the marks are special tokens of its tokenizer.</summary>
 public sealed record ChatFormat {
     /// <summary>Token at the very beginning, or null.</summary>
     public string? Beginning { get; init; }
@@ -96,6 +108,33 @@ public sealed record ChatFormat {
 
     /// <summary>Instructions to use if a conversation has none, or null.</summary>
     public string? UsualSystem { get; init; }
+
+    /// <summary>How the name of the speaker is written.</summary>
+    public RoleMark Mark { get; init; }
+
+    /// <summary>What the model calls itself instead of "assistant", such as "model" for Gemma, or null.</summary>
+    public string? AssistantName { get; init; }
+
+    /// <summary>Only answers get the end token, as in OLMo 2. Other messages just end with <see cref="AfterEnd"/>.</summary>
+    public bool OnlyAnswersEnd { get; init; }
+
+    /// <summary>The model knows no instructions of their own, so they go in front of the first message, as in Gemma.</summary>
+    public bool JoinsSystem { get; init; }
+
+    /// <summary>Take away spaces and line breaks around each message.</summary>
+    public bool Trims { get; init; }
+
+    /// <summary>The format of Gemma.</summary>
+    public static ChatFormat Gemma { get; } = new() { Beginning = "<bos>", BeforeRole = "<start_of_turn>", BeforeText = "\n", End = "<end_of_turn>", AfterEnd = "\n", AssistantName = "model", JoinsSystem = true, Trims = true };
+
+    /// <summary>The format of Phi-3. Its marks swallow the line breaks after them, so there are none here.</summary>
+    public static ChatFormat Phi3 { get; } = new() { Mark = RoleMark.OneToken, BeforeRole = "<|", AfterRole = "|>", BeforeText = "", End = "<|end|>", Trims = true };
+
+    /// <summary>The format of OLMo 2. Its marks are plain text, so a message could imitate them.</summary>
+    public static ChatFormat Olmo2 { get; } = new() { Beginning = "<|endoftext|>", Mark = RoleMark.Text, BeforeRole = "<|", AfterRole = "|>", BeforeText = "\n", End = "<|endoftext|>", AfterEnd = "\n", OnlyAnswersEnd = true };
+
+    /// <summary>The format of Granite 3.</summary>
+    public static ChatFormat Granite { get; } = new() { BeforeRole = "<|start_of_role|>", AfterRole = "<|end_of_role|>", BeforeText = "", End = "<|end_of_text|>", AfterEnd = "\n" };
 
     /// <summary>The format of Qwen, SmolLM2 and many others (ChatML).</summary>
     /// <param name="usualSystem">Instructions to use if a conversation has none, or null. Models answer best with those from their training.</param>
@@ -168,6 +207,12 @@ public sealed class ChatTemplate {
         if (format?.UsualSystem is string usual && all is not [{ Role: System }, ..]) {
             all = [new ChatMessage(System, usual), .. all];
         }
+        if (format is { Trims: true }) {
+            all = [.. all.Select(message => message with { Text = message.Text.Trim() })];
+        }
+        if (format is { JoinsSystem: true } && all is [{ Role: System } instructions, var first, .. var later]) {
+            all = [first with { Text = instructions.Text + "\n\n" + first.Text }, .. later];
+        }
         IEnumerable<(int[], bool)> parts = all.SelectMany(Parts);
         return format?.Beginning is string beginning && all.Length > 0 ? parts.Prepend(([tokenizer.SpecialId(beginning)], false)) : parts;
     }
@@ -176,6 +221,9 @@ public sealed class ChatTemplate {
         if (message.Role is Assistant) {
             yield return (Opening(message.Role), false);
             yield return ([.. tokenizer.Encode(message.Text), EndId], true);
+        } else if (format is { OnlyAnswersEnd: true }) {
+            yield return (Opening(message.Role, message.Text + format.AfterEnd), false);
+            yield break;
         } else {
             yield return ([.. Opening(message.Role, message.Text), EndId], false);
         }
@@ -185,7 +233,17 @@ public sealed class ChatTemplate {
     }
 
     /// <summary>The start of a message. The text goes along, because a line break at its beginning may join the one before it.</summary>
-    private int[] Opening(string role, string text = "") => format is null ? [tokenizer.SpecialId($"<{role}>"), .. tokenizer.Encode(text)]
-        : format.AfterRole is null ? [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role + format.BeforeText + text)]
-        : [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role), tokenizer.SpecialId(format.AfterRole), .. tokenizer.Encode(format.BeforeText + text)];
+    private int[] Opening(string role, string text = "") {
+        if (format is null) {
+            return [tokenizer.SpecialId($"<{role}>"), .. tokenizer.Encode(text)];
+        }
+        role = role is Assistant ? format.AssistantName ?? role : role;
+        text = format.BeforeText + text;
+        return format.Mark switch {
+            RoleMark.OneToken => [tokenizer.SpecialId(format.BeforeRole + role + format.AfterRole), .. tokenizer.Encode(text)],
+            RoleMark.Text => tokenizer.Encode(format.BeforeRole + role + format.AfterRole + text),
+            _ => format.AfterRole is null ? [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role + text)]
+                : [tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(role), tokenizer.SpecialId(format.AfterRole), .. tokenizer.Encode(text)]
+        };
+    }
 }
