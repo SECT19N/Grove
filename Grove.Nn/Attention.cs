@@ -10,12 +10,19 @@ public static class Attention {
     /// <param name="values">What is passed on when a key matches.</param>
     /// <param name="mask">Added to the scores: 0 keeps, minus infinity blocks.</param>
     /// <returns>The attended values.</returns>
-    public static Tensor ScaledDotProduct(Tensor queries, Tensor keys, Tensor values, Tensor? mask = null) {
+    public static Tensor ScaledDotProduct(Tensor queries, Tensor keys, Tensor values, Tensor? mask = null) => Weights(queries, keys, mask).MatMul(values);
+
+    /// <summary>How much each query takes from each key: softmax(queries * keys transposed / sqrt(features) + mask).</summary>
+    /// <param name="queries">What each position is looking for, [..., time, features].</param>
+    /// <param name="keys">What each position offers, [..., contextTime, features].</param>
+    /// <param name="mask">Added to the scores: 0 keeps, minus infinity blocks.</param>
+    /// <returns>Shares shaped [..., time, contextTime]. Each row adds up to 1.</returns>
+    public static Tensor Weights(Tensor queries, Tensor keys, Tensor? mask = null) {
         Tensor scores = queries.MatMul(keys.T) / MathF.Sqrt(queries.Size(-1));
         if (mask is not null) {
             scores = scores + mask;
         }
-        return Activations.Softmax(scores, -1).MatMul(values);
+        return Activations.Softmax(scores, -1);
     }
 
     /// <summary>0 keeps a score and minus infinity blocks it.</summary>

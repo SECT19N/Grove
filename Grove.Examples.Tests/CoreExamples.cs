@@ -131,6 +131,20 @@ public class CoreExamples : Example {
     }
 
     [Fact]
+    public void GradientsInTheMiddle() {
+        #region Tensor.GradientsOf
+        Tensor x = Tensor.FromArray([3], 1).TrackGradient();
+        Tensor middle = x * x;  // 9
+        Tensor y = 2 * middle;
+
+        Tensor[] slopes = y.GradientsOf(middle, x);  // 2 and 12, and x.Grad stays empty
+        #endregion
+        Check.Close(2, slopes[0].Item());
+        Check.Close(12, slopes[1].Item());
+        Assert.Null(x.Grad);
+    }
+
+    [Fact]
     public void NoGradient() {
         #region Autograd
         Module model = Networks.Mlp([16], 3);

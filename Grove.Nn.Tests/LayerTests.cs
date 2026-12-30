@@ -204,6 +204,22 @@ public class AttentionTests {
         Check.Close([1, 2], [3, 5], output);
     }
 
+    /// <summary>Watchers see the shares of the attention, until they stop.</summary>
+    [Fact]
+    public void WatchedWeights() {
+        MultiHeadAttention layer = new(8, 4, causal: true, keyValueHeads: 2);
+        Tensor input = Tensor.Randn(2, 3, 8), before = layer.Forward(input);
+        List<Tensor> seen = [];
+        using (layer.WatchWeights(seen.Add)) {
+            Check.Close(before.ToArray(), layer.Forward(input));
+        }
+        layer.Forward(input);
+        Tensor weights = Assert.Single(seen);
+        Assert.Equal([2, 4, 3, 3], weights.Shape);
+        Assert.All(weights.Sum(-1).ToArray(), sum => Check.Close(1, sum));
+        Assert.Equal(0, weights.ToArray()[1]);                              // the first position cannot see the second
+    }
+
     /// <summary>Later positions are blocked.</summary>
     [Fact]
     public void CausalMask() {

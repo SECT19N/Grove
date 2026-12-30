@@ -78,6 +78,19 @@ public sealed class Siglip : MultiModule {
         return images.MatMul(texts.T) * scale.Value.Exp() + shift.Value;
     }
 
+    /// <summary>Compares images with one text, to see with a heatmap which part of a photo fits it.</summary>
+    /// <param name="tokens">Token ids of one text, [length] or [1, length].</param>
+    /// <returns>A function from one image to its score.</returns>
+    public Func<Tensor, Tensor> ScoreOf(Tensor tokens) {
+        tokens = tokens.Rank is 1 ? tokens.Unsqueeze(0) : tokens;
+        if (tokens.Size(0) is not 1) {
+            throw new ArgumentException("Give one text.", nameof(tokens));
+        }
+        using IDisposable pause = Autograd.NoGrad();
+        Tensor text = EmbedTexts(tokens);
+        return images => Compare(EmbedImages(images), text);
+    }
+
     /// <inheritdoc/>
     protected override IReadOnlyDictionary<string, Tensor> Run(IReadOnlyDictionary<string, Tensor> inputs) {
         Tensor images = EmbedImages(inputs["images"]), texts = EmbedTexts(inputs["texts"]);

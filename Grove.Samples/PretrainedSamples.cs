@@ -50,6 +50,33 @@ static class PretrainedSamples {
         }
     }
 
+    /// <summary>Draws where a network looks, once with every method that fits it. The pictures land in the current folder, such as heatmap-resnet18-gradcam.png.</summary>
+    /// <param name="arguments">Image file, and optionally the name of a network and the number of the class to explain.</param>
+    public static void DrawHeatmaps(string[] arguments) {
+        if (arguments.Length is 0) {
+            throw new ArgumentException("Name a JPEG, PNG or BMP file.");
+        }
+        (string name, Func<bool, int, Sequential> create) = Choose(arguments.Length > 1 ? arguments[1] : "resnet18")[0];
+        int? classId = arguments.Length > 2 ? int.Parse(arguments[2]) : null;
+        string[] names = Pretrained.ImageNetClasses(download: true);
+        Module model = create(true, 224);
+        Tensor photo = new Compose(new ResizeShortSide(256), new CenterCrop(224, 224)).Apply(ImageFile.Read(arguments[0], 3), new Random(0));
+        Draw("gradcam", () => Heatmaps.GradCam(model, photo, classId));
+        Draw("gradients", () => Heatmaps.IntegratedGradients(model, photo, classId));
+        Draw("occlusion", () => Heatmaps.Occlusion(model, photo, classId));
+        if (name is "vit") {
+            Draw("rollout", () => Heatmaps.AttentionRollout(model, photo));
+        }
+
+        void Draw(string method, Func<Heatmap> compute) {
+            long start = Stopwatch.GetTimestamp();
+            Heatmap map = compute();
+            string file = $"heatmap-{name}-{method}.png";
+            ImageFile.WritePng(file, map.Over(photo));
+            Console.WriteLine($"{file} in {Stopwatch.GetElapsedTime(start).TotalSeconds:F1} s{(map.ClassId is int id ? $", for {names[id]}" : "")}");
+        }
+    }
+
     /// <summary>Trains on a small image folder, once from nothing and once starting from pretrained weights. It can also compare all pretrained networks.</summary>
     /// <param name="arguments">Folder, and optionally the number of epochs, the image size, which folder names the class (top, last or path), and the pretrained networks to compare, such as "nothing,resnet18,vit", or "all".</param>
     public static void FineTune(string[] arguments) {

@@ -163,3 +163,49 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 - `TransformExtensions.Mosaic` sometimes joins four photos into one, which helps with small datasets.
 - With `Examples` in `HtmlReport`, the report shows the photos with their boxes.
 - The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.91 for `map50` and 0.51 for `map` after 20 epochs, in about 8 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+
+## Seeing where a model looks
+
+A heatmap colors the parts of a photo that mattered for an answer. This helps to find models that are right for the wrong reason, for example because all photos of boats show water:
+
+```csharp
+using Grove.Diagnostics;
+
+Tensor photo = plain.Apply(ImageFile.Read("photo.png", channels: 3), new Random());
+Heatmap map = Heatmaps.GradCam(model, photo);                               // for the class with the highest score
+ImageFile.WritePng("looks.png", map.Over(photo));
+Heatmap dog = Heatmaps.GradCam(model, photo, classId: 1);                   // what speaks for a dog?
+```
+
+| `Heatmaps.` | Works with | Shows | Work |
+|---|---|---|---|
+| `GradCam` | CNNs, and less reliably transformers | regions that raised the score of a class | 1 run and 1 backward pass |
+| `Occlusion` | every model | how far the score falls when a square is covered | 65 runs for a square photo |
+| `IntegratedGradients` | every model with gradients | single pixels for and against a class | 32 runs and backward passes |
+| `AttentionRollout` | transformers with `PatchEmbedding` and `TransformerEncoderLayer` | where information came from, for no class in particular | 1 run |
+
+For a CNN, start with `GradCam`. For a transformer, take `Occlusion`, or `AttentionRollout` if it must be quick. If a result surprises you, compare two methods.
+
+| | `GradCam` | `Occlusion` | `IntegratedGradients` | `AttentionRollout` |
+|---|---|---|---|---|
+| `ResNet18` | ![Glow over the head of the dog](../images/heatmaps/cnn-gradcam.jpg) | ![The brightest square covers the top of the head](../images/heatmaps/cnn-occlusion.jpg) | ![Dots on the face and fur](../images/heatmaps/cnn-gradients.jpg) | |
+| `VitTiny` | ![Glow in the corners of the photo, not on the dog](../images/heatmaps/vit-gradcam.jpg) | ![The brightest square covers an eye](../images/heatmaps/vit-occlusion.jpg) | ![Dots on the face, the fence and the grass](../images/heatmaps/vit-gradients.jpg) | ![Glow over the face and body of the dog](../images/heatmaps/vit-rollout.jpg) |
+
+Both networks are 97% sure of a golden retriever. `GradCam` misses the dog for `VitTiny`: on 13 photos, its maps hardly agreed with those of `Occlusion` (mean correlation 0.06, and 0.29 for `AttentionRollout`). Photo: [David Whelan](https://commons.wikimedia.org/wiki/File:Golden_retriever_alert_(30190754125).jpg), CC0.
+
+Models with other outputs need a function that returns the score to explain:
+
+```csharp
+Detection found = detector.Find(photo.Unsqueeze(0))[0];
+Heatmaps.GradCam(detector, photo, detector.ScoreOf(photo, found));          // one box
+Heatmaps.GradCam(siglip, photo, siglip.ScoreOf(tokens));                    // how well a text fits
+Heatmaps.AttentionRollout(siglip, photo, siglip.EmbedImages);
+Heatmaps.Occlusion(own, photo, image => own.Forward(image).Slice(1, 0, 1).Reshape(1));     // anything else
+```
+
+- A heatmap shows what influenced a score. It does not prove that the model has a good reason, and it does not say whether the answer is right.
+- `GradCam` chooses the layer itself. For a model of your own, name one if needed: `layer: "stage3"`. Earlier layers give finer but less meaningful maps. For a transformer with a class token, do not name the last layer, because its patches no longer matter.
+- `IntegratedGradients` looks like scattered dots on real photos. That is normal. To see regions, take another method.
+- For segmentation networks, the map explains all pixels of the class together.
+- Colors can be compared within one map, but not between two.
+- The sample `heatmap` draws all of them for a photo: `dotnet run -c Release --project Grove.Samples -- heatmap photo.jpg vit`.

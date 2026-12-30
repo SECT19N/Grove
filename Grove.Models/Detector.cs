@@ -78,6 +78,31 @@ public sealed class Detector : Module {
         return Tensor.Cat(2, middleX - distances[0], middleY - distances[1], middleX + distances[2], middleY + distances[3], place, classes);
     }
 
+    /// <summary>Follows one found object, to see with a heatmap what it was found by.</summary>
+    /// <param name="image">The photo in which it was found, [channels, height, width] or with a batch of 1.</param>
+    /// <param name="found">One result of <see cref="Find"/> for this photo.</param>
+    /// <returns>A function from images of the same size to the raw score of the cell that found the object.</returns>
+    public Func<Tensor, Tensor> ScoreOf(Tensor image, Detection found) {
+        if (found.Class < 0 || found.Class >= classCount) {
+            throw new ArgumentException($"The model has no class {found.Class}.", nameof(found));
+        }
+        image = image.Rank is 3 ? image.Unsqueeze(0) : image;
+        if (image.Rank is not 4 || image.Size(0) is not 1) {
+            throw new ArgumentException("Give one photo, the one with the object.", nameof(image));
+        }
+        int column = DetectionOutput.ClassStart + found.Class, cell = 0;
+        bool wasTraining = IsTraining;
+        SetTraining(false);
+        try {
+            using IDisposable pause = Autograd.NoGrad();
+            float[][] rows = [.. Forward(image).ToArray().Chunk(DetectionOutput.ClassStart + classCount)];
+            cell = Enumerable.Range(0, rows.Length).MinBy(row => Enumerable.Range(0, 4).Sum(side => Math.Abs(rows[row][side] - found.Box[side])));
+        } finally {
+            SetTraining(wasTraining);
+        }
+        return images => Forward(images).Slice(1, cell, cell + 1).Slice(2, column, column + 1).Reshape(1);
+    }
+
     /// <summary>Finds the objects in images.</summary>
     /// <param name="images">Images shaped [batch, channels, height, width].</param>
     /// <param name="leastScore">Boxes with a lower chance are left out.</param>
