@@ -191,6 +191,7 @@ public sealed class Bert : Module {
     private readonly Module norm;
     private readonly Module? tokenNorm;
     private readonly bool normsLast;
+    private readonly bool hasWindow;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -207,6 +208,7 @@ public sealed class Bert : Module {
         positions = options.Rotary ? null : AddChild(new PositionalEmbedding(maxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         normsLast = options.NormsLast;
+        hasWindow = options.Details?.Window is not null || options.LayerAttentions?.Any(layer => layer.Window is not null) is true;
         layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, gated: options.Rotary,
                                                                                             rotary: options.Rotary && TransformerParts.IsRotary(options, i), attentionBias: normsLast, activation: TransformerParts.ActivationOf(options),
                                                                                             epsilon: options.NormEpsilon, rotaryBase: TransformerParts.BaseOf(options, i), rotaryScaling: TransformerParts.ScalingOf(options, i),
@@ -236,6 +238,11 @@ public sealed class Bert : Module {
         hidden = positions?.Forward(hidden) ?? hidden;
         hidden = dropout.Forward(normsLast ? norm.Forward(hidden) : tokenNorm?.Forward(hidden) ?? hidden);
         Tensor mask = Attention.PaddingMask(Keep(input));
+        if (hasWindow) {
+            // Padding far from the text would see nothing at all through a window, which has no result. So every position also sees itself. For real tokens this changes nothing.
+            Tensor places = Tensor.Arange(input.Size(1));
+            mask = Tensor.Where(places.Unsqueeze(1).Eq(places.Unsqueeze(0)), Tensor.Zeros(1), mask);
+        }
         if (distances is not null) {
             mask = mask + distances.Lookup(Positions.DistanceGroups(input.Size(1), distances.Shape[0])).Permute(2, 0, 1).Unsqueeze(0);      // [1, heads, time, time]
         }

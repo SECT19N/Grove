@@ -39,6 +39,10 @@ internal sealed class ModelSettings(JsonElement root, string source) {
     /// <summary>A group of settings or a list, or an undefined element.</summary>
     public JsonElement Part(string setting) => Has(setting) ? root.GetProperty(setting) : default;
 
+    /// <summary>Base of the rotary positions for one kind of layer, or null. Newer files list the kinds in rope_parameters.</summary>
+    /// <param name="kind">Name of the kind, such as "full_attention".</param>
+    public float? RotaryBaseOf(string kind) => Part("rope_parameters") is { ValueKind: JsonValueKind.Object } all && all.TryGetProperty(kind, out JsonElement own) ? Real(own, "rope_theta") : null;
+
     /// <summary>Notes something that Grove cannot do.</summary>
     /// <param name="isUsed">Whether the model asks for it.</param>
     /// <param name="what">Description with the name of the setting.</param>

@@ -1,0 +1,75 @@
+using System.Numerics;
+
+namespace Grove.Generate.Tests;
+
+/// <summary>The published calculations, written with plain loops and 64-bit numbers. Rows are positions in the text.</summary>
+internal static class Formulas {
+    /// <summary>Weights with the outputs first, as in published files.</summary>
+    public static double[][] Dense(double[][] rows, Tensor weights, Tensor? bias = null) {
+        float[] numbers = weights.ToArray();
+        float[]? offsets = bias?.ToArray();
+        int outputs = weights.Size(0), inputs = weights.Size(1);
+        return [.. rows.Select(row => Enumerable.Range(0, outputs).Select(output => Enumerable.Range(0, inputs).Sum(input => row[input] * numbers[output * inputs + input]) + (offsets?[output] ?? 0)).ToArray())];
+    }
+
+    /// <summary>Rows of a table.</summary>
+    public static double[][] Rows(Tensor table, IEnumerable<int> rows) {
+        float[] numbers = table.ToArray();
+        int size = table.Size(1);
+        return [.. rows.Select(row => Array.ConvertAll(numbers[(row * size)..((row + 1) * size)], value => (double) value))];
+    }
+
+    public static double[][] LayerNorm(double[][] rows, Tensor scale, Tensor? shift, double epsilon) {
+        float[] scales = scale.ToArray();
+        float[]? shifts = shift?.ToArray();
+        return [.. rows.Select(row => {
+            double mean = row.Average(), spread = Math.Sqrt(row.Average(value => (value - mean) * (value - mean)) + epsilon);
+            return row.Select((value, i) => (value - mean) / spread * scales[i] + (shifts?[i] ?? 0)).ToArray();
+        })];
+    }
+
+    /// <param name="added">Added to the stored scale. It is 1 for Gemma.</param>
+    public static double[][] RmsNorm(double[][] rows, Tensor scale, double epsilon, double added = 0) {
+        float[] scales = scale.ToArray();
+        return [.. rows.Select(row => {
+            double size = Math.Sqrt(row.Average(value => value * value) + epsilon);
+            return row.Select((value, i) => value / size * (scales[i] + added)).ToArray();
+        })];
+    }
+
+    public static double[][] Add(double[][] first, double[][] second, double factor = 1) => [.. first.Zip(second, (a, b) => a.Zip(b, (c, d) => c + factor * d).ToArray())];
+
+    public static double[][] Map(double[][] rows, Func<double, double> function) => [.. rows.Select(row => row.Select(function).ToArray())];
+
+    public static double[][] Multiply(double[][] first, double[][] second) => [.. first.Zip(second, (a, b) => a.Zip(b, (c, d) => c * d).ToArray())];
+
+    public static double Silu(double value) => value / (1 + Math.Exp(-value));
+
+    public static double GeluTanh(double value) => 0.5 * value * (1 + Math.Tanh(Math.Sqrt(2 / Math.PI) * (value + 0.044715 * value * value * value)));
+
+    /// <summary>The normal distribution, added up in small steps.</summary>
+    public static double Gelu(double value) => value * (0.5 + Enumerable.Range(0, 2000).Sum(step => Math.Exp(-Math.Pow(value * (step + 0.5) / 2000, 2) / 2)) * value / 2000 / Math.Sqrt(2 * Math.PI));
+
+    /// <summary>Attention with several heads. Groups of heads can share keys and values.</summary>
+    /// <param name="sees">Number to add to the score of (head, query, key), or null if the query does not see the key.</param>
+    /// <param name="rotaryBase">Base of the rotary positions, or null for none. The two halves of a head are the real and the imaginary parts.</param>
+    /// <param name="scale">Number to multiply the scores with, or null for 1 / sqrt(head size).</param>
+    public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null) {
+        int size = queries[0].Length / heads, half = size / 2;
+        double[][] joined = [.. queries.Select(_ => new double[heads * size])];
+        for (int head = 0; head < heads; head++) {
+            int shared = head * groups / heads;
+            for (int query = 0; query < queries.Length; query++) {
+                double[] weights = [.. keys.Select((_, key) => sees(head, query, key) is double extra ? Math.Exp(Score(head, shared, query, key) * (scale ?? 1 / Math.Sqrt(size)) + extra) : 0)];
+                for (int i = 0; i < size; i++) {
+                    joined[query][head * size + i] = weights.Select((weight, key) => weight * values[key][shared * size + i]).Sum() / weights.Sum();
+                }
+            }
+        }
+        return joined;
+
+        double Score(int head, int shared, int query, int key) => Enumerable.Range(0, half).Sum(pair => (Turned(queries[query], head, pair, query) * Complex.Conjugate(Turned(keys[key], shared, pair, key))).Real);
+        Complex Turned(double[] row, int head, int pair, int time)
+            => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time * Math.Pow(own, -2.0 * pair / size) : 0);
+    }
+}

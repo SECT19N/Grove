@@ -91,11 +91,19 @@ public sealed class JsonTokenizer : ITokenizer {
         byteIds = [.. Enumerable.Range(0, 256).Select(value => kind is Kind.Bytes ? ids.GetValueOrDefault(ByteLetters[value].ToString(), unknownId) : ids.GetValueOrDefault($"<0x{value:X2}>", unknownId))];
         wholeTokens = whole.Count is 0 ? null : new Regex(string.Join('|', whole.OrderByDescending(token => token.Length).Select(Regex.Escape)), RegexOptions.CultureInvariant);
 
+        (StartIds, EndIds) = ReadAround(Optional(root, "post_processor"));
+
         int Known(string token) => ids.TryGetValue(token, out int id) ? id : throw new FormatException($"The token '{token}' has no id.");
     }
 
     /// <inheritdoc/>
     public int VocabularySize => tokens.Length;
+
+    /// <summary>Tokens that the file wants before each text, such as [CLS]. <see cref="Encode"/> does not add them. Empty if the file names none.</summary>
+    public IReadOnlyList<int> StartIds { get; }
+
+    /// <summary>Tokens that the file wants after each text, such as [SEP]. <see cref="Encode"/> does not add them. Empty if the file names none.</summary>
+    public IReadOnlyList<int> EndIds { get; }
 
     /// <summary>Loads a tokenizer.json file.</summary>
     /// <param name="path">File to read.</param>
@@ -346,6 +354,36 @@ public sealed class JsonTokenizer : ITokenizer {
                 : throw new FormatException("It cuts text in a way that is not supported.");
         }
         return prepares is "" or "NFC" ? Kind.Bytes : throw new FormatException($"It prepares text with '{prepares}', which is not supported.");
+    }
+
+    /// <summary>Reads which tokens stand around a single text.</summary>
+    private static (int[] Start, int[] End) ReadAround(JsonElement step) {
+        List<int> start = [], end = [];
+        switch (TypeOf(step)) {
+            case "Sequence":
+                foreach (JsonElement part in step.GetProperty("processors").EnumerateArray()) {
+                    (int[] first, int[] last) = ReadAround(part);
+                    start.InsertRange(0, first);
+                    end.AddRange(last);
+                }
+                break;
+            case "BertProcessing" or "RobertaProcessing":
+                start.Add(step.GetProperty("cls")[1].GetInt32());
+                end.Add(step.GetProperty("sep")[1].GetInt32());
+                break;
+            case "TemplateProcessing":
+                bool isAfter = false;
+                foreach (JsonElement part in step.GetProperty("single").EnumerateArray()) {
+                    if (part.TryGetProperty("SpecialToken", out JsonElement token)) {
+                        IEnumerable<int> own = step.GetProperty("special_tokens").GetProperty(token.GetProperty("id").GetString()!).GetProperty("ids").EnumerateArray().Select(id => id.GetInt32());
+                        (isAfter ? end : start).AddRange(own);
+                    } else {
+                        isAfter = true;
+                    }
+                }
+                break;
+        }
+        return ([.. start], [.. end]);
     }
 
     private static string TypeOf(JsonElement element) => element.ValueKind is JsonValueKind.Object ? element.GetProperty("type").GetString() ?? "" : "";
