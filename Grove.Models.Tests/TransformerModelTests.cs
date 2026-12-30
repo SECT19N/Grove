@@ -205,4 +205,63 @@ public class TransformerModelTests {
         TimeConditioned images = new(new UNet(3, filters: 4, depth: 1), 4);
         Assert.Equal([2, 3, 8, 8], new Diffusion(images.Forward, 5).Sample([2, 3, 8, 8], noise: 1).Shape);
     }
+
+    /// <summary>Distances have the groups of the published formula of T5: exact up to 7, then wider and wider, and 16 more for later positions.</summary>
+    [Fact]
+    public void SortsDistances() {
+        Tensor groups = Positions.DistanceGroups(200);
+        float[] first = groups.Slice(1, 0, 1).ToArray(), row = groups.Slice(0, 0, 1).ToArray();       // later queries looking back, and the first query looking ahead
+        Assert.Equal([0, 1, 7, 8, 8, 9, 10, 15, 15], new[] { 0, 1, 7, 8, 11, 12, 16, 127, 199 }.Select(i => first[i]));
+        Assert.Equal([0, 17, 23, 24, 31], new[] { 0, 1, 7, 8, 199 }.Select(i => row[i]));
+    }
+
+    /// <summary>A window hides far positions. Changing one of them changes nothing, but changing a near one does.</summary>
+    [Fact]
+    public void WindowHidesFarTokens() {
+        Tensor.Seed(2);
+        Bert model = new(20, Small with { Layers = 1, Segments = 0, Rotary = true, Details = new LayerDetails { Window = 3 } });
+        float[] tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        float[] Fourth(int changed) {
+            float[] other = [.. tokens];
+            other[changed] = 19;
+            return model.Encode(Tensor.FromArray(other, 1, 8)).Slice(1, 3, 4).ToArray();
+        }
+        float[] usual = model.Encode(Tensor.FromArray(tokens, 1, 8)).Slice(1, 3, 4).ToArray();
+        Assert.Equal(usual, Fourth(0));
+        Assert.Equal(usual, Fourth(6));
+        Assert.NotEqual(usual, Fourth(1));
+        Assert.NotEqual(usual, Fourth(5));
+    }
+
+    /// <summary>Windows, layers with their own rotary positions and all other details give the same scores with and without a cache, token by token or in larger steps.</summary>
+    [Theory]
+    [InlineData(1), InlineData(3)]
+    public void DetailsWorkWithCache(int step) {
+        Tensor.Seed(4);
+        Gpt model = new(10, Small with {
+            Layers = 3, LayerAttentions = [new LayerAttention(Window: 3, RotaryBase: 100), new LayerAttention(Rotary: false), new LayerAttention(Window: 2)], TokenFactor = 3, ScoreFactor = 0.5f, QueryNorms = true,
+            Details = new LayerDetails { Placement = NormPlacement.Around, OutputFactor = 0.7f, AttentionScale = 0.4f }
+        }, modern: true);
+        Tensor input = Tensor.FromArray([1, 2, 3, 4, 5, 6, 7, 8, 9], 1, 9);
+        float[] whole = model.Forward(input).ToArray();
+        Cache[] caches = [new(), new(), new()];
+        List<float> parts = [];
+        for (int start = 0; start < 9; start += step) {
+            parts.AddRange(model.Forward(input.Slice(1, start, start + step), caches).ToArray());
+        }
+        Check.Close(whole, Tensor.FromArray([.. parts], 1, 9, 10), 1e-4);
+        Assert.Throws<ArgumentException>(() => new Gpt(10, Small with { Layers = 2, LayerAttentions = [new LayerAttention()] }, modern: true));
+    }
+
+    private sealed class Cache : IKeyValueCache {
+        private Tensor? keys, values;
+
+        public int Length => keys?.Size(2) ?? 0;
+
+        public (Tensor Keys, Tensor Values) Append(Tensor newKeys, Tensor newValues) {
+            keys = keys is null ? newKeys : Tensor.Cat(2, keys, newKeys);
+            values = values is null ? newValues : Tensor.Cat(2, values, newValues);
+            return (keys, values);
+        }
+    }
 }

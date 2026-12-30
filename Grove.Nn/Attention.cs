@@ -16,9 +16,10 @@ public static class Attention {
     /// <param name="queries">What each position is looking for, [..., time, features].</param>
     /// <param name="keys">What each position offers, [..., contextTime, features].</param>
     /// <param name="mask">Added to the scores: 0 keeps, minus infinity blocks.</param>
+    /// <param name="scale">Number to multiply the scores with, or null for 1 / sqrt(features).</param>
     /// <returns>Shares shaped [..., time, contextTime]. Each row adds up to 1.</returns>
-    public static Tensor Weights(Tensor queries, Tensor keys, Tensor? mask = null) {
-        Tensor scores = queries.MatMul(keys.T) / MathF.Sqrt(queries.Size(-1));
+    public static Tensor Weights(Tensor queries, Tensor keys, Tensor? mask = null, float? scale = null) {
+        Tensor scores = scale is float factor ? queries.MatMul(keys.T) * factor : queries.MatMul(keys.T) / MathF.Sqrt(queries.Size(-1));
         if (mask is not null) {
             scores = scores + mask;
         }
@@ -34,6 +35,15 @@ public static class Attention {
         Tensor keyPosition = Tensor.Arange(length).Unsqueeze(0);
         Tensor keep = queryPosition.Ge(keyPosition) * keyPosition.Gt(queryPosition - (float) window);
         return Tensor.Where(keep, Tensor.Zeros(1), Tensor.Full(float.NegativeInfinity, 1));
+    }
+
+    /// <summary>Lets each position see only the ones near it, in both directions. 0 keeps a score and minus infinity blocks it.</summary>
+    /// <param name="length">Number of positions.</param>
+    /// <param name="window">How many positions can be seen on each side, including the current one.</param>
+    /// <returns>A square mask with 0 where attention is allowed and negative infinity elsewhere.</returns>
+    public static Tensor NearMask(int length, int window) {
+        Tensor distance = (Tensor.Arange(length).Unsqueeze(1) - Tensor.Arange(length).Unsqueeze(0)).Abs();
+        return Tensor.Where(distance.Ge(window), Tensor.Full(float.NegativeInfinity, 1), Tensor.Zeros(1));
     }
 
     /// <summary>The query heads share a smaller number of key and value heads. Weights are [in, out]: queryWeights and outputWeights [features, features]; keyWeights and valueWeights [features, keyValueHeads * headSize].</summary>
