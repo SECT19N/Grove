@@ -16,13 +16,17 @@ public enum TextPooling {
     First
 }
 
-/// <summary>A published BERT with its tokenizer. It turns texts into vectors, and texts with a similar meaning get similar vectors.</summary>
+/// <summary>A published text encoder, such as BERT or RoBERTa, with its tokenizer. It turns texts into vectors, and texts with a similar meaning get similar vectors.</summary>
 /// <remarks>Use it to search by meaning, to find duplicates, and as a start for sorting texts. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
-/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoder" /></example>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoder" /><para>In several languages:</para><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoderLanguages" /></example>
 public sealed class TextEncoder {
-    const string Start = "[CLS]", End = "[SEP]", Padding = "[PAD]";
+    private readonly int[] start, end;
+    private readonly int padding;
 
-    private TextEncoder(Bert network, JsonTokenizer tokenizer, TextPooling pooling, bool normalizes, int maxLength) {
+    private TextEncoder(Bert network, JsonTokenizer tokenizer, EncoderPlan plan, TextPooling pooling, bool normalizes, int maxLength) {
+        start = tokenizer.StartIds.Count > 0 ? [.. tokenizer.StartIds] : [tokenizer.SpecialId(plan.Around.Start)];
+        end = tokenizer.EndIds.Count > 0 ? [.. tokenizer.EndIds] : [tokenizer.SpecialId(plan.Around.End)];
+        padding = plan.PaddingId;
         Network = network;
         Tokenizer = tokenizer;
         Pooling = pooling;
@@ -46,23 +50,23 @@ public sealed class TextEncoder {
     public int MaxLength { get; }
 
     /// <summary>Loads a model from a folder as on Hugging Face, with config.json, tokenizer.json and model.safetensors. The files of Sentence Transformers next to them tell how to make one vector per text. Without them, it is the average with length 1.</summary>
-    /// <param name="folder">Folder with the files. Models of the type bert are supported, such as all-MiniLM-L6-v2.</param>
+    /// <param name="folder">Folder with the files. Models of the types bert, roberta, xlm-roberta, mpnet, distilbert and modernbert are supported.</param>
     /// <param name="type">Number type for the weights, or null for 32-bit floats. Keep these if you want to train the model.</param>
     /// <returns>The model.</returns>
     public static TextEncoder Load(string folder, NumberType? type = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = LanguageModel.Read(configPath);
-        (Bert network, int longest) = CreateNetwork(config.RootElement, configPath);
+        ModelSettings settings = new(config.RootElement, configPath);
+        EncoderPlan plan = settings.Choose(EncoderFamilies.All)(settings);
+        settings.Check();
+        Bert network = new(plan.VocabularySize, plan.Options, plan.PaddingId);
+        int longest = plan.Options.MaxLength;
         network.Build(Tensor.Arange(2).Reshape(1, 2));                    // two different tokens, because a text of nothing but padding has no meaning
         if (type is not null) {
             network.Quantize(name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens" ? type.Value : NumberType.Float32);
         }
-        WeightMap.Load(LanguageModel.Tensors(folder), network, WeightMap.Rules(
-            ("^bert\\.", ""), ("^(pooler|cls)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
-            ("^embeddings\\.word_embeddings\\.weight$", "tokens"), ("^embeddings\\.token_type_embeddings\\.weight$", "segments"), ("^embeddings\\.position_embeddings\\.weight$", "positions.table"), ("^embeddings\\.LayerNorm", "norm"),
-            ("^encoder\\.layer\\.", "layer"), ("\\.attention\\.output\\.LayerNorm", ".attentionNorm"), ("\\.output\\.LayerNorm", ".feedForwardNorm"),
-            ("\\.attention\\.self\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attention\\.output\\.dense\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),
-            ("\\.intermediate\\.dense\\.", ".feedForward.layers.0."), ("\\.output\\.dense\\.", ".feedForward.layers.1."), ("\\.weight$", ".weights")), folder, outputsFirst: true);
+        Dictionary<string, WeightSource> tensors = LanguageModel.Tensors(folder);
+        WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
         (TextPooling pooling, bool normalizes) = ReadPooling(folder);
         string sentences = Path.Combine(folder, "sentence_bert_config.json");
         if (File.Exists(sentences)) {
@@ -72,29 +76,7 @@ public sealed class TextEncoder {
             }
         }
         network.SetTraining(false);
-        return new TextEncoder(network, JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json")), pooling, normalizes, longest);
-    }
-
-    static (Bert Network, int Longest) CreateNetwork(JsonElement config, string source) {
-        string type = Text("model_type") ?? "";
-        if (type is not "bert") {
-            throw new NotSupportedException($"{source} describes a model of the type '{type}'. Only bert is supported.");
-        }
-        if (Text("position_embedding_type") is not (null or "absolute")) {
-            throw new NotSupportedException($"{source} asks for positions of the kind '{Text("position_embedding_type")}' (position_embedding_type), which Grove cannot do.");
-        }
-        if (Text("hidden_act") is not (null or "gelu")) {
-            throw new NotSupportedException($"{source} asks for the activation '{Text("hidden_act")}' (hidden_act). Only gelu is supported.");
-        }
-        int longest = Number("max_position_embeddings");
-        return (new Bert(Number("vocab_size"), new TransformerOptions {
-            Features = Number("hidden_size"), Heads = Number("num_attention_heads"), Layers = Number("num_hidden_layers"), HiddenSize = Number("intermediate_size"), MaxLength = longest, NormsLast = true,
-            Dropout = config.TryGetProperty("hidden_dropout_prob", out JsonElement dropout) ? dropout.GetSingle() : 0, NormEpsilon = config.TryGetProperty("layer_norm_eps", out JsonElement epsilon) ? epsilon.GetSingle() : 1e-12f
-        }, config.TryGetProperty("pad_token_id", out JsonElement padding) && padding.ValueKind is JsonValueKind.Number ? padding.GetInt32() : 0), longest);
-
-        string? Text(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.String ? value.GetString() : null;
-        int Number(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number
-            : throw new InvalidDataException($"{source} has no valid '{setting}'.");
+        return new TextEncoder(network, JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json")), plan, pooling, normalizes, longest);
     }
 
     /// <summary>Sentence Transformers lists the steps after the network in modules.json.</summary>
@@ -133,12 +115,12 @@ public sealed class TextEncoder {
     /// <summary>Turns a text into token ids, with the start and end tokens that the model expects.</summary>
     /// <param name="text">The text.</param>
     /// <returns>At most <see cref="MaxLength"/> ids.</returns>
-    public int[] Encode(string text) => [Tokenizer.SpecialId(Start), .. Tokenizer.Encode(text).Take(MaxLength - 2), Tokenizer.SpecialId(End)];
+    public int[] Encode(string text) => [.. start, .. Tokenizer.Encode(text).Take(MaxLength - start.Length - end.Length), .. end];
 
     /// <summary>Turns texts into one tensor of token ids, for example to train a <see cref="TextClassifier"/> with <see cref="Network"/>.</summary>
     /// <param name="texts">The texts.</param>
     /// <returns>Ids shaped [texts, time], filled up with padding.</returns>
-    public Tensor Tokens(IReadOnlyList<string> texts) => TextBatches.Pad([.. texts.Select(Encode)], Tokenizer.SpecialId(Padding)).Tokens;
+    public Tensor Tokens(IReadOnlyList<string> texts) => TextBatches.Pad([.. texts.Select(Encode)], padding).Tokens;
 
     /// <summary>Finds a vector for each text.</summary>
     /// <param name="texts">The texts.</param>
@@ -156,7 +138,7 @@ public sealed class TextEncoder {
             int[] order = [.. Enumerable.Range(0, texts.Count).OrderBy(text => tokens[text].Length)];
             float[] vectors = [];
             foreach (int[] batch in order.Chunk(batchSize)) {
-                TokenBatch input = TextBatches.Pad([.. batch.Select(text => tokens[text])], Tokenizer.SpecialId(Padding));
+                TokenBatch input = TextBatches.Pad([.. batch.Select(text => tokens[text])], padding);
                 Tensor hidden = Network.Encode(input.Tokens);
                 Tensor pooled = Pooling is TextPooling.First ? hidden.Slice(1, 0, 1).Squeeze(1) : Bridges.MaskedMeanOverTime(hidden, input.Mask);
                 if (Normalizes) {

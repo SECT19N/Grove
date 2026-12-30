@@ -110,7 +110,10 @@ public class JsonTokenizerTests {
         Assert.Equal([" hello"], Pieces(CreateBytes(plain, wholePiecesFirst: true), " hello"));
         Assert.Equal(4, CreateBytes(gpt).Encode("e\u0301x").Length);
         Assert.Equal(3, CreateBytes(gpt, new { type = "NFC" }).Encode("e\u0301x").Length);             // e and its accent become one character of two bytes
-        Assert.Contains("Lowercase", Assert.Throws<InvalidDataException>(() => CreateBytes(gpt, new { type = "Lowercase" })).Message);
+        Assert.Equal(["hello"], Pieces(CreateBytes(gpt, new { type = "Lowercase" }), "HELLO"));
+        Assert.Contains("Nmt", Assert.Throws<InvalidDataException>(() => CreateBytes(gpt, new { type = "Nmt" })).Message);
+        object matches = new { type = "Sequence", pretokenizers = new[] { new { type = "Split", pattern = new { Regex = @"\p{N}| ?\p{L}+" }, behavior = "Removed", invert = true }, plain } };
+        Assert.Equal(["1", " w", "or"], Pieces(CreateBytes(matches), "1! wor"));
         Assert.Contains("Metaspace", Assert.Throws<InvalidDataException>(() => CreateBytes(new { type = "Sequence", pretokenizers = new[] { new { type = "Metaspace" }, plain } })).Message);
     }
 
@@ -126,6 +129,7 @@ public class JsonTokenizerTests {
         const string Text = "The café!played unplaying xyz";
         Assert.Equal([7, 8, 9, 4, 6, 10, 11, 5, 1], tokenizer.Encode(Text));
         Assert.Equal(new WordPieceTokenizer(new Vocabulary(tokens[4..], tokens[..4])).Encode(Text), tokenizer.Encode(Text));
+        Assert.Equal([7, 8, 4, 5], tokenizer.Encode("t\u200Bhe\tcafe\u0301 PLAYİNG"));                    // letters without a width vanish, and İ becomes i
         Assert.Equal("the cafe ! played unplaying", tokenizer.Decode(tokenizer.Encode(Text)));
     }
 
@@ -149,7 +153,7 @@ public class JsonTokenizerTests {
     /// <summary>Files with other rules would give wrong tokens, so they are refused.</summary>
     [Fact]
     public void RefusesOtherRules() {
-        Assert.Contains("Unigram", Assert.Throws<InvalidDataException>(() => Create(kind: "Unigram")).Message);
+        Assert.Contains("WordLevel", Assert.Throws<InvalidDataException>(() => Create(kind: "WordLevel")).Message);
         Assert.Contains("BERT", Assert.Throws<InvalidDataException>(() => Create(kind: "WordPiece")).Message);
         Assert.Contains("cuts text", Assert.Throws<InvalidDataException>(() => Create(cutter: new { type = "ByteLevel" })).Message);
         string path = Path.GetTempFileName();
@@ -159,5 +163,81 @@ public class JsonTokenizerTests {
         } finally {
             File.Delete(path);
         }
+    }
+
+    /// <summary>A tokenizer with scores. "ab" and "c" together are better than "a" and "bc".</summary>
+    static JsonTokenizer CreateUnigram(object? normalizer = null, object? cutter = null) => Load(new {
+        added_tokens = new[] { new { id = 0, content = "<unk>", special = true } }, normalizer, pre_tokenizer = cutter ?? new { type = "Metaspace", replacement = "▁", add_prefix_space = true },
+        model = new { type = "Unigram", unk_id = 0, vocab = new object[][] { ["<unk>", 0.0], ["▁", -3.0], ["a", -4.0], ["b", -4.0], ["c", -4.0], ["ab", -2.0], ["bc", -3.0], ["▁a", -3.5], ["é", -5.0], ["e", -5.0] } }
+    });
+
+    /// <summary>The best sum of scores wins, letters without a piece become one unknown token, and each word starts with a mark for the space.</summary>
+    [Fact]
+    public void ReadsUnigram() {
+        JsonTokenizer tokenizer = CreateUnigram();
+        Assert.Equal([7, 6], tokenizer.Encode("abc"));                                                 // "▁a" and "bc" give -6.5, but "▁", "ab" and "c" -9
+        Assert.Equal([1, 5, 1, 4], tokenizer.Encode("ab c"));                                          // here "▁" and "ab" are best with -5
+        Assert.Equal([1, 0, 7, 0], tokenizer.Encode("你好🙂 a你"));
+        Assert.Equal([1, 1, 5], tokenizer.Encode("  ab"));                                             // the first space already is the mark
+        Assert.Empty(tokenizer.Encode(""));
+        Assert.True(tokenizer.AddsSpace);
+        Assert.Equal("ab c", tokenizer.Decode(tokenizer.Encode("ab c")));
+        Assert.Equal(" ab c", tokenizer.DecodePiece(tokenizer.Encode("ab c")));
+        object words = new { type = "Sequence", pretokenizers = new object[] { new { type = "WhitespaceSplit" }, new { type = "Metaspace", replacement = "▁", prepend_scheme = "always" } } };
+        Assert.Equal([1, 5, 1, 4], CreateUnigram(cutter: words).Encode(" ab \n  c "));
+        Assert.Equal([5, 1, 4], CreateUnigram(cutter: new { type = "Metaspace", replacement = "▁", prepend_scheme = "never" }).Encode("ab c"));
+        Assert.Contains("Whitespace", Assert.Throws<InvalidDataException>(() => CreateUnigram(cutter: new { type = "Whitespace" })).Message);
+    }
+
+    /// <summary>Text is prepared as the file says, step by step. A table of letters is a search tree, here with "A" to "b" and "é" to "e".</summary>
+    [Fact]
+    public void PreparesText() {
+        const uint Ends = 1 << 8, Value = 1u << 31;
+        uint[] tree = new uint[200];
+        tree[0] = 1 << 10;                                                                             // the first byte leads to place 1 ^ byte
+        tree[1 ^ 'A'] = 'A' | Ends | 2 << 10;
+        tree[1 ^ 'A' ^ 2] = Value | 0;
+        tree[1 ^ 0xC3] = 0xC3 | 4 << 10;
+        tree[1 ^ 0xC3 ^ 4 ^ 0xA9] = 0xA9 | Ends | 2 << 10;
+        tree[1 ^ 0xC3 ^ 4 ^ 0xA9 ^ 2] = Value | 2;
+        byte[] table = [.. BitConverter.GetBytes(4 * tree.Length), .. tree.SelectMany(BitConverter.GetBytes), .. "b\0e\0"u8];
+        JsonTokenizer tokenizer = CreateUnigram(new { type = "Precompiled", precompiled_charsmap = Convert.ToBase64String(table) });
+        Assert.Equal(tokenizer.Encode("abe c"), tokenizer.Encode("aAé c"));
+        Assert.Throws<InvalidDataException>(() => CreateUnigram(new { type = "Precompiled", precompiled_charsmap = Convert.ToBase64String(table[..90]) }));
+
+        object steps = new { type = "Sequence", normalizers = new object[] { new { type = "NFKD" }, new { type = "StripAccents" }, new { type = "Lowercase" }, new { type = "Replace", pattern = new { Regex = " {2,}" }, content = " " }, new { type = "Strip", strip_left = true, strip_right = true } } };
+        Assert.Equal(tokenizer.Encode("abe c"), CreateUnigram(steps).Encode("  ＡBÉ    c "));
+    }
+
+    /// <summary>Phi-3 and TinyLlama join characters too, but put a space in front of each text. Decoding takes it away again.</summary>
+    [Fact]
+    public void PutsSpaceInFront() {
+        string[] tokens = ["<unk>", "▁", "h", "i", "▁h", "hi", "▁hi", .. Enumerable.Range(0, 256).Select(value => $"<0x{value:X2}>")];
+        JsonTokenizer tokenizer = Load(new {
+            added_tokens = new[] { new { id = 0, content = "<unk>", special = true } },
+            normalizer = new { type = "Sequence", normalizers = new object[] { new { type = "Prepend", prepend = "▁" }, new { type = "Replace", pattern = new { String = " " }, content = "▁" } } },
+            model = new { type = "BPE", unk_token = "<unk>", byte_fallback = true, vocab = tokens.Index().ToDictionary(entry => entry.Item, entry => entry.Index), merges = new[] { "▁ h", "▁h i", "h i" } }
+        });
+        Assert.Equal([6, 6], tokenizer.Encode("hi hi"));
+        Assert.Equal([1, 6], tokenizer.Encode(" hi"));
+        Assert.Empty(tokenizer.Encode(""));
+        Assert.Equal("hi é", tokenizer.Decode(tokenizer.Encode("hi é")));
+    }
+
+    /// <summary>The tokens around a text are read from all three ways to write them down.</summary>
+    [Fact]
+    public void KnowsTokensAroundText() {
+        static JsonTokenizer With(object? around) => Load(new {
+            added_tokens = new[] { new { id = 0, content = "<s>", special = true }, new { id = 1, content = "</s>", special = true } }, pre_tokenizer = new { type = "ByteLevel" }, post_processor = around,
+            model = new { type = "BPE", vocab = new Dictionary<string, int> { ["a"] = 2 }, merges = Array.Empty<string>() }
+        });
+        object old = new { type = "RobertaProcessing", sep = new object[] { "</s>", 1 }, cls = new object[] { "<s>", 0 } };
+        object start = new { SpecialToken = new { id = "<s>", type_id = 0 } }, text = new { Sequence = new { id = "A", type_id = 0 } };
+        object template = new { type = "TemplateProcessing", single = new[] { start, text }, special_tokens = new Dictionary<string, object> { ["<s>"] = new { ids = new[] { 0 } } } };
+        Assert.Equal("0 / 1", Around(With(old)));
+        Assert.Equal("0 / ", Around(With(new { type = "Sequence", processors = new[] { new { type = "ByteLevel" }, template } })));
+        Assert.Equal(" / ", Around(With(null)));
+
+        static string Around(JsonTokenizer tokenizer) => $"{string.Join(',', tokenizer.StartIds)} / {string.Join(',', tokenizer.EndIds)}";
     }
 }

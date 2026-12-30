@@ -100,20 +100,25 @@ public sealed class InstanceNorm : Module {
 /// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="LayerNorm" /></example>
 public sealed class LayerNorm : Module {
     private readonly float epsilon;
+    private readonly bool skipShift;
     private Parameter? scale;
     private Parameter? shift;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="epsilon">Small number that avoids dividing by zero.</param>
-    public LayerNorm(float epsilon = 1e-5f) => this.epsilon = epsilon;
+    /// <param name="skipShift">Leave out the learned shift, as ModernBERT does.</param>
+    public LayerNorm(float epsilon = 1e-5f, bool skipShift = false) {
+        this.epsilon = epsilon;
+        this.skipShift = skipShift;
+    }
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         if (scale is null) {
             scale = AddParameter("scale", Tensor.Ones(input.Size(-1)));
-            shift = AddParameter("shift", Tensor.Zeros(input.Size(-1)));
+            shift = skipShift ? null : AddParameter("shift", Tensor.Zeros(input.Size(-1)));
         }
-        return Norms.LayerNorm(input, scale.Value, shift!.Value, epsilon);
+        return Norms.LayerNorm(input, scale.Value, shift?.Value ?? Tensor.Zeros(1), epsilon);
     }
 }
 

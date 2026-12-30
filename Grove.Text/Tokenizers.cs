@@ -208,11 +208,12 @@ static partial class Tokenizers {
     /// <param name="removeAccents">Turn é into e.</param>
     /// <returns>The words.</returns>
     public static IEnumerable<string> Words(string text, bool lowercase, bool removeAccents) {
-        if (lowercase) {
-            text = text.ToLowerInvariant();
-        }
+        // Accents go first, as in BERT. The Turkish İ has a small letter only without its dot.
         if (removeAccents) {
             text = string.Concat(text.Normalize(NormalizationForm.FormD).Where(character => CharUnicodeInfo.GetUnicodeCategory(character) is not UnicodeCategory.NonSpacingMark));
+        }
+        if (lowercase) {
+            text = text.ToLowerInvariant();
         }
         return WordPattern().Matches(text).Select(match => match.Value);
     }

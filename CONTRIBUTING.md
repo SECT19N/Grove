@@ -6,7 +6,7 @@ Thank you for helping with Grove. Bug reports, documentation, tests and code are
 
 - **Bugs:** open an issue with the smallest program that shows the problem.
 - **Small fixes:** send a pull request directly.
-- **New features or larger changes:** open an issue first, so no work is wasted. [TODO.md](TODO.md) lists ideas that are agreed on or worth discussing.
+- **New features or larger changes:** open an issue first, so no work is wasted. The [open issues](https://github.com/SECT19N/Grove/issues) list ideas that are agreed on or worth discussing.
 - **Security problems:** do not open a normal issue. See the [security policy](SECURITY.md).
 
 ## Building and testing
@@ -33,6 +33,17 @@ dotnet run -c Release --project Grove.Benchmarks
 - Add tests for new behaviour, and a test that fails without the fix for bugs.
 - Update the guides in `docs/guides` when something changes for users. To see the site, run `dotnet tool restore` once and then `dotnet docfx docs/docfx.json --serve`.
 - Do not commit datasets, model weights or build output.
+
+## Adding a model family
+
+Most published transformers are the same parts in another combination. A family is a short description of which parts it uses:
+
+1. Look at the `config.json` and the names of the weights of a small model, and at its published formulas.
+2. Add a function to `Grove.Generate/EncoderFamilies.cs` or `DecoderFamilies.cs` and to the list at the top. It reads the settings and returns the options of the network and the rules for the names.
+3. Refuse settings that Grove cannot calculate, with `Refuse` or `Expect` of `ModelSettings`. An error is better than wrong answers.
+4. If a part is missing, add it to `Grove.Nn` as an option whose default changes nothing, so that saved models still load.
+5. Add a tiny made-up model to `EncoderFamilyTests` or `DecoderFamilyTests`, and compare it with the formulas in `Formulas.cs`. They are written with plain loops, so that both do not share a mistake.
+6. If you can, compare a real model with another program. Add the family to the table in `docs/guides/language.md`, and say there what was checked.
 
 ## Pull requests
 

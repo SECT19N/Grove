@@ -284,7 +284,7 @@ public sealed class LanguageModelTests : IDisposable {
             Write("config.json", config);
             return Assert.ThrowsAny<Exception>(() => LanguageModel.Load(folder)).Message;
         }
-        Assert.Contains("gpt2", Message("model_type", "gpt2"));
+        Assert.Contains("mamba", Message("model_type", "mamba"));
         Assert.Contains("rope_scaling", Message("rope_scaling", new { factor = 8 }));
         Assert.Contains("yarn", Message("rope_scaling", new { rope_type = "yarn", factor = 8 }));
         Assert.Contains("layer_types", Message("layer_types", new[] { "full_attention", "sliding_attention" }));

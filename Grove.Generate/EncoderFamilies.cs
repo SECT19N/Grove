@@ -1,0 +1,103 @@
+using Grove.IO;
+using Grove.Models;
+using Grove.Nn;
+
+namespace Grove.Generate;
+
+/// <summary>What the loader needs to know about one published text encoder.</summary>
+/// <param name="VocabularySize">Number of token ids.</param>
+/// <param name="Options">Sizes and parts of the network.</param>
+/// <param name="PaddingId">Token that fills up short texts.</param>
+/// <param name="Rename">Turns the published names of the weights into those of <see cref="Bert"/>.</param>
+internal sealed record EncoderPlan(int VocabularySize, TransformerOptions Options, int PaddingId, Func<string, string?> Rename) {
+    /// <summary>Changes the weights of the file before they are renamed, for example cuts joined ones. Null leaves them.</summary>
+    public Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? Prepare { get; init; }
+
+    /// <summary>Tokens around a text, if the tokenizer file does not name them.</summary>
+    public (string Start, string End) Around { get; init; } = ("[CLS]", "[SEP]");
+}
+
+/// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list.</summary>
+internal static class EncoderFamilies {
+    /// <summary>Families by their name in config.json (model_type).</summary>
+    public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>> {
+        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert
+    };
+
+    static EncoderPlan Bert(ModelSettings settings) {
+        settings.Expect("position_embedding_type", "positions of the kind", "absolute");
+        settings.Expect("hidden_act", "the activation", "gelu");
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"),
+            MaxLength = settings.Number("max_position_embeddings"), NormsLast = true, Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f,
+            Segments = settings.Whole("type_vocab_size") ?? 2
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([("^bert\\.", ""), .. BertNames]));
+    }
+
+    /// <summary>BERT with one kind of text, and with positions that are counted from after the padding token.</summary>
+    static EncoderPlan Roberta(ModelSettings settings) => CountedFromPadding(Bert(settings) with { Rename = WeightMap.Rules([("^roberta\\.", ""), ("^lm_head\\.", null), .. BertNames]) }, settings);
+
+    /// <summary>Like RoBERTa, but without kinds of texts. All layers share what they learned about the distance between two tokens.</summary>
+    static EncoderPlan Mpnet(ModelSettings settings) {
+        EncoderPlan plan = Bert(settings);
+        return CountedFromPadding(plan with {
+            Options = plan.Options with { Segments = 0, DistanceGroups = settings.Whole("relative_attention_num_buckets") ?? 32 },
+            Rename = WeightMap.Rules([
+                ("^mpnet\\.", ""), ("^lm_head\\.", null), ("^encoder\\.relative_attention_bias\\.weight$", "distances"), ("\\.attn\\.q\\.", ".self.query."), ("\\.attn\\.k\\.", ".self.key."), ("\\.attn\\.v\\.", ".self.value."),
+                ("\\.attn\\.o\\.", ".output.dense."), ("\\.attention\\.LayerNorm", ".attention.output.LayerNorm"), .. BertNames
+            ])
+        }, settings);
+    }
+
+    /// <summary>A smaller BERT without kinds of texts, and with other names for everything.</summary>
+    static EncoderPlan DistilBert(ModelSettings settings) {
+        settings.Expect("activation", "the activation", "gelu");
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("dim"), Heads = settings.Number("n_heads"), Layers = settings.Number("n_layers"), HiddenSize = settings.Number("hidden_dim"), MaxLength = settings.Number("max_position_embeddings"),
+            NormsLast = true, Dropout = settings.Real("dropout") ?? 0, NormEpsilon = 1e-12f, Segments = 0
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("^distilbert\\.", ""), ("^vocab_(transform|layer_norm|projector)\\.", null), ("^transformer\\.", "encoder."), ("\\.q_lin\\.", ".self.query."), ("\\.k_lin\\.", ".self.key."), ("\\.v_lin\\.", ".self.value."), ("\\.out_lin\\.", ".output.dense."),
+            ("\\.sa_layer_norm\\.", ".attention.output.LayerNorm."), ("\\.output_layer_norm\\.", ".output.LayerNorm."), ("\\.ffn\\.lin1\\.", ".intermediate.dense."), ("\\.ffn\\.lin2\\.", ".output.dense."), .. BertNames
+        ]));
+    }
+
+    /// <summary>Rotary positions, gated blocks, and only every third layer sees the whole text.</summary>
+    static EncoderPlan ModernBert(ModelSettings settings) {
+        settings.Expect("hidden_activation", "the activation", "gelu");
+        foreach (string setting in new[] { "attention_bias", "mlp_bias", "norm_bias" }) {
+            settings.Refuse(settings.IsTrue(setting), $"offsets in the layers ({setting})");
+        }
+        int layers = settings.Number("num_hidden_layers"), wholeEvery = settings.Whole("global_attn_every_n_layers") ?? 3;
+        string[]? kinds = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() ?? "")] : null;
+        LayerAttention near = new(settings.Number("local_attention") / 2 + 1, settings.RotaryBaseOf("sliding_attention") ?? settings.Real("local_rope_theta") ?? 10000);
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = layers, HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
+            Dropout = settings.Real("mlp_dropout") ?? 0, NormEpsilon = settings.Real("norm_eps") ?? 1e-5f, Segments = 0, Rotary = true, RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("global_rope_theta") ?? 160000,
+            Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.LayerWithoutShift },
+            LayerAttentions = [.. Enumerable.Range(0, layers).Select(layer => (kinds is null ? layer % wholeEvery is 0 : kinds[layer] is "full_attention") ? new LayerAttention() : near)]
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules(
+            ("^model\\.", ""), ("^(head|decoder)\\.", null), ("^embeddings\\.tok_embeddings\\.weight$", "tokens"), ("^embeddings\\.norm\\.weight$", "tokenNorm.scale"), ("^final_norm\\.weight$", "norm.scale"), ("^layers\\.", "layer"),
+            ("\\.attn_norm\\.weight$", ".attentionNorm.scale"), ("\\.mlp_norm\\.weight$", ".feedForwardNorm.scale"), ("\\.attn\\.Wo\\.weight$", ".attention.outputWeights"), ("\\.mlp\\.Wo\\.weight$", ".feedForward.outputWeights"))) {
+            Prepare = tensors => WeightMap.Split(WeightMap.Split(tensors, "\\.attn\\.Wqkv\\.weight$", ".attention.queryWeights", ".attention.keyWeights", ".attention.valueWeights"), "\\.mlp\\.Wi\\.weight$", ".feedForward.inputWeights", ".feedForward.gateWeights")
+        };
+    }
+
+    /// <summary>The first text position is the one after the number of the padding token. The rows before it are never used, so they are left out.</summary>
+    static EncoderPlan CountedFromPadding(EncoderPlan plan, ModelSettings settings) {
+        int unused = (settings.Whole("pad_token_id") ?? 1) + 1;
+        return plan with {
+            PaddingId = unused - 1, Options = plan.Options with { MaxLength = plan.Options.MaxLength - unused }, Around = ("<s>", "</s>"),
+            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("embeddings.position_embeddings.weight", StringComparison.Ordinal) && entry.Value.Shape is [int rows, int size] && rows > unused
+                ? new WeightSource([rows - unused, size], () => entry.Value.Read().Slice(0, unused, rows)) : entry.Value)
+        };
+    }
+
+    /// <summary>The names of BERT, which many later families kept.</summary>
+    static readonly (string Pattern, string? Replacement)[] BertNames = [
+        ("^(pooler|cls)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
+        ("^embeddings\\.word_embeddings\\.weight$", "tokens"), ("^embeddings\\.token_type_embeddings\\.weight$", "segments"), ("^embeddings\\.position_embeddings\\.weight$", "positions.table"), ("^embeddings\\.LayerNorm", "norm"),
+        ("^encoder\\.layer\\.", "layer"), ("\\.attention\\.output\\.LayerNorm", ".attentionNorm"), ("\\.output\\.LayerNorm", ".feedForwardNorm"),
+        ("\\.attention\\.self\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attention\\.output\\.dense\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),
+        ("\\.intermediate\\.dense\\.", ".feedForward.layers.0."), ("\\.output\\.dense\\.", ".feedForward.layers.1."), ("\\.weight$", ".weights")
+    ];
+}

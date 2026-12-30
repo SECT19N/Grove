@@ -74,6 +74,24 @@ public static class Positions {
         return input * cosines + Tensor.Cat(-1, -secondHalf, firstHalf) * sines;
     }
 
+    /// <summary>Sorts the distances between positions into groups, as T5 and MPNet do. Short distances have a group of their own, longer ones share one, and each direction has half of the groups.</summary>
+    /// <param name="time">Number of positions.</param>
+    /// <param name="groups">Number of groups. Must divide by 4.</param>
+    /// <param name="farthest">Distance from which on everything is in the last group.</param>
+    /// <returns>Group numbers shaped [query, key].</returns>
+    public static Tensor DistanceGroups(int time, int groups = 32, int farthest = 128) {
+        int perSide = groups / 2, exact = perSide / 2;
+        float[] result = new float[time * time];
+        for (int query = 0; query < time; query++) {
+            for (int key = 0; key < time; key++) {
+                int distance = Math.Abs(query - key);
+                int group = distance < exact ? distance : Math.Min(perSide - 1, exact + (int) (Math.Log((double) distance / exact) / Math.Log((double) farthest / exact) * (perSide - exact)));
+                result[query * time + key] = key > query ? group + perSide : group;
+            }
+        }
+        return Tensor.FromArray(result, time, time);
+    }
+
     /// <summary>[heads, time, time]; add to scores before the causal mask. The slopes are for a power-of-two head count.</summary>
     /// <param name="heads">Number of attention heads.</param>
     /// <param name="time">Number of positions.</param>

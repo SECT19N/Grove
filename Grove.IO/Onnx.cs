@@ -11,9 +11,9 @@ namespace Grove.IO;
 /// <param name="Reason">Why the batch size is fixed, or empty.</param>
 public sealed record OnnxFile(int Operations, bool AnyBatchSize, string Reason = "");
 
-/// <summary>Saves networks in the ONNX format, so that other programs can run them, such as ONNX Runtime and OpenVINO.</summary>
+/// <summary>Saves networks in the ONNX format, so that other programs can run them, such as ONNX Runtime and OpenVINO, and loads networks that other programs saved.</summary>
 /// <remarks>
-/// <para>Use it to run a finished network where Grove is not available, or faster than Grove can.</para>
+/// <para>Use it to run a finished network where Grove is not available, or faster than Grove can, and to bring a network from PyTorch and others to Grove.</para>
 /// <para>The network runs twice with an example, and every calculation with the input is written down. So this also works for networks of your own, but decisions that depend on the values of the input are not part of the file. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="Onnx" /></example>
@@ -22,6 +22,13 @@ public static class Onnx {
     const int OperationSet = 17;
 
     const int FormatVersion = 8;
+
+    /// <summary>Loads a network from an ONNX file. Unlike a file of <see cref="ModelFile"/>, it needs no matching classes.</summary>
+    /// <param name="path">File to read. If its weights are in a second file, that must be in the same folder.</param>
+    /// <returns>The network, with the names of the file for its inputs, outputs and weights.</returns>
+    /// <exception cref="NotSupportedException">The file has steps that Grove cannot do. All of them are named.</exception>
+    /// <exception cref="InvalidDataException">The file is damaged, or it is something else.</exception>
+    public static OnnxModel Load(string path) => new(OnnxReader.Read(path), path);
 
     /// <summary>Saves a network with one input and one output, called "input" and "output".</summary>
     /// <param name="path">File to write.</param>

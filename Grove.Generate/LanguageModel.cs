@@ -12,7 +12,7 @@ namespace Grove.Generate;
 /// <summary>A published language model with its tokenizer, ready to write or to be trained further.</summary>
 /// <remarks>
 /// <para>Use it to chat or to write with a published model on your own computer. It also is the starting point for teaching one new facts with <c>Adapters</c>.</para>
-/// <para>It reads models built like Llama: Llama, SmolLM2, Qwen 2 and 2.5, and Mistral. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3, SmolLM2 and 3, Gemma 3 (text), Phi-3, OLMo 2, Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModel" /></example>
 public sealed partial class LanguageModel {
@@ -42,24 +42,20 @@ public sealed partial class LanguageModel {
     public static LanguageModel Load(string folder, NumberType? type = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = Read(configPath);
-        Gpt network = CreateNetwork(config.RootElement, configPath);
+        DecoderPlan plan = ReadPlan(config.RootElement, configPath);
+        Gpt network = plan.CreateNetwork();
         // Weights are created only to be replaced. One token is enough for that. They are packed first, so the real ones are packed one by one as they arrive.
         network.Build(Tensor.Zeros(1, 1));
         Pack(network, type);
-        WeightMap.Load(Tensors(folder), network, WeightMap.Rules(
-            ("rotary_emb\\.inv_freq$", null), ("^lm_head\\.weight$", network.HasSeparateOutput ? "output" : null),
-            ("^model\\.embed_tokens\\.weight$", "tokens"), ("^model\\.norm\\.weight$", "norm.scale"), ("^model\\.layers\\.", "layer"),
-            ("\\.input_layernorm\\.weight$", ".attentionNorm.scale"), ("\\.post_attention_layernorm\\.weight$", ".feedForwardNorm.scale"),
-            ("\\.self_attn\\.q_norm\\.weight$", ".attention.queryNorm.scale"), ("\\.self_attn\\.k_norm\\.weight$", ".attention.keyNorm.scale"),
-            ("\\.self_attn\\.q_proj\\.", ".attention.query_"), ("\\.self_attn\\.k_proj\\.", ".attention.key_"), ("\\.self_attn\\.v_proj\\.", ".attention.value_"), ("\\.self_attn\\.o_proj\\.", ".attention.output_"),
-            ("\\.mlp\\.gate_proj\\.", ".feedForward.input_"), ("\\.mlp\\.up_proj\\.", ".feedForward.gate_"), ("\\.mlp\\.down_proj\\.", ".feedForward.output_"),
-            ("_weight$", "Weights"), ("_bias$", "Bias")), folder, outputsFirst: true);
+        Dictionary<string, WeightSource> tensors = Tensors(folder);
+        WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
         JsonTokenizer tokenizer = JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json"));
         // The template is a small program. Only the usual instructions are of interest, and they stand in it as plain text.
         string settings = Path.Combine(folder, "tokenizer_config.json");
         using JsonDocument? json = File.Exists(settings) ? Read(settings) : null;
-        return Create(network, tokenizer, json is not null && json.RootElement.TryGetProperty("chat_template", out JsonElement template) && template.ValueKind is JsonValueKind.String ? template.GetString() : null,
-                      Stops(folder, config.RootElement));
+        string own = Path.Combine(folder, "chat_template.jinja");            // newer models keep it in a file of its own
+        string? template = json is not null && json.RootElement.TryGetProperty("chat_template", out JsonElement inside) && inside.ValueKind is JsonValueKind.String ? inside.GetString() : File.Exists(own) ? File.ReadAllText(own) : null;
+        return Create(network, tokenizer, template, Stops(folder, config.RootElement));
     }
 
     /// <summary>Loads a model from a GGUF file, the format of llama.cpp. It holds the settings, the tokenizer and the weights.</summary>
@@ -97,7 +93,7 @@ public sealed partial class LanguageModel {
             config["rope_scaling"] = new JsonObject { ["rope_type"] = "llama3", ["factor"] = guess.Factor, ["low_freq_factor"] = guess.LowFactor, ["high_freq_factor"] = guess.HighFactor, ["original_max_position_embeddings"] = guess.OriginalLength };
         }
         using JsonDocument json = JsonDocument.Parse(config.ToJsonString());
-        Gpt network = CreateNetwork(json.RootElement, path);
+        Gpt network = ReadPlan(json.RootElement, path).CreateNetwork();
         int heads = Convert.ToInt32(settings[$"{kind}.attention.head_count"]), sharedHeads = Convert.ToInt32(settings.GetValueOrDefault($"{kind}.attention.head_count_kv") ?? heads);
         network.Build(Tensor.Zeros(1, 1));
         Pack(network, type);
@@ -146,91 +142,50 @@ public sealed partial class LanguageModel {
     /// <param name="options">How to choose tokens, or null for the defaults.</param>
     /// <returns>Pieces of the answer as soon as they are known.</returns>
     public IEnumerable<string> Answer(IEnumerable<ChatMessage> messages, Random random, GenerationOptions? options = null)
-        => Write((Chat ?? throw new InvalidOperationException("This model knows no marks for messages. Use Continue instead.")).Encode(messages), random, options);
+        => Write((Chat ?? throw new InvalidOperationException("This model knows no marks for messages. Use Continue instead.")).Encode(messages), random, options, isNewText: true);
 
     /// <summary>Continues a text, piece by piece.</summary>
     /// <param name="text">Start of the text.</param>
     /// <param name="random">Random number source.</param>
     /// <param name="options">How to choose tokens, or null for the defaults.</param>
     /// <returns>Pieces of the new text as soon as they are known.</returns>
-    public IEnumerable<string> Continue(string text, Random random, GenerationOptions? options = null) => Write(Tokenizer.Encode(text), random, options);
+    public IEnumerable<string> Continue(string text, Random random, GenerationOptions? options = null) => Write([.. Tokenizer.StartIds, .. Tokenizer.Encode(text)], random, options, isNewText: false);
 
-    private IEnumerable<string> Write(int[] prompt, Random random, GenerationOptions? options) {
+    /// <param name="prompt">Tokens before the new ones.</param>
+    /// <param name="random">Random number source.</param>
+    /// <param name="options">How to choose tokens.</param>
+    /// <param name="isNewText">The new tokens start a text of their own, so the space that some tokenizers put in front of a text is not part of it.</param>
+    private IEnumerable<string> Write(int[] prompt, Random random, GenerationOptions? options, bool isNewText) {
         const char Broken = '\uFFFD';
         const int LongestCharacter = 4;
         options ??= new GenerationOptions();
         List<int> waiting = [];
         foreach (int token in Generator.Stream(Network, prompt, random, options with { StopTokens = [.. options.StopTokens, .. StopTokens] })) {
             waiting.Add(token);
-            string piece = Tokenizer.Decode(waiting);
+            string piece = Decode();
             // A character of several bytes can be spread over several tokens.
             if (!piece.EndsWith(Broken) || waiting.Count >= LongestCharacter) {
                 waiting.Clear();
+                isNewText = false;
                 yield return piece;
             }
         }
         if (waiting.Count > 0) {
-            yield return Tokenizer.Decode(waiting);
+            yield return Decode();
         }
+
+        string Decode() => isNewText ? Tokenizer.Decode(waiting) : Tokenizer.DecodePiece(waiting);
     }
 
-    /// <summary>Creates a network without weights from the settings of a published model.</summary>
+    /// <summary>Finds out how to build a published model.</summary>
     /// <param name="config">Content of config.json.</param>
     /// <param name="source">Where it comes from, for error messages.</param>
-    /// <returns>The network.</returns>
-    internal static Gpt CreateNetwork(JsonElement config, string source) {
-        List<string> problems = [];
-        string type = config.TryGetProperty("model_type", out JsonElement name) ? name.GetString() ?? "" : "";
-        if (type is not ("llama" or "qwen2" or "qwen3" or "mistral")) {
-            throw new NotSupportedException($"{source} describes a model of the type '{type}'. Supported are llama, qwen2, qwen3 and mistral.");
-        }
-        int features = Number("hidden_size"), heads = Number("num_attention_heads");
-        // Newer files keep everything about rotary positions in one place, and the base is in there too.
-        JsonElement rotary = Has("rope_parameters") ? config.GetProperty("rope_parameters") : Has("rope_scaling") ? config.GetProperty("rope_scaling") : default;
-        float rotaryBase = Real(rotary, "rope_theta") ?? Real(config, "rope_theta") ?? 10000;
-        RotaryScaling? scaling = ReadScaling();
-        Refuse(IsTrue("attention_bias"), "offsets in the attention output (attention_bias)");
-        Refuse(IsTrue("mlp_bias"), "offsets in the feed-forward blocks (mlp_bias)");
-        Refuse(IsTrue("use_sliding_window") || type is "mistral" && Has("sliding_window"), "attention to nearby tokens only (sliding_window)");
-        Refuse(Has("layer_types") && config.GetProperty("layer_types").EnumerateArray().Any(kind => kind.GetString() is not "full_attention"), "layers that see only a part of the text (layer_types)");
-        Refuse(Has("hidden_act") && config.GetProperty("hidden_act").GetString() is not "silu", "another activation than SiLU (hidden_act)");
-        if (problems.Count > 0) {
-            throw new NotSupportedException($"{source} asks for things that Grove cannot do yet: {string.Join(", ", problems)}.");
-        }
-        return new Gpt(Number("vocab_size"), new TransformerOptions {
-            Features = features, Heads = heads, Layers = Number("num_hidden_layers"), HiddenSize = Number("intermediate_size"), MaxLength = Number("max_position_embeddings"),
-            RotaryBase = rotaryBase, RotaryScaling = scaling, HeadSize = Has("head_dim") && Number("head_dim") != (float) features / heads ? Number("head_dim") : null, QueryNorms = type is "qwen3", NormEpsilon = config.GetProperty("rms_norm_eps").GetSingle(),
-            QueryBias = type is "qwen2", SeparateOutput = !IsTrue("tie_word_embeddings")
-        }, modern: true, Has("num_key_value_heads") ? Number("num_key_value_heads") : null);
-
-        bool Has(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is not JsonValueKind.Null;
-        bool IsTrue(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.True;
-        int Number(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number : throw new InvalidDataException($"{source} has no valid '{setting}'.");
-        static float? Real(JsonElement parent, string setting) => parent.ValueKind is JsonValueKind.Object && parent.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number ? value.GetSingle() : null;
-
-        RotaryScaling? ReadScaling() {
-            if (rotary.ValueKind is not JsonValueKind.Object) {
-                return null;
-            }
-            string kind = (rotary.TryGetProperty("rope_type", out JsonElement found) || rotary.TryGetProperty("type", out found) ? found.GetString() : null) ?? "";
-            if (kind is "default") {
-                return null;
-            }
-            float? factor = Real(rotary, "factor"), low = Real(rotary, "low_freq_factor"), high = Real(rotary, "high_freq_factor"), length = Real(rotary, "original_max_position_embeddings");
-            if (kind is "linear" && factor is > 0) {
-                return new RotaryScaling(factor.Value);
-            }
-            if (kind is "llama3" && factor is > 0 && high > low && length is > 0) {
-                return new RotaryScaling(factor.Value) { LowFactor = low, HighFactor = high.Value, OriginalLength = (int) length };
-            }
-            problems.Add($"rotary positions of the kind '{kind}' with these settings (rope_scaling)");
-            return null;
-        }
-        void Refuse(bool isUsed, string what) {
-            if (isUsed) {
-                problems.Add(what);
-            }
-        }
+    /// <returns>The plan.</returns>
+    static DecoderPlan ReadPlan(JsonElement config, string source) {
+        ModelSettings settings = new(config, source);
+        DecoderPlan plan = settings.Choose(DecoderFamilies.All)(settings);
+        settings.Check();
+        return plan;
     }
 
     /// <summary>Reads all weights. Large models are spread over several files, and an index names them.</summary>
@@ -258,6 +213,19 @@ public sealed partial class LanguageModel {
     static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {
         if (tokenizer.HasSpecial("<|start_header_id|>") && tokenizer.HasSpecial("<|eot_id|>")) {
             return ChatFormat.Llama3;
+        }
+        if (tokenizer.HasSpecial("<start_of_turn>") && tokenizer.HasSpecial("<end_of_turn>") && tokenizer.HasSpecial("<bos>")) {
+            return ChatFormat.Gemma;
+        }
+        if (tokenizer.HasSpecial("<|start_of_role|>") && tokenizer.HasSpecial("<|end_of_role|>")) {
+            return ChatFormat.Granite;
+        }
+        if (tokenizer.HasSpecial("<|user|>") && tokenizer.HasSpecial("<|assistant|>") && tokenizer.HasSpecial("<|end|>")) {
+            return ChatFormat.Phi3;
+        }
+        // OLMo 2 also has the tokens of ChatML, but its template does not use them.
+        if (template is not null && template.Contains("<|user|>") && !template.Contains("<|im_start|>")) {
+            return tokenizer.HasSpecial("<|endoftext|>") && !tokenizer.HasSpecial("<|user|>") ? ChatFormat.Olmo2 : null;
         }
         if (!tokenizer.HasSpecial("<|im_start|>") || !tokenizer.HasSpecial("<|im_end|>")) {
             return null;

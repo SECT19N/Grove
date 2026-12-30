@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: What are you trying to do?
-      description: Have a look at TODO.md first, it may already be there.
+      description: Have a look at the open issues first, it may already be there.
     validations:
       required: true
   - type: textarea

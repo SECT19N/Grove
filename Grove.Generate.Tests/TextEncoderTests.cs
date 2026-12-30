@@ -142,8 +142,8 @@ public sealed class TextEncoderTests : IDisposable {
         WriteModel();
         WritePooling("pooling_mode_max_tokens");
         Assert.Contains("max_tokens", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
-        WriteConfig(type: "roberta");
-        Assert.Contains("roberta", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WriteConfig(type: "deberta-v2");
+        Assert.Contains("deberta-v2", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
         WriteConfig(activation: "silu");
         Assert.Contains("hidden_act", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
     }

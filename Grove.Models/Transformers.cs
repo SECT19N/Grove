@@ -3,6 +3,12 @@ using Grove.Nn;
 
 namespace Grove.Models;
 
+/// <summary>How the attention of one layer differs from that of the others.</summary>
+/// <param name="Window">How many positions each one sees on each side, including itself, or null for all.</param>
+/// <param name="RotaryBase">Base of its rotary positions, or null for that of the model. With a base of its own, a layer does not stretch its positions.</param>
+/// <param name="Rotary">False leaves the positions out in this layer, as SmolLM3 does in every fourth one.</param>
+public sealed record LayerAttention(int? Window = null, float? RotaryBase = null, bool Rotary = true);
+
 /// <summary>Sizes of a transformer.</summary>
 public sealed record TransformerOptions {
     /// <summary>Size of each token vector. Must divide by the number of heads.</summary>
@@ -23,7 +29,7 @@ public sealed record TransformerOptions {
     /// <summary>Hidden size of the feed-forward blocks, or null for the default.</summary>
     public int? HiddenSize { get; init; }
 
-    /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/>.</summary>
+    /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/> or of a <see cref="Bert"/> with <see cref="Rotary"/>.</summary>
     public float RotaryBase { get; init; } = 10000;
 
     /// <summary>Slows the rotary positions of a modern <see cref="Gpt"/> down for longer texts, as Llama 3.1 does, or null.</summary>
@@ -47,9 +53,48 @@ public sealed record TransformerOptions {
     /// <summary>Give a <see cref="Gpt"/> a table of its own for writing tokens, instead of using the one for reading.</summary>
     public bool SeparateOutput { get; init; }
 
+    /// <summary>Add a learned offset to the output of the attention of a <see cref="Gpt"/> too, as GPT-2 does. Only together with <see cref="QueryBias"/>.</summary>
+    public bool OutputBias { get; init; }
+
+    /// <summary>Function in the feed-forward blocks of a <see cref="Gpt"/> or <see cref="Bert"/>.</summary>
+    public FeedForwardActivation Activation { get; init; }
+
+    /// <summary>Less common details of the layers of a <see cref="Gpt"/> or <see cref="Bert"/>, or null.</summary>
+    public LayerDetails? Details { get; init; }
+
+    /// <summary>Attention of each layer of a <see cref="Gpt"/> or <see cref="Bert"/>, if they differ, or null. There must be one entry for each layer.</summary>
+    public IReadOnlyList<LayerAttention>? LayerAttentions { get; init; }
+
+    /// <summary>Number to multiply the token vectors of a <see cref="Gpt"/> with, as Gemma and Granite do.</summary>
+    public float TokenFactor { get; init; } = 1;
+
+    /// <summary>Number to multiply the scores of a <see cref="Gpt"/> with, as Granite does.</summary>
+    public float ScoreFactor { get; init; } = 1;
+
+    /// <summary>Kinds of texts that a <see cref="Bert"/> can tell apart, such as question and answer. 0 leaves this out.</summary>
+    public int Segments { get; init; } = 2;
+
+    /// <summary>Build a <see cref="Bert"/> with gated feed-forward blocks and rotary instead of learned positions, as ModernBERT does.</summary>
+    public bool Rotary { get; init; }
+
+    /// <summary>Let a <see cref="Bert"/> learn how much the distance between two tokens matters, in this many groups, as MPNet does with 32. 0 leaves this out.</summary>
+    public int DistanceGroups { get; init; }
+
     /// <summary>How many layers have weights of their own, or null for all of them. With fewer, neighbouring layers use the same weights: 1 runs a single layer again and again.
     /// This saves memory and shrinks the file, but not the time for a step.</summary>
     public int? DistinctLayers { get; init; }
+}
+
+/// <summary>Functions in the feed-forward blocks of a transformer.</summary>
+public enum FeedForwardActivation {
+    /// <summary>SiLU in gated blocks and GELU in others.</summary>
+    Usual,
+
+    /// <summary>GELU.</summary>
+    Gelu,
+
+    /// <summary>A fast approximation of GELU, as in GPT-2 and Gemma.</summary>
+    GeluTanh
 }
 
 /// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
@@ -62,6 +107,8 @@ public sealed class Gpt : Module {
     private readonly Dropout dropout;
     private readonly TransformerEncoderLayer[] layers;
     private readonly Module norm;
+    private readonly float tokenFactor;
+    private readonly float scoreFactor;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -71,6 +118,8 @@ public sealed class Gpt : Module {
     public Gpt(int vocabularySize, TransformerOptions? options = null, bool modern = false, int? keyValueHeads = null) {
         Remember(new { vocabularySize, options, modern, keyValueHeads });
         options ??= new TransformerOptions();
+        tokenFactor = options.TokenFactor;
+        scoreFactor = options.ScoreFactor;
         VocabularySize = vocabularySize;
         MaxLength = options.MaxLength;
         table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
@@ -78,10 +127,11 @@ public sealed class Gpt : Module {
         positions = modern ? null : AddChild(new PositionalEmbedding(MaxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, causal: true,
-                                                                                            gated: modern, rotary: modern, keyValueHeads, options.QueryBias, epsilon: options.NormEpsilon,
-                                                                                            skipOutputBias: true, rotaryBase: options.RotaryBase, rotaryScaling: options.RotaryScaling,
-                                                                                            headSize: options.HeadSize, queryNorms: options.QueryNorms), $"layer{i}"));
-        norm = AddChild<Module>(modern ? new RmsNorm(options.NormEpsilon ?? 1e-6f) : new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
+                                                                                            gated: modern, rotary: modern && TransformerParts.IsRotary(options, i), keyValueHeads, options.QueryBias,
+                                                                                            TransformerParts.ActivationOf(options), options.NormEpsilon, skipOutputBias: !options.OutputBias,
+                                                                                            TransformerParts.BaseOf(options, i), TransformerParts.ScalingOf(options, i), options.HeadSize, options.QueryNorms,
+                                                                                            details: TransformerParts.DetailsOf(options, i)), $"layer{i}"));
+        norm = AddChild(TransformerNorms.Create(options.Details?.Norm ?? NormKind.Usual, modern, options.NormEpsilon), "norm");
     }
 
     /// <summary>Number of token ids.</summary>
@@ -113,6 +163,7 @@ public sealed class Gpt : Module {
         int past = caches is { Count: > 0 } ? caches[0].Length : 0;
         TransformerParts.CheckLength(past + input.Size(1), MaxLength);
         Tensor hidden = table.Lookup(input);
+        hidden = tokenFactor is 1 ? hidden : hidden * tokenFactor;
         hidden = dropout.Forward(positions?.Forward(hidden, past) ?? hidden);
         for (int i = 0; i < layers.Length; i++) {
             hidden = layers[i].Forward(hidden, null, caches?[i]);
@@ -120,7 +171,8 @@ public sealed class Gpt : Module {
         if (last < hidden.Size(1)) {
             hidden = hidden.Slice(1, hidden.Size(1) - last.Value, hidden.Size(1));
         }
-        return output.Multiply(norm.Forward(hidden));        // usually the same table reads and writes tokens
+        Tensor scores = output.Multiply(norm.Forward(hidden));        // usually the same table reads and writes tokens
+        return scoreFactor is 1 ? scores : scores * scoreFactor;
     }
 }
 
@@ -131,12 +183,15 @@ public sealed class Bert : Module {
     private readonly int paddingId;
     private readonly int maxLength;
     private readonly Parameter table;
-    private readonly Parameter segmentTable;
-    private readonly PositionalEmbedding positions;
+    private readonly Parameter? segmentTable;
+    private readonly Parameter? distances;
+    private readonly PositionalEmbedding? positions;
     private readonly Dropout dropout;
     private readonly TransformerEncoderLayer[] layers;
-    private readonly LayerNorm norm;
+    private readonly Module norm;
+    private readonly Module? tokenNorm;
     private readonly bool normsLast;
+    private readonly bool hasWindow;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -148,13 +203,20 @@ public sealed class Bert : Module {
         this.paddingId = paddingId;
         maxLength = options.MaxLength;
         table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
-        segmentTable = AddParameter("segments", Initializers.Normal([2, options.Features], 0, 0.02f));
-        positions = AddChild(new PositionalEmbedding(maxLength), "positions");
+        segmentTable = options.Segments is 0 ? null : AddParameter("segments", Initializers.Normal([options.Segments, options.Features], 0, 0.02f));
+        distances = options.DistanceGroups is 0 ? null : AddParameter("distances", Tensor.Zeros(options.DistanceGroups, options.Heads));
+        positions = options.Rotary ? null : AddChild(new PositionalEmbedding(maxLength), "positions");
         dropout = AddChild(new Dropout(options.Dropout), "dropout");
         normsLast = options.NormsLast;
-        layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, attentionBias: normsLast,
-                                                                                            epsilon: options.NormEpsilon, normsLast: normsLast), $"layer{i}"));
-        norm = AddChild(new LayerNorm(options.NormEpsilon ?? 1e-5f), "norm");
+        hasWindow = options.Details?.Window is not null || options.LayerAttentions?.Any(layer => layer.Window is not null) is true;
+        layers = TransformerParts.Layers(options, i => AddChild(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout, gated: options.Rotary,
+                                                                                            rotary: options.Rotary && TransformerParts.IsRotary(options, i), attentionBias: normsLast, activation: TransformerParts.ActivationOf(options),
+                                                                                            epsilon: options.NormEpsilon, rotaryBase: TransformerParts.BaseOf(options, i), rotaryScaling: TransformerParts.ScalingOf(options, i),
+                                                                                            normsLast: normsLast, details: TransformerParts.DetailsOf(options, i, isFirstNormed: options.Rotary)), $"layer{i}"));
+        norm = AddChild(CreateNorm(), "norm");
+        tokenNorm = options.Rotary ? AddChild(CreateNorm(), "tokenNorm") : null;           // the first layer then has no norm before its attention
+
+        Module CreateNorm() => TransformerNorms.Create(options.Details?.Norm ?? NormKind.Usual, options.Rotary, options.NormEpsilon);
     }
 
     /// <summary>Scores for every token at every position. Train them with TokenTransforms.MaskForTraining and <see cref="CrossEntropyLoss"/>.</summary>
@@ -168,10 +230,22 @@ public sealed class Bert : Module {
     /// <returns>Vectors shaped [batch, time, features].</returns>
     public Tensor Encode(Tensor input, Tensor? segments = null) {
         TransformerParts.CheckLength(input.Size(1), maxLength);
-        Tensor hidden = table.Lookup(input) + segmentTable.Lookup(segments ?? Tensor.Zeros(input.Shape));
-        hidden = positions.Forward(hidden);
-        hidden = dropout.Forward(normsLast ? norm.Forward(hidden) : hidden);
+        if (segments is not null && segmentTable is null) {
+            throw new ArgumentException("This model does not tell texts apart, so it takes no segments.", nameof(segments));
+        }
+        Tensor hidden = table.Lookup(input);
+        hidden = segmentTable is null ? hidden : hidden + segmentTable.Lookup(segments ?? Tensor.Zeros(input.Shape));
+        hidden = positions?.Forward(hidden) ?? hidden;
+        hidden = dropout.Forward(normsLast ? norm.Forward(hidden) : tokenNorm?.Forward(hidden) ?? hidden);
         Tensor mask = Attention.PaddingMask(Keep(input));
+        if (hasWindow) {
+            // Padding far from the text would see nothing at all through a window, which has no result. So every position also sees itself. For real tokens this changes nothing.
+            Tensor places = Tensor.Arange(input.Size(1));
+            mask = Tensor.Where(places.Unsqueeze(1).Eq(places.Unsqueeze(0)), Tensor.Zeros(1), mask);
+        }
+        if (distances is not null) {
+            mask = mask + distances.Lookup(Positions.DistanceGroups(input.Size(1), distances.Shape[0])).Permute(2, 0, 1).Unsqueeze(0);      // [1, heads, time, time]
+        }
         foreach (TransformerEncoderLayer layer in layers) {
             hidden = layer.Forward(hidden, mask);
         }
@@ -344,6 +418,37 @@ static class TransformerParts {
     /// <returns>The layers.</returns>
     public static TransformerEncoderLayer[] Encoder(TransformerOptions options, Func<TransformerEncoderLayer, string?, TransformerEncoderLayer> register)
         => Layers(options, i => register(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize, options.Dropout), $"layer{i}"));
+
+    /// <summary>Function of the feed-forward blocks, or null for the usual one.</summary>
+    public static Func<Tensor, Tensor>? ActivationOf(TransformerOptions options) => options.Activation switch { FeedForwardActivation.Gelu => Activations.Gelu, FeedForwardActivation.GeluTanh => Activations.GeluTanh, _ => null };
+
+    /// <summary>What is special about the attention of a layer, or null.</summary>
+    static LayerAttention? AttentionOf(TransformerOptions options, int layer) {
+        if (options.LayerAttentions is null) {
+            return null;
+        }
+        if (options.LayerAttentions.Count != options.Layers || options.DistinctLayers is not null) {
+            throw new ArgumentException($"{nameof(TransformerOptions.LayerAttentions)} needs one entry for each of the {options.Layers} layers, and layers with weights of their own.", nameof(options));
+        }
+        return options.LayerAttentions[layer];
+    }
+
+    public static bool IsRotary(TransformerOptions options, int layer) => AttentionOf(options, layer)?.Rotary ?? true;
+
+    public static float BaseOf(TransformerOptions options, int layer) => AttentionOf(options, layer)?.RotaryBase ?? options.RotaryBase;
+
+    public static RotaryScaling? ScalingOf(TransformerOptions options, int layer) => AttentionOf(options, layer)?.RotaryBase is null ? options.RotaryScaling : null;
+
+    /// <summary>Details of one layer. Null if nothing is special, so that saved models look as before.</summary>
+    /// <param name="options">Sizes.</param>
+    /// <param name="layer">Number of the layer.</param>
+    /// <param name="isFirstNormed">The token vectors already went through a norm, so the first layer needs none before its attention.</param>
+    /// <returns>The details, or null.</returns>
+    public static LayerDetails? DetailsOf(TransformerOptions options, int layer, bool isFirstNormed = false) {
+        LayerDetails details = options.Details ?? new LayerDetails();
+        details = details with { Window = AttentionOf(options, layer)?.Window ?? details.Window, SkipAttentionNorm = details.SkipAttentionNorm || isFirstNormed && layer is 0 };
+        return details == new LayerDetails() ? null : details;
+    }
 
     /// <summary>Creates a stack of layers in the order in which they run. Layers that share their weights are the same object.</summary>
     /// <param name="options">Sizes.</param>

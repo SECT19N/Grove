@@ -133,6 +133,15 @@ public class TextExamples : Example {
         #endregion
     }
 
+    static void Languages() {
+        #region TextEncoderLanguages
+        TextEncoder encoder = TextEncoder.Load("multilingual-e5-small");  // about 100 languages
+        Tensor known = encoder.Embed(["passage: Er hat sich beim Skifahren das Bein gebrochen.", "passage: Las tomates necesitan mucho sol."]);
+
+        Tensor scores = TextEncoder.Similarity(encoder.Embed(["query: injury on a winter holiday"]), known);  // higher for the first
+        #endregion
+    }
+
     static void Listening() {
         #region SpeechToText
         SpeechToText model = SpeechToText.Load("whisper-tiny");
