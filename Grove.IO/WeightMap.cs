@@ -92,19 +92,27 @@ public static class WeightMap {
     /// <param name="pattern">Regular expression for the names of the joined tensors.</param>
     /// <param name="replacements">What to put in place of the match, once for each part. The first dimension is cut into that many equal parts.</param>
     /// <returns>All tensors, with the joined ones replaced by their parts.</returns>
-    public static Dictionary<string, Tensor> Split(IReadOnlyDictionary<string, Tensor> tensors, string pattern, params string[] replacements) {
-        Dictionary<string, Tensor> result = [];
-        foreach ((string name, Tensor value) in tensors) {
+    public static Dictionary<string, Tensor> Split(IReadOnlyDictionary<string, Tensor> tensors, string pattern, params string[] replacements)
+        => Split(tensors.ToDictionary(entry => entry.Key, entry => new WeightSource(entry.Value.Shape, () => entry.Value)), pattern, replacements).ToDictionary(entry => entry.Key, entry => entry.Value.Read());
+
+    /// <summary>Cuts tensors that hold several weights in one, and reads them only when they are needed.</summary>
+    /// <param name="tensors">Weights by their foreign names.</param>
+    /// <param name="pattern">Regular expression for the names of the joined tensors.</param>
+    /// <param name="replacements">What to put in place of the match, once for each part. The first dimension is cut into that many equal parts.</param>
+    /// <returns>All weights, with the joined ones replaced by their parts.</returns>
+    public static Dictionary<string, WeightSource> Split(IReadOnlyDictionary<string, WeightSource> tensors, string pattern, params string[] replacements) {
+        Dictionary<string, WeightSource> result = [];
+        foreach ((string name, WeightSource value) in tensors) {
             if (!Regex.IsMatch(name, pattern)) {
                 result.Add(name, value);
                 continue;
             }
-            if (value.Shape.Length is 0 || value.Size(0) % replacements.Length is not 0) {
+            if (value.Shape.Length is 0 || value.Shape[0] % replacements.Length is not 0) {
                 throw new InvalidDataException($"{name} is [{string.Join(", ", value.Shape)}] and cannot be cut into {replacements.Length} equal parts.");
             }
-            int size = value.Size(0) / replacements.Length;
+            int size = value.Shape[0] / replacements.Length;
             foreach ((int position, string replacement) in replacements.Index()) {
-                result.Add(Regex.Replace(name, pattern, replacement), value.Slice(0, position * size, (position + 1) * size));
+                result.Add(Regex.Replace(name, pattern, replacement), new WeightSource([size, .. value.Shape[1..]], () => value.Read().Slice(0, position * size, (position + 1) * size)));
             }
         }
         return result;

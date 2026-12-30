@@ -64,17 +64,13 @@ public sealed class SpeechToText {
     public static SpeechToText Load(string folder, NumberType? type = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = LanguageModel.Read(configPath), settings = LanguageModel.Read(Path.Combine(folder, "generation_config.json"));
-        JsonElement root = config.RootElement;
-        string kind = root.TryGetProperty("model_type", out JsonElement name) ? name.GetString() ?? "" : "";
-        if (kind is not "whisper") {
-            throw new NotSupportedException($"{configPath} describes a model of the type '{kind}'. Only whisper is supported.");
+        ModelSettings model = new(config.RootElement, configPath);
+        if (model.Type is not "whisper") {
+            throw new NotSupportedException($"{configPath} describes a model of the type '{model.Type}'. Only whisper is supported.");
         }
-        if (root.TryGetProperty("activation_function", out JsonElement activation) && activation.GetString() is not "gelu") {
-            throw new NotSupportedException($"{configPath} asks for the activation '{activation.GetString()}' (activation_function). Only gelu is supported.");
-        }
-        if (root.TryGetProperty("scale_embedding", out JsonElement scales) && scales.ValueKind is JsonValueKind.True) {
-            throw new NotSupportedException($"{configPath} asks for scaled token vectors (scale_embedding), which Grove cannot do.");
-        }
+        model.Expect("activation_function", "the activation", "gelu");
+        model.Refuse(model.IsTrue("scale_embedding"), "scaled token vectors (scale_embedding)");
+        model.Check();
         int bands = Number("num_mel_bins"), vocabularySize = Number("vocab_size");
         Whisper network = new(vocabularySize, Part("encoder", Number("max_source_positions")), Part("decoder", Number("max_target_positions")));
         network.Build(Tensor.Zeros(1, bands, 4));
@@ -98,8 +94,7 @@ public sealed class SpeechToText {
         return new SpeechToText(network, JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json")), bands, vocabularySize, settings.RootElement);
 
         TransformerOptions Part(string part, int length) => new() { Features = Number("d_model"), Heads = Number($"{part}_attention_heads"), Layers = Number($"{part}_layers"), HiddenSize = Number($"{part}_ffn_dim"), MaxLength = length };
-        int Number(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number
-            : throw new InvalidDataException($"{configPath} has no valid '{setting}'.");
+        int Number(string setting) => model.Number(setting);
     }
 
     /// <summary>Writes down what is said. Longer sounds are cut at a quiet moment into pieces of at most 30 seconds.</summary>

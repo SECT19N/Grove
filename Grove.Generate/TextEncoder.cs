@@ -52,17 +52,16 @@ public sealed class TextEncoder {
     public static TextEncoder Load(string folder, NumberType? type = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = LanguageModel.Read(configPath);
-        (Bert network, int longest) = CreateNetwork(config.RootElement, configPath);
+        ModelSettings settings = new(config.RootElement, configPath);
+        EncoderPlan plan = settings.Choose(EncoderFamilies.All)(settings);
+        settings.Check();
+        Bert network = new(plan.VocabularySize, plan.Options, plan.PaddingId);
+        int longest = plan.Options.MaxLength;
         network.Build(Tensor.Arange(2).Reshape(1, 2));                    // two different tokens, because a text of nothing but padding has no meaning
         if (type is not null) {
             network.Quantize(name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens" ? type.Value : NumberType.Float32);
         }
-        WeightMap.Load(LanguageModel.Tensors(folder), network, WeightMap.Rules(
-            ("^bert\\.", ""), ("^(pooler|cls)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
-            ("^embeddings\\.word_embeddings\\.weight$", "tokens"), ("^embeddings\\.token_type_embeddings\\.weight$", "segments"), ("^embeddings\\.position_embeddings\\.weight$", "positions.table"), ("^embeddings\\.LayerNorm", "norm"),
-            ("^encoder\\.layer\\.", "layer"), ("\\.attention\\.output\\.LayerNorm", ".attentionNorm"), ("\\.output\\.LayerNorm", ".feedForwardNorm"),
-            ("\\.attention\\.self\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attention\\.output\\.dense\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),
-            ("\\.intermediate\\.dense\\.", ".feedForward.layers.0."), ("\\.output\\.dense\\.", ".feedForward.layers.1."), ("\\.weight$", ".weights")), folder, outputsFirst: true);
+        WeightMap.Load(LanguageModel.Tensors(folder), network, plan.Rename, folder, outputsFirst: true);
         (TextPooling pooling, bool normalizes) = ReadPooling(folder);
         string sentences = Path.Combine(folder, "sentence_bert_config.json");
         if (File.Exists(sentences)) {
@@ -73,28 +72,6 @@ public sealed class TextEncoder {
         }
         network.SetTraining(false);
         return new TextEncoder(network, JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json")), pooling, normalizes, longest);
-    }
-
-    static (Bert Network, int Longest) CreateNetwork(JsonElement config, string source) {
-        string type = Text("model_type") ?? "";
-        if (type is not "bert") {
-            throw new NotSupportedException($"{source} describes a model of the type '{type}'. Only bert is supported.");
-        }
-        if (Text("position_embedding_type") is not (null or "absolute")) {
-            throw new NotSupportedException($"{source} asks for positions of the kind '{Text("position_embedding_type")}' (position_embedding_type), which Grove cannot do.");
-        }
-        if (Text("hidden_act") is not (null or "gelu")) {
-            throw new NotSupportedException($"{source} asks for the activation '{Text("hidden_act")}' (hidden_act). Only gelu is supported.");
-        }
-        int longest = Number("max_position_embeddings");
-        return (new Bert(Number("vocab_size"), new TransformerOptions {
-            Features = Number("hidden_size"), Heads = Number("num_attention_heads"), Layers = Number("num_hidden_layers"), HiddenSize = Number("intermediate_size"), MaxLength = longest, NormsLast = true,
-            Dropout = config.TryGetProperty("hidden_dropout_prob", out JsonElement dropout) ? dropout.GetSingle() : 0, NormEpsilon = config.TryGetProperty("layer_norm_eps", out JsonElement epsilon) ? epsilon.GetSingle() : 1e-12f
-        }, config.TryGetProperty("pad_token_id", out JsonElement padding) && padding.ValueKind is JsonValueKind.Number ? padding.GetInt32() : 0), longest);
-
-        string? Text(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.String ? value.GetString() : null;
-        int Number(string setting) => config.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number
-            : throw new InvalidDataException($"{source} has no valid '{setting}'.");
     }
 
     /// <summary>Sentence Transformers lists the steps after the network in modules.json.</summary>
