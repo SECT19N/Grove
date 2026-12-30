@@ -50,14 +50,14 @@ static class PretrainedSamples {
         }
     }
 
-    /// <summary>Draws where a network looks, once with every method that fits it. The pictures land in the current folder, such as heatmap-resnet18-gradcam.png.</summary>
-    /// <param name="arguments">Image file, and optionally the name of a network and the number of the class to explain.</param>
+    /// <summary>Draws where a network looks, with the main methods or with all variations. The pictures land in the current folder, such as heatmap-resnet18-gradcam.png.</summary>
+    /// <param name="arguments">Image file, and optionally the name of a network, the number of the class to explain or "best", and "all" for the slower variations too.</param>
     public static void DrawHeatmaps(string[] arguments) {
         if (arguments.Length is 0) {
             throw new ArgumentException("Name a JPEG, PNG or BMP file.");
         }
         (string name, Func<bool, int, Sequential> create) = Choose(arguments.Length > 1 ? arguments[1] : "resnet18")[0];
-        int? classId = arguments.Length > 2 ? int.Parse(arguments[2]) : null;
+        int? classId = arguments.Length > 2 && arguments[2] is not "best" ? int.Parse(arguments[2]) : null;
         string[] names = Pretrained.ImageNetClasses(download: true);
         Module model = create(true, 224);
         Tensor photo = new Compose(new ResizeShortSide(256), new CenterCrop(224, 224)).Apply(ImageFile.Read(arguments[0], 3), new Random(0));
@@ -66,6 +66,23 @@ static class PretrainedSamples {
         Draw("occlusion", () => Heatmaps.Occlusion(model, photo, classId));
         if (name is "vit") {
             Draw("rollout", () => Heatmaps.AttentionRollout(model, photo));
+            Draw("gradient-rollout", () => Heatmaps.GradientRollout(model, photo, classId));
+        }
+        if (arguments.Length > 3 && arguments[3] is "all") {
+            Draw("gradcam-plusplus", () => Heatmaps.GradCamPlusPlus(model, photo, classId));
+            Draw("layercam", () => Heatmaps.LayerCam(model, photo, classId));
+            Draw("scorecam", () => Heatmaps.ScoreCam(model, photo, classId));
+            Draw("eigencam", () => Heatmaps.EigenCam(model, photo));
+            Draw("smoothgrad", () => Heatmaps.SmoothGrad(model, photo, classId));
+            Draw("gradients-blurred", () => Heatmaps.IntegratedGradients(model, photo, classId, baseline: Baselines.Blurred(photo)));
+            Draw("xrai", () => Heatmaps.Xrai(model, photo, classId));
+            Draw("occlusion-blurred", () => Heatmaps.Occlusion(model, photo, classId, cover: Cover.Blur));
+            Draw("rise", () => Heatmaps.Rise(model, photo, classId));
+            Draw("lime", () => Heatmaps.Lime(model, photo, classId));
+            Draw("shap", () => Heatmaps.Shap(model, photo, classId));
+            if (name is "vit") {
+                Draw("flow", () => Heatmaps.AttentionFlow(model, photo));
+            }
         }
 
         void Draw(string method, Func<Heatmap> compute) {

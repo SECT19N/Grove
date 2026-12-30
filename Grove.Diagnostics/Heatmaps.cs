@@ -5,21 +5,19 @@ namespace Grove.Diagnostics;
 
 /// <summary>Shows where a vision model looks. It works on one image at a time and leaves the model and its gradients as they were.</summary>
 /// <remarks>
-/// <para>For convolutional networks, start with <c>GradCam</c>. For transformers, start with <c>Occlusion</c>, which works with every model, because <c>GradCam</c> often misses there. <c>IntegratedGradients</c> shows single pixels.
-/// <c>AttentionRollout</c> is quick, but only for transformers, and it does not know about classes.</para>
-/// <para>A heatmap shows what influenced a score. It does not prove that the model has a good reason. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
+/// <para>For convolutional networks, start with <c>GradCam</c>. For transformers, start with <c>GradientRollout</c>. <c>Occlusion</c> works with every model and is a good check of the others. The rest are variations for special cases.</para>
+/// <para>Most methods come twice: for a class, and for any score that a function returns. A heatmap shows what influenced a score. It does not prove that the model has a good reason. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Heatmaps" /></example>
-public static class Heatmaps {
-    /// <summary>Finds the regions that raised the score of a class (Grad-CAM). It needs one run and one backward pass. For transformers it is unreliable, so compare it with <c>Occlusion</c>.</summary>
+public static partial class Heatmaps {
+    /// <summary>Finds the regions that raised the score of a class (Grad-CAM). It needs one run and one backward pass. For transformers it is unreliable, so use <c>GradientRollout</c> there.</summary>
     /// <param name="model">Trained model that returns [1, classes], or [1, classes, height, width] for a class per pixel.</param>
     /// <param name="image">One image, [channels, height, width] or with a batch of 1.</param>
     /// <param name="classId">The class to explain, or null for the one with the highest score, or with the most pixels.</param>
     /// <param name="layer">Name of the layer whose output is read, such as "stage3", or null to choose it. Earlier layers give finer but less meaningful maps.</param>
     /// <returns>The map. It has no numbers below zero.</returns>
     public static Heatmap GradCam(Module model, Tensor image, int? classId = null, string? layer = null) {
-        ClassScore score = new(model, classId);
-        return GradCam(model, image, score.Of, layer) with { ClassId = score.ClassId };
+        return ForClass(model, classId, score => GradCam(model, image, score, layer));
     }
 
     /// <summary>Finds the regions that raised any score (Grad-CAM), for models with other outputs than one score per class.</summary>
@@ -29,24 +27,7 @@ public static class Heatmaps {
     /// <param name="layer">Name of the layer whose output is read, or null to choose it.</param>
     /// <returns>The map. It has no numbers below zero.</returns>
     public static Heatmap GradCam(Module model, Tensor image, Func<Tensor, Tensor> score, string? layer = null) {
-        CheckRecording();
-        image = OneImage(image);
-        return Evaluate(model, () => {
-            List<ModuleCall> calls = [];
-            Tensor result;
-            using (model.Watch(calls.Add)) {
-                result = One(score(image.TrackGradient()));             // tracked, so that it also works with frozen weights
-            }
-            Tensor seen = layer is null ? ChooseLayer(model, calls) : Named(calls, layer);
-            using IDisposable pause = Autograd.NoGrad();
-            (Tensor features, Tensor slopes) = (ToGrid(seen, calls), ToGrid(result.GradientsOf(seen)[0], calls));
-            if (Array.TrueForAll(slopes.ToArray(), value => value is 0)) {      // a class token in front may still have a slope
-                throw new InvalidOperationException("The score does not depend on the layer that was read. Name another one with 'layer', or use Occlusion.");
-            }
-            Tensor importance = slopes.Mean(-1, keepDim: true).Mean(-2, keepDim: true);
-            Tensor map = (features * importance).Sum(0).Maximum(Tensor.Zeros(1));
-            return new Heatmap(Resize(map, image.Size(2), image.Size(3)), result.Item());
-        });
+        return FromSlopes(model, image, score, layer, (features, slopes) => features * slopes.Mean(-1, keepDim: true).Mean(-2, keepDim: true));
     }
 
     /// <summary>Follows the attention of a transformer from its answer back to the patches, through all layers (attention rollout). It shows where information came from, but not for which class.</summary>
@@ -64,40 +45,12 @@ public static class Heatmaps {
         image = OneImage(image);
         return Evaluate(model, () => {
             using IDisposable pause = Autograd.NoGrad();
-            List<ModuleCall> calls = [];
-            List<(string Name, Tensor Weights)> looks = [];
-            List<IDisposable> watching = [model.Watch(calls.Add)];
-            try {
-                foreach ((string name, Module module) in Walk(model, "")) {
-                    if (module is MultiHeadAttention attention) {
-                        watching.Add(attention.WatchWeights(weights => looks.Add((name, weights))));
-                    }
-                }
-                run(image);
-            } finally {
-                watching.ForEach(watcher => watcher.Dispose());
+            Attentions seen = Follow(model, () => run(image));
+            Tensor flow = Tensor.Eye(seen.Tokens);
+            foreach (Tensor weights in seen.Layers) {
+                flow = seen.WithShortcut(weights).MatMul(flow);
             }
-            List<ModuleCall> layers = EncoderCalls(calls);
-            if (layers.Count is 0) {
-                throw new ArgumentException("The model has no transformer layers that look at patches of an image. Use GradCam or Occlusion.", nameof(model));
-            }
-            HashSet<string> names = [.. layers.Select(layer => $"{layer.Name}.attention".TrimStart('.'))];
-            (int rows, int columns) = Grid(calls)!.Value;
-            int tokens = layers[0].Input.Size(1), patches = rows * columns;
-            Tensor flow = Tensor.Eye(tokens);
-            Tensor? pooling = null;
-            string scope = Scope(calls);
-            foreach ((string name, Tensor weights) in looks) {
-                Tensor shares = weights.Mean(1).Squeeze(0);             // the mean of all heads
-                if (names.Contains(name)) {
-                    flow = ((shares + Tensor.Eye(tokens)) / 2f).MatMul(flow);       // the shortcut around the attention keeps each token
-                } else if (IsInside(name, scope) && shares.Size(0) is 1 && shares.Size(1) == tokens) {
-                    pooling = shares;
-                }
-            }
-            // The answer is read by a pooling query, from a class token in front, or from the mean of all patches.
-            Tensor read = pooling is not null ? pooling.MatMul(flow) : tokens > patches ? flow.Slice(0, 0, 1) : flow.Mean(0, keepDim: true);
-            return new Heatmap(Resize(read.Slice(1, tokens - patches, tokens).Reshape(rows, columns), image.Size(2), image.Size(3)));
+            return seen.Draw(seen.Reader().MatMul(flow), image);
         });
     }
 
@@ -109,8 +62,7 @@ public static class Heatmaps {
     /// <param name="baseline">The empty image in the shape of the real one, or null for black. Pixels that are equal in both count nothing, so give another one if black matters.</param>
     /// <returns>The map. Its sum is about the score of the image minus the score of the baseline.</returns>
     public static Heatmap IntegratedGradients(Module model, Tensor image, int? classId = null, int steps = 32, Tensor? baseline = null) {
-        ClassScore score = new(model, classId);
-        return IntegratedGradients(model, image, score.Of, steps, baseline) with { ClassId = score.ClassId };
+        return ForClass(model, classId, score => IntegratedGradients(model, image, score, steps, baseline));
     }
 
     /// <summary>Finds the pixels that raised or lowered any score (integrated gradients), for models with other outputs than one score per class.</summary>
@@ -145,10 +97,10 @@ public static class Heatmaps {
     /// <param name="classId">The class to explain, or null for the one with the highest score.</param>
     /// <param name="window">Side of the square in pixels, or null for an eighth of the shorter side. That is 64 runs for a square image.</param>
     /// <param name="stride">Pixels from one square to the next, or null for the side of the square. Half of it gives a smoother map in four times the time.</param>
+    /// <param name="cover">What the squares show instead of the image.</param>
     /// <returns>The map. Numbers below zero mean that the score rose when the place was covered.</returns>
-    public static Heatmap Occlusion(Module model, Tensor image, int? classId = null, int? window = null, int? stride = null) {
-        ClassScore score = new(model, classId);
-        return Occlusion(model, image, score.Of, window, stride) with { ClassId = score.ClassId };
+    public static Heatmap Occlusion(Module model, Tensor image, int? classId = null, int? window = null, int? stride = null, Cover cover = Cover.MeanColor) {
+        return ForClass(model, classId, score => Occlusion(model, image, score, window, stride, cover));
     }
 
     /// <summary>Covers one square after another and measures how far any score falls (occlusion), for models with other outputs than one score per class.</summary>
@@ -157,8 +109,9 @@ public static class Heatmaps {
     /// <param name="score">Runs the model on an image with a batch of 1 and returns the one number to explain.</param>
     /// <param name="window">Side of the square in pixels, or null for an eighth of the shorter side.</param>
     /// <param name="stride">Pixels from one square to the next, or null for the side of the square.</param>
+    /// <param name="cover">What the squares show instead of the image.</param>
     /// <returns>The map. Numbers below zero mean that the score rose when the place was covered.</returns>
-    public static Heatmap Occlusion(Module model, Tensor image, Func<Tensor, Tensor> score, int? window = null, int? stride = null) {
+    public static Heatmap Occlusion(Module model, Tensor image, Func<Tensor, Tensor> score, int? window = null, int? stride = null, Cover cover = Cover.MeanColor) {
         const int SquaresPerSide = 8;
         image = OneImage(image);
         int channels = image.Size(1), height = image.Size(2), width = image.Size(3);
@@ -168,7 +121,7 @@ public static class Heatmaps {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(step, side, nameof(stride));           // some pixels would never be covered
         return Evaluate(model, () => {
             float real = Measure(score, image);
-            float[] pixels = image.ToArray(), means = image.Mean(-1).Mean(-1).ToArray(), falls = new float[height * width];
+            float[] pixels = image.ToArray(), hidden = Hidden(image, cover).ToArray(), falls = new float[height * width];
             int[] counts = new int[height * width];
             for (int top = 0; top < height; top += step) {
                 for (int left = 0; left < width; left += step) {
@@ -176,7 +129,8 @@ public static class Heatmaps {
                     float[] covered = [.. pixels];
                     for (int channel = 0; channel < channels; channel++) {
                         for (int y = top; y < bottom; y++) {
-                            Array.Fill(covered, means[channel], (channel * height + y) * width + left, right - left);
+                            int start = (channel * height + y) * width + left;
+                            hidden.AsSpan(start, right - left).CopyTo(covered.AsSpan(start));
                         }
                     }
                     float fall = real - Measure(score, Tensor.FromArray(covered, image.Shape));
@@ -201,6 +155,12 @@ public static class Heatmaps {
 
     /// <summary>Stretches a map shaped [rows, columns].</summary>
     internal static Tensor Resize(Tensor map, int height, int width) => Resampling.Linear(Resampling.Linear(map, 0, height), 1, width);
+
+    /// <summary>Explains the score of a class with a method for any score.</summary>
+    static Heatmap ForClass(Module model, int? classId, Func<Func<Tensor, Tensor>, Heatmap> explain) {
+        ClassScore score = new(model, classId);
+        return explain(score.Of) with { ClassId = score.ClassId };
+    }
 
     /// <summary>Runs something in evaluation mode and restores the mode.</summary>
     static Heatmap Evaluate(Module model, Func<Heatmap> run) {

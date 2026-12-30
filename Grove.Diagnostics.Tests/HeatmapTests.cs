@@ -36,6 +36,9 @@ public class HeatmapTests {
         return Tensor.FromArray(pixels, 1, 16, 16);
     }
 
+    /// <summary>Squares of a 16 by 16 image that fit the places of the spot.</summary>
+    static ImageRegions Squares(int side) => new([.. Enumerable.Range(0, 256).Select(i => (i / 16 + 2) / side * (16 / side + 1) + (i % 16 + 2) / side)], (16 / side + 1) * (16 / side + 1));
+
     static void CheckUsable(Heatmap map, int height, int width) {
         Assert.Equal([height, width], map.Values.Shape);
         Assert.All(map.Values.ToArray(), value => Assert.True(float.IsFinite(value)));
@@ -48,7 +51,12 @@ public class HeatmapTests {
     public void FindsTheSpot(int top, int left) {
         Module model = BrightnessModel();
         Tensor image = Spot(top, left);
-        foreach (Heatmap map in new[] { Heatmaps.GradCam(model, image), Heatmaps.IntegratedGradients(model, image, steps: 4), Heatmaps.Occlusion(model, image) }) {
+        Heatmap[] maps = [
+            Heatmaps.GradCam(model, image), Heatmaps.GradCamPlusPlus(model, image), Heatmaps.LayerCam(model, image), Heatmaps.ScoreCam(model, image), Heatmaps.IntegratedGradients(model, image, steps: 4),
+            Heatmaps.IntegratedGradients(model, image, steps: 4, baseline: Baselines.Blurred(image)), Heatmaps.Occlusion(model, image), Heatmaps.Occlusion(model, image, cover: Cover.Blur),
+            Heatmaps.Xrai(model, image, steps: 2), Heatmaps.Lime(model, image, regions: Squares(4)), Heatmaps.Shap(model, image, regions: Squares(4))
+        ];
+        foreach (Heatmap map in maps) {
             Assert.Equal(0, map.ClassId);
             Check.Close(model.Forward(image.Unsqueeze(0)).ToArray()[0], map.Score!.Value);
             int best = (int) map.Values.Reshape(-1).Argmax(0).Item();
@@ -56,6 +64,11 @@ public class HeatmapTests {
             Assert.InRange(best % 16, left, left + 3);
             Assert.True(map.Values.Slice(0, top, top + 4).Slice(1, left, left + 4).Mean().Item() > 3 * map.Values.Mean().Item());
         }
+        // Its cells do not end where the spot ends, so the best place may be just beside it.
+        int near = (int) Heatmaps.Rise(model, image, masks: 400).Values.Reshape(-1).Argmax(0).Item();
+        Assert.InRange(near / 16, top - 1, top + 4);
+        Assert.InRange(near % 16, left - 1, left + 4);
+        Assert.True(Heatmaps.EigenCam(model, image).Values.Slice(0, top, top + 4).Slice(1, left, left + 4).Mean().Item() > 0);
         Assert.True(Heatmaps.Occlusion(model, image, classId: 1).Values.Min().Item() < 0);              // the spot speaks against class 1
         Assert.All(Heatmaps.GradCam(model, image, classId: 1).Values.ToArray(), value => Assert.Equal(0, value));
     }
@@ -265,5 +278,166 @@ public class HeatmapTests {
         Assert.All(new Heatmap(Tensor.Randn(4, 6)).Over(Tensor.Rand(3, 8, 9)).ToArray(), value => Assert.InRange(value, 0, 1));
         Tensor color = Tensor.Rand(3, 4, 4);
         Check.Close(color.ToArray(), new Heatmap(Tensor.Zeros(4, 4)).Over(color));
+    }
+
+    /// <summary>With a slope that is the same everywhere, Grad-CAM, Grad-CAM++ and LayerCAM differ only by a factor. With other slopes, LayerCAM is features times slopes.</summary>
+    [Fact]
+    public void WeightsOfLayers() {
+        Tensor.Seed(9);
+        Tensor image = Tensor.Rand(1, 1, 6, 6), factors = Tensor.Randn(1, 1, 6, 6);
+        Module model = new Sequential(new Relu());
+        Heatmap[] even = [Heatmaps.GradCam(model, image, input => model.Forward(input).Sum()), Heatmaps.GradCamPlusPlus(model, image, input => model.Forward(input).Sum()), Heatmaps.LayerCam(model, image, input => model.Forward(input).Sum())];
+        float[] first = image.ToArray();
+        // Each of the 36 places has the share 1 / (2 + sum of the features).
+        float factor = 36 / (2 + first.Sum());
+        Check.Close(first, even[0].Values);
+        Check.Close(Array.ConvertAll(first, value => value * factor), even[1].Values);
+        Check.Close(first, even[2].Values);
+        Heatmap uneven = Heatmaps.LayerCam(model, image, input => (model.Forward(input) * factors).Sum());
+        Check.Close((image * factors).Maximum(Tensor.Zeros(1)).ToArray(), uneven.Values);
+    }
+
+    /// <summary>The strongest pattern of a layer with one real pattern is this pattern.</summary>
+    [Fact]
+    public void StrongestPattern() {
+        Tensor pattern = Tensor.Rand(1, 1, 4, 4);
+        Module model = new Sequential(new Lambda(input => Tensor.Cat(1, input * 2f, input * -1f, input * 2f)));
+        Check.Close((pattern * 3f).ToArray(), Heatmaps.EigenCam(model, pattern).Values, 1e-3);       // the length of (2, -1, 2) is 3
+    }
+
+    /// <summary>Gradient rollout, by hand: only attention that raised the score is followed.</summary>
+    [Fact]
+    public void GradientRolloutByHand() {
+        Tensor.Seed(6);
+        Sequential model = ClassTokenVit();
+        Tensor image = Tensor.Rand(1, 3, 8, 12);
+        model.Build(image);
+        List<Tensor> layers = [];
+        foreach ((_, Module layer) in ((Sequential) model["stage1"]).Children) {
+            ((MultiHeadAttention) layer.Children.First(child => child.Name is "attention").Value).WatchWeights(layers.Add);
+        }
+        model.SetTraining(false);
+        float[][] slopes = Array.ConvertAll(model.Forward(image.TrackGradient()).Slice(1, 1, 2).Sum().GradientsOf([.. layers]), slope => slope.ToArray());
+        float[][] weights = [.. layers.Select(layer => layer.ToArray())];
+        double Raised(int layer, int to, int from) => (Math.Max(0, weights[layer][to * 7 + from] * slopes[layer][to * 7 + from]) + Math.Max(0, weights[layer][49 + to * 7 + from] * slopes[layer][49 + to * 7 + from])) / 2;
+        float[] expected = [.. Enumerable.Range(1, 6).Select(patch => (float) (Raised(0, 0, patch) + Raised(1, 0, patch) + Enumerable.Range(0, 7).Sum(token => Raised(1, 0, token) * Raised(0, token, patch))))];
+        Assert.Contains(expected, value => value > 0);
+        Heatmap map = Heatmaps.GradientRollout(model, image, 1);
+        Check.Close(Heatmaps.Resize(Check.Of(expected, 2, 3), 8, 12).ToArray(), map.Values, 1e-6);
+        Assert.Equal(1, map.ClassId);
+    }
+
+    /// <summary>The largest flow equals the smallest cut, found by trying all cuts of small networks.</summary>
+    [Fact]
+    public void LargestFlow() {
+        const int Width = 3, Layers = 3;
+        Random random = new(3);
+        for (int trial = 0; trial < 20; trial++) {
+            float[][] pipes = [.. Enumerable.Range(0, Layers).Select(layer => (float[]) [.. Enumerable.Range(0, layer is 0 ? Width : Width * Width).Select(_ => random.Next(3) is 0 ? 0 : random.NextSingle())])];
+            float smallest = float.PositiveInfinity;
+            for (int cut = 0; cut < 1 << (Width * Layers); cut++) {
+                bool Near(int layer, int node) => (cut >> (layer * Width + node) & 1) is 1;
+                if (Near(Layers - 1, 1)) {
+                    continue;                                               // the target must be on the far side
+                }
+                float size = Enumerable.Range(0, Width).Where(node => !Near(0, node)).Sum(node => pipes[0][node]);
+                for (int layer = 1; layer < Layers; layer++) {
+                    size += Enumerable.Range(0, Width * Width).Where(pipe => Near(layer - 1, pipe / Width) && !Near(layer, pipe % Width)).Sum(pipe => pipes[layer][pipe]);
+                }
+                smallest = Math.Min(smallest, size);
+            }
+            Check.Close(smallest, LayeredFlow.Largest(pipes, Width, 1));
+        }
+    }
+
+    /// <summary>For a model that is a plain sum, LIME and SHAP find exactly what each region adds.</summary>
+    [Fact]
+    public void RegionsOfASum() {
+        Tensor.Seed(2);
+        Tensor image = Tensor.Rand(1, 16, 16), factors = Tensor.Randn(1, 1, 16, 16);
+        Module model = new Sequential(new Flatten());
+        ImageRegions regions = ImageRegions.Of(image, 9);
+        float mean = image.Mean().Item();
+        float[] parts = new float[regions.Count];
+        foreach ((int pixel, float value) in image.ToArray().Index()) {
+            parts[regions.Ids[pixel]] += (value - mean) * factors.ToArray()[pixel];
+        }
+        float[] expected = Array.ConvertAll(regions.Ids, id => parts[id]);
+        Tensor Score(Tensor input) => (input * factors).Sum();
+        Check.Close(expected, Heatmaps.Shap(model, image, Score, orders: 1, regions).Values, 1e-3);
+        Check.Close(expected, Heatmaps.Lime(model, image, Score, samples: 100, regions).Values, 2e-2);
+    }
+
+    /// <summary>The parts of SHAP add up, also for a model that is no sum.</summary>
+    [Fact]
+    public void ShapAddsUp() {
+        Tensor.Seed(3);
+        Module model = new Sequential(new Conv2D(4, 3, padding: 1), new Tanh(), new GlobalAvgPool(), new Dense(2));
+        Tensor image = Tensor.Rand(3, 12, 10);
+        ImageRegions regions = ImageRegions.Of(image, 6);
+        Heatmap map = Heatmaps.Shap(model, image, 0, orders: 2, regions);
+        float parts = Enumerable.Range(0, regions.Count).Sum(id => map.Values.ToArray()[Array.IndexOf(regions.Ids, id)]);
+        Tensor covered = image.Mean(-1, keepDim: true).Mean(-2, keepDim: true).Expand(3, 12, 10);
+        Check.Close(map.Score!.Value - model.Forward(covered.Unsqueeze(0)).ToArray()[0], parts, 1e-3);
+    }
+
+    /// <summary>The slope of a plain sum is the same with any noise.</summary>
+    [Fact]
+    public void SmoothSlopes() {
+        Tensor factors = Tensor.Randn(1, 2, 4, 4), image = Tensor.Rand(2, 4, 4);
+        Heatmap map = Heatmaps.SmoothGrad(new Sequential(new Flatten()), image, input => (input * factors).Sum(), copies: 3);
+        Check.Close(factors.Abs().Sum(1).ToArray(), map.Values);
+    }
+
+    /// <summary>Regions cover the image, follow a clear edge, and join to the best mean first.</summary>
+    [Fact]
+    public void Regions() {
+        Tensor halves = Tensor.FromArray([.. Enumerable.Range(0, 20 * 20).Select(i => i % 20 < 7 ? 0f : 1f)], 1, 20, 20);
+        ImageRegions regions = ImageRegions.Of(halves, 4);
+        Assert.Equal(Enumerable.Range(0, regions.Count), regions.Ids.Distinct().Order());
+        Assert.Empty(regions.Ids.Where((_, i) => i % 20 < 7).Intersect(regions.Ids.Where((_, i) => i % 20 >= 7)));
+        Assert.Equal(1, ImageRegions.Of(halves, 1).Count);
+        // The small region wins first, and the large one keeps the mean of the rest.
+        Check.Close([9, 1, 1, 4], Tensor.FromArray(Heatmaps.JoinRegions([9, 0, 2, 4], [new ImageRegions([0, 1, 1, 2], 3), new ImageRegions([0, 0, 0, 0], 1)]), 4));
+    }
+
+    /// <summary>A blur keeps an even image and the mean, and removes details.</summary>
+    [Fact]
+    public void EmptyImages() {
+        Assert.All(Baselines.Blurred(Tensor.Full(0.3f, 2, 7, 9)).ToArray(), value => Check.Close(0.3, value));
+        float[] blurred = Baselines.Blurred(Spot(6, 6), 2).ToArray();
+        Check.Close(16, blurred.Sum(), 0.05);
+        Assert.InRange(blurred.Max(), 0.2f, 0.7f);
+        Check.Close(blurred[7 * 16 + 5], blurred[5 * 16 + 7]);
+        Assert.All(Baselines.Noise(Tensor.Zeros(3, 4, 4), new Random(1)).ToArray(), value => Assert.InRange(value, 0, 1));
+    }
+
+    /// <summary>All variations run on every kind of model that they are for.</summary>
+    [Fact]
+    public void VariationsOnAllModels() {
+        Tensor.Seed(11);
+        Siglip siglip = new(TinySiglip);
+        siglip.Build();
+        Detector detector = new(Backbone(), 2, 16);
+        Tensor street = Tensor.Rand(3, 64, 64), text = Check.Of([1, 2, 3, 0, 0], 5);
+        UNet pixels = new(1, 4, 2);
+        (Module Model, Tensor Image, Func<Tensor, Tensor>? Score)[] cases = [
+            (ClassTokenVit(), Tensor.Rand(3, 8, 12), null), (new VisionTransformer(3, 4, Small), Tensor.Rand(3, 12, 8), null), (Networks.Cnn(3, [4, 8]), Tensor.Rand(3, 16, 16), null),
+            (pixels, Tensor.Rand(3, 16, 16), input => pixels.Forward(input).Sum()), (siglip, Tensor.Rand(3, 8, 8), siglip.ScoreOf(text)), (detector, street, detector.ScoreOf(street, detector.Find(street.Unsqueeze(0), 0)[0]))
+        ];
+        foreach ((Module model, Tensor image, Func<Tensor, Tensor>? given) in cases) {
+            Func<Tensor, Tensor> score = given ?? (input => model.Forward(input).Slice(1, 0, 1).Sum());
+            List<Heatmap> maps = [
+                Heatmaps.GradCamPlusPlus(model, image, score), Heatmaps.LayerCam(model, image, score), Heatmaps.ScoreCam(model, image, score, channels: 3), Heatmaps.EigenCam(model, image, score),
+                Heatmaps.SmoothGrad(model, image, score, copies: 2), Heatmaps.Xrai(model, image, score, steps: 1), Heatmaps.Rise(model, image, score, masks: 4, cover: Cover.Blur),
+                Heatmaps.Lime(model, image, score, samples: 6), Heatmaps.Shap(model, image, score, orders: 1, ImageRegions.Of(image, 4))
+            ];
+            if (model is VisionTransformer or Siglip || model == cases[0].Model) {
+                maps.AddRange([Heatmaps.GradientRollout(model, image, score), Heatmaps.AttentionFlow(model, image, score)]);
+            } else {
+                Assert.Throws<ArgumentException>(() => Heatmaps.GradientRollout(model, image, score));
+            }
+            Assert.All(maps, map => CheckUsable(map, image.Size(1), image.Size(2)));
+        }
     }
 }

@@ -271,6 +271,17 @@ public class ModelExamples : Example {
         Assert.True(File.Exists("looks.png"));
     }
 
+    [Fact]
+    public void Empty() {
+        Module model = Networks.Cnn(classCount: 3, filters: [4, 8]);
+        Tensor photo = Tensor.Rand(3, 16, 16);
+        #region Baselines
+        Heatmap fromBlack = Heatmaps.IntegratedGradients(model, photo);  // black parts of the photo count nothing
+        Heatmap fromBlurred = Heatmaps.IntegratedGradients(model, photo, baseline: Baselines.Blurred(photo));  // needs using Grove.Diagnostics; black parts can count
+        #endregion
+        Assert.Equal(fromBlack.ClassId, fromBlurred.ClassId);
+    }
+
     // Both need a download, so they are compiled but not run.
     static void Learned(ImageFolder images, DataLoader training) {
         #region Pretrained
