@@ -34,6 +34,17 @@ dotnet run -c Release --project Grove.Benchmarks
 - Update the guides in `docs/guides` when something changes for users. To see the site, run `dotnet tool restore` once and then `dotnet docfx docs/docfx.json --serve`.
 - Do not commit datasets, model weights or build output.
 
+## Adding a model family
+
+Most published transformers are the same parts in another combination. A family is a short description of which parts it uses:
+
+1. Look at the `config.json` and the names of the weights of a small model, and at its published formulas.
+2. Add a function to `Grove.Generate/EncoderFamilies.cs` or `DecoderFamilies.cs` and to the list at the top. It reads the settings and returns the options of the network and the rules for the names.
+3. Refuse settings that Grove cannot calculate, with `Refuse` or `Expect` of `ModelSettings`. An error is better than wrong answers.
+4. If a part is missing, add it to `Grove.Nn` as an option whose default changes nothing, so that saved models still load.
+5. Add a tiny made-up model to `EncoderFamilyTests` or `DecoderFamilyTests`, and compare it with the formulas in `Formulas.cs`. They are written with plain loops, so that both do not share a mistake.
+6. If you can, compare a real model with another program. Add the family to the table in `docs/guides/language.md`, and say there what was checked.
+
 ## Pull requests
 
 - Branch from `master` and keep each pull request to one topic.

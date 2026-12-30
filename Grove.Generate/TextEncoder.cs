@@ -18,7 +18,7 @@ public enum TextPooling {
 
 /// <summary>A published text encoder, such as BERT or RoBERTa, with its tokenizer. It turns texts into vectors, and texts with a similar meaning get similar vectors.</summary>
 /// <remarks>Use it to search by meaning, to find duplicates, and as a start for sorting texts. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
-/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoder" /></example>
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoder" /><para>In several languages:</para><code source="Grove.Examples.Tests/TextExamples.cs" region="TextEncoderLanguages" /></example>
 public sealed class TextEncoder {
     private readonly int[] start, end;
     private readonly int padding;

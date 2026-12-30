@@ -42,7 +42,7 @@ Tensor scores = loaded.Predict(images);
 - [Training and reports](docs/guides/training.md): progress, checkpoints, search for settings, HTML reports
 - [Building networks](docs/guides/networks.md): your own layers, shared weights, several inputs and outputs
 - [Adapters and smaller models](docs/guides/smaller-models.md): LoRA, DoRA and quantization
-- [Working with other programs](docs/guides/other-programs.md): ONNX export and weights from elsewhere
+- [Working with other programs](docs/guides/other-programs.md): ONNX files and weights from elsewhere
 - [Using the graphics chip](docs/guides/graphics-chip.md): what gets faster, and what does not
 - [Learning by trying](docs/guides/learning-by-trying.md): reinforcement learning with PPO and DQN
 - [Drawing new images](docs/guides/drawing-images.md): diffusion models
@@ -56,11 +56,11 @@ Tensor scores = loaded.Predict(images);
 | `Grove.Nn` | Layers, activations, losses |
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
-| `Grove.Text` | Tokenizers, padding, chat formats |
+| `Grove.Text` | Tokenizers, also those of published models, padding, chat formats |
 | `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training, forecasts, reinforcement learning |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
-| `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
+| `Grove.IO` | Checkpoints in the safetensors format, reading and writing ONNX, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
 | `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report, loss landscape, heatmaps for vision models |

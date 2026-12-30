@@ -12,7 +12,24 @@ WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_b
 - `Split` cuts tensors that hold several weights in one.
 - `outputsFirst: true` is for PyTorch files. Grove keeps attention weights the other way round. They are often square, so without it a wrong order would go unnoticed.
 - `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
-- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Qwen, BERT and similar models. Files with other rules, such as those of T5, are refused.
+- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Qwen, BERT, XLM-RoBERTa, T5 and similar models. Files with other rules are refused.
+
+## Using networks from other programs
+
+`Onnx.Load` reads a whole network from an ONNX file, the format that PyTorch and many others can write. You need no code for its layers:
+
+```csharp
+OnnxModel model = Onnx.Load("other.onnx");
+IReadOnlyDictionary<string, Tensor> outputs = model.Forward(new Dictionary<string, Tensor> { ["input_ids"] = tokens, ["attention_mask"] = mask });
+Module network = model.AsModule();                                   // for a network with one input, for example to train it further
+```
+
+- `Inputs` and `Outputs` tell the names and sizes. Whole numbers and yes or no are given as floats, as everywhere in Grove.
+- Its weights can be trained and the network saved again with `Onnx.Save`. Dropout does nothing, and batch norm keeps its averages.
+- Grove knows 114 operations. Files with others are refused, and the error names all of them. Loops, conditions, texts, sequences, quantized networks and the own operations of ONNX Runtime do not work, and neither do filters in three dimensions or with another stride for height than for width.
+- Large networks keep their weights in a second file, which must be in the same folder or below it.
+- Compared with ONNX Runtime: each operation on small inputs, and the published files of all-MiniLM-L6-v2 and all-mpnet-base-v2, which differ by less than 0.00001. GPT-2 and ModernBERT run too, but there only 16-bit files were at hand.
+- If there is a loader for a model, such as `TextEncoder`, use that. It brings the tokenizer along and can store the weights in fewer bits.
 
 ## Using networks in other programs
 
