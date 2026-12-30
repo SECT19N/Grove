@@ -163,3 +163,76 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 - `TransformExtensions.Mosaic` sometimes joins four photos into one, which helps with small datasets.
 - With `Examples` in `HtmlReport`, the report shows the photos with their boxes.
 - The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.91 for `map50` and 0.51 for `map` after 20 epochs, in about 8 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+
+## Seeing where a model looks
+
+A heatmap colors the parts of a photo that mattered for an answer. This helps to find models that are right for the wrong reason, for example because all photos of boats show water:
+
+```csharp
+using Grove.Diagnostics;
+
+Tensor photo = plain.Apply(ImageFile.Read("photo.png", channels: 3), new Random());
+Heatmap map = Heatmaps.GradCam(model, photo);                               // for the class with the highest score
+ImageFile.WritePng("looks.png", map.Over(photo));
+Heatmap dog = Heatmaps.GradCam(model, photo, classId: 1);                   // what speaks for a dog?
+```
+
+| `Heatmaps.` | Works with | Shows | Work |
+|---|---|---|---|
+| `GradCam` | CNNs, and less reliably transformers | regions that raised the score of a class | 1 run and 1 backward pass |
+| `GradientRollout` | transformers with `PatchEmbedding` and `TransformerEncoderLayer` | patches whose attention raised the score of a class | 1 run and 1 backward pass |
+| `AttentionRollout` | the same transformers | where information came from, for no class in particular | 1 run |
+| `Occlusion` | every model | how far the score falls when a square is covered | 65 runs for a square photo |
+| `IntegratedGradients` | every model with gradients | single pixels for and against a class | 32 runs and backward passes |
+
+**For a CNN, start with `GradCam`. For a transformer, start with `GradientRollout`.** If a result surprises you, check it with `Occlusion`, which works in a completely different way.
+
+| | `GradCam` | `GradientRollout` | `Occlusion` | `IntegratedGradients` | `AttentionRollout` |
+|---|---|---|---|---|---|
+| `ResNet18` | ![Glow over the head of the dog](../images/heatmaps/cnn-gradcam.jpg) | | ![The brightest square covers the top of the head](../images/heatmaps/cnn-occlusion.jpg) | ![Dots on the face and fur](../images/heatmaps/cnn-gradients.jpg) | |
+| `VitTiny` | ![Glow in the corners of the photo, not on the dog](../images/heatmaps/vit-gradcam.jpg) | ![Glow on the forehead and nose of the dog](../images/heatmaps/vit-gradient-rollout.jpg) | ![The brightest square covers an eye](../images/heatmaps/vit-occlusion.jpg) | ![Dots on the face, the fence and the grass](../images/heatmaps/vit-gradients.jpg) | ![Glow over the face and body of the dog](../images/heatmaps/vit-rollout.jpg) |
+
+Both networks are 97% sure of a golden retriever. Photo: [David Whelan](https://commons.wikimedia.org/wiki/File:Golden_retriever_alert_(30190754125).jpg), CC0.
+
+A good map finds the places that the model needs. So the 20% of a photo with the highest numbers were blurred, on 13 photos. The more the score falls, the better:
+
+| Score falls by | Random places | `GradCam` | `GradCamPlusPlus` | `LayerCam` | `EigenCam` | `AttentionRollout` | `GradientRollout` | `Occlusion` |
+|---|---|---|---|---|---|---|---|---|
+| `ResNet18` | 1.6 | 3.5 | 4.0 | 3.8 | 3.5 | | | 3.6 |
+| `VitTiny` | 0.5 | 1.6 | 0.9 | 1.6 | 0.9 | 1.6 | 3.0 | 2.9 |
+
+These are few photos, and 12 of them show streets with people, for whom the networks have no class. Small differences mean nothing here.
+
+### Variations
+
+| `Heatmaps.` | Instead of | What is different | Work |
+|---|---|---|---|
+| `GradCamPlusPlus` | `GradCam` | made for several objects of the class in one photo | the same |
+| `LayerCam` | `GradCam` | a weight for each place. Sharper with earlier layers, such as `layer: "stage3"` | the same |
+| `ScoreCam` | `GradCam` | no gradients: shows the model what each channel sees | up to 66 runs |
+| `EigenCam` | `GradCam` | what stands out, for no class in particular. Poor for `VitTiny` | 1 run |
+| `AttentionFlow` | `AttentionRollout` | counts narrow places between the layers. For `VitTiny`, it marked mostly the background | 1 run and a search |
+| `SmoothGrad` | `IntegratedGradients` | mean over copies with noise. Shows how strongly a pixel matters, not in which direction | 25 runs and backward passes |
+| `Xrai` | `IntegratedGradients` | joins the dots to regions that follow the edges | 32 runs and backward passes |
+| `Rise` | `Occlusion` | random soft masks, so a smoother map | 500 runs |
+| `Lime` | `Occlusion` | covers random sets of regions and fits a sum | 200 runs |
+| `Shap` | `Occlusion` | uncovers regions in random orders. The parts add up to the whole score | about 240 runs |
+
+`IntegratedGradients` starts from black, so black parts of a photo count nothing. `baseline: Baselines.Blurred(photo)` or `Baselines.Noise(photo, random)` changes that. `cover: Cover.Blur` lets `Occlusion`, `Rise`, `Lime` and `Shap` blur the covered parts instead of filling them with one color.
+
+Models with other outputs need a function that returns the score to explain:
+
+```csharp
+Detection found = detector.Find(photo.Unsqueeze(0))[0];
+Heatmaps.GradCam(detector, photo, detector.ScoreOf(photo, found));          // one box
+Heatmaps.GradCam(siglip, photo, siglip.ScoreOf(tokens));                    // how well a text fits
+Heatmaps.AttentionRollout(siglip, photo, siglip.EmbedImages);
+Heatmaps.Occlusion(own, photo, image => own.Forward(image).Slice(1, 0, 1).Reshape(1));     // anything else
+```
+
+- A heatmap shows what influenced a score. It does not prove that the model has a good reason, and it does not say whether the answer is right.
+- `GradCam` chooses the layer itself. For a model of your own, name one if needed: `layer: "stage3"`. Earlier layers give finer but less meaningful maps. For a transformer with a class token, do not name the last layer, because its patches no longer matter.
+- `IntegratedGradients` looks like scattered dots on real photos. That is normal. To see regions, take another method.
+- For segmentation networks, the map explains all pixels of the class together.
+- Colors can be compared within one map, but not between two.
+- The sample `heatmap` draws the main ones for a photo: `dotnet run -c Release --project Grove.Samples -- heatmap photo.jpg vit`. With `heatmap photo.jpg vit best all`, it draws the variations too, which takes 2 to 3 minutes.

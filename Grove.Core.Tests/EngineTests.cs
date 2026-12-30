@@ -72,6 +72,25 @@ public class GradientTests {
         Assert.Throws<InvalidOperationException>(() => weight.Value.Sum().Backward());
     }
 
+    /// <summary>Gradients of chosen tensors match the usual ones, also in the middle, and nothing is stored.</summary>
+    [Fact]
+    public void GradientsOfChosenTensors() {
+        Parameter weight = new() { Value = Check.Of([2, -1], 2), Grad = Check.Of([7, 7], 2) };
+        Tensor input = Check.Of([3, 5], 2).TrackGradient(), middle = input * weight.Value, unrelated = Tensor.Ones(3);
+        Tensor result = (middle * middle + middle).Sum();                   // the middle is used three times
+        Tensor[] gradients = result.GradientsOf(middle, unrelated, input);
+        Check.Close([13, -9], gradients[0]);                                // 2 * middle + 1
+        Check.Close([3], [0, 0, 0], gradients[1]);
+        Check.Close([26, 9], gradients[2]);
+        Check.Close([7, 7], weight.Grad!);
+        Assert.Null(input.Grad);
+        result.Backward();
+        Check.Close(input.Grad!.ToArray(), gradients[2]);
+        Check.Close([1], result.GradientsOf(result)[0]);
+        Assert.Throws<InvalidOperationException>(() => middle.GradientsOf(input));
+        Assert.Throws<InvalidOperationException>(() => unrelated.Sum().GradientsOf(unrelated));
+    }
+
     /// <summary>The length of a zero vector has slope 0 instead of NaN.</summary>
     [Fact]
     public void NormOfZeroVectorStaysFinite() {

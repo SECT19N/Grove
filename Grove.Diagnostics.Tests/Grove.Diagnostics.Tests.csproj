@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Grove.Diagnostics/Grove.Diagnostics.csproj" />
+    <ProjectReference Include="../Grove.Models/Grove.Models.csproj" />
   </ItemGroup>
 
 </Project>

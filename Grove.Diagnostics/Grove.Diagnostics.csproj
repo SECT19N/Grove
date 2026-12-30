@@ -11,4 +11,8 @@
     <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Grove.Diagnostics.Tests" />
+  </ItemGroup>
+
 </Project>

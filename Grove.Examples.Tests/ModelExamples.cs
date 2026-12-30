@@ -1,3 +1,5 @@
+using Grove.Diagnostics;
+
 namespace Grove.Examples.Tests;
 
 public class ModelExamples : Example {
@@ -250,6 +252,34 @@ public class ModelExamples : Example {
         #endregion
         Assert.Equal(50, scores.Size(-1));
         Assert.Equal(scores.Size(1), target.Size(-1));
+    }
+
+    [Fact]
+    public void Looks() {
+        Module model = Networks.Cnn(classCount: 3, filters: [4, 8]);
+        Tensor photo = Tensor.Rand(3, 32, 32);
+        #region Heatmaps
+        Heatmap map = Heatmaps.GradCam(model, photo);  // needs using Grove.Diagnostics; explains the class with the highest score
+        ImageFile.WritePng("looks.png", map.Over(photo));
+
+        Heatmap other = Heatmaps.GradCam(model, photo, classId: 2);  // what speaks for class 2?
+        Heatmap squares = Heatmaps.Occlusion(model, photo);  // works with every model, but runs it 64 times
+        #endregion
+        Assert.Equal([32, 32], map.Values.Shape);
+        Assert.Equal(2, other.ClassId);
+        Assert.Equal(map.ClassId, squares.ClassId);
+        Assert.True(File.Exists("looks.png"));
+    }
+
+    [Fact]
+    public void Empty() {
+        Module model = Networks.Cnn(classCount: 3, filters: [4, 8]);
+        Tensor photo = Tensor.Rand(3, 16, 16);
+        #region Baselines
+        Heatmap fromBlack = Heatmaps.IntegratedGradients(model, photo);  // black parts of the photo count nothing
+        Heatmap fromBlurred = Heatmaps.IntegratedGradients(model, photo, baseline: Baselines.Blurred(photo));  // needs using Grove.Diagnostics; black parts can count
+        #endregion
+        Assert.Equal(fromBlack.ClassId, fromBlurred.ClassId);
     }
 
     // Both need a download, so they are compiled but not run.

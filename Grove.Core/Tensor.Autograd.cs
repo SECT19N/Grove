@@ -30,24 +30,68 @@ public sealed partial class Tensor {
     /// <summary>Backward pass from a tensor of any shape.</summary>
     /// <param name="gradient">Gradient of the final value with respect to this tensor.</param>
     public void Backward(Tensor gradient) {
-        if (!RequiresGrad) {
-            throw new InvalidOperationException("Nothing in this result tracks gradients.");
-        }
+        CheckTracked();
         if (!gradient.shape.AsSpan().SequenceEqual(shape)) {
             throw new ArgumentException("The gradient must have the shape of the tensor.", nameof(gradient));
         }
+        PassBack(gradient, ResultsBeforeInputs(), null, (tensor, total) => {
+            if (tensor.edges.Length is 0) {
+                tensor.Collect(total);
+            }
+        });
+    }
+
+    /// <summary>Computes how this one-element tensor changes with other tensors, which may lie in the middle of a network. The gradients of weights and of tracked tensors stay as they are.</summary>
+    /// <param name="tensors">Tensors that this one was computed from while gradients were recorded.</param>
+    /// <returns>One gradient for each tensor, in the same order and shape. It is zero for tensors without influence.</returns>
+    /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.GradientsOf" /></example>
+    public Tensor[] GradientsOf(params Tensor[] tensors) {
+        if (storage.Length is not 1) {
+            throw new InvalidOperationException($"GradientsOf needs a one-element tensor, got shape [{string.Join(", ", shape)}].");
+        }
+        CheckTracked();
+        List<Tensor> order = ResultsBeforeInputs();
+        HashSet<Tensor> wanted = [.. tensors], useful = [];
+        for (int i = order.Count - 1; i >= 0; i--) {                    // from the inputs to the result
+            if (wanted.Contains(order[i]) || Array.Exists(order[i].edges, edge => useful.Contains(edge.Parent))) {
+                useful.Add(order[i]);
+            }
+        }
+        Dictionary<Tensor, Tensor> found = [];
+        PassBack(Ones(shape), order, useful, (tensor, total) => {
+            if (wanted.Contains(tensor)) {
+                found[tensor] = total;
+            }
+        });
+        return Array.ConvertAll(tensors, tensor => found.TryGetValue(tensor, out Tensor? gradient) ? gradient : Zeros(tensor.shape));
+    }
+
+    private void CheckTracked() {
+        if (!RequiresGrad) {
+            throw new InvalidOperationException("Nothing in this result tracks gradients.");
+        }
+    }
+
+    /// <summary>Walks from this result to its inputs and reports the finished gradient of each tensor on the way.</summary>
+    /// <param name="gradient">Gradient of this tensor.</param>
+    /// <param name="order">Result of <see cref="ResultsBeforeInputs"/>.</param>
+    /// <param name="useful">Only these tensors are visited, or null for all.</param>
+    /// <param name="report">Called once for each visited tensor.</param>
+    private void PassBack(Tensor gradient, List<Tensor> order, HashSet<Tensor>? useful, Action<Tensor, Tensor> report) {
         using IDisposable pause = Autograd.NoGrad();
         PartialGradient start = new(shape);
         start.Add(gradient);
         Dictionary<Tensor, PartialGradient> partial = new() { [this] = start };
-        foreach (Tensor tensor in ResultsBeforeInputs()) {
-            Tensor total = partial[tensor].Total;
-            partial.Remove(tensor);
-            if (tensor.edges.Length is 0) {
-                tensor.Collect(total);
+        foreach (Tensor tensor in order) {
+            if (!partial.Remove(tensor, out PartialGradient? finished)) {
                 continue;
             }
+            Tensor total = finished.Total;
+            report(tensor, total);
             foreach (Edge edge in tensor.edges) {
+                if (useful?.Contains(edge.Parent) is false) {
+                    continue;
+                }
                 if (!partial.TryGetValue(edge.Parent, out PartialGradient? sum)) {
                     partial[edge.Parent] = sum = new PartialGradient(edge.Parent.shape);
                 }

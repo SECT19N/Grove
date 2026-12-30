@@ -44,6 +44,7 @@ public sealed class MultiHeadAttention : Module {
     private Parameter? keyBias;
     private Parameter? valueBias;
     private Parameter? outputBias;
+    private Action<Tensor>? weightWatchers;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each input vector. Must divide by the number of heads.</param>
@@ -83,6 +84,14 @@ public sealed class MultiHeadAttention : Module {
     }
 
     private int HeadSize => headSize ?? features / heads;
+
+    /// <summary>Reports in each run how much every position looks at every other one, [batch, heads, time, contextTime]. Each row adds up to 1.</summary>
+    /// <param name="report">Called in each run.</param>
+    /// <returns>Dispose it to stop.</returns>
+    public IDisposable WatchWeights(Action<Tensor> report) {
+        weightWatchers += report;
+        return new WeightWatching(this, report);
+    }
 
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) => Run(input, null, null, null, null);
@@ -135,12 +144,25 @@ public sealed class MultiHeadAttention : Module {
         }
         keys = keys.RepeatInterleave(heads / keyValueHeads, 1);
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
-        Tensor attended = Attention.ScaledDotProduct(queries, keys, values, mask);
+        Tensor shares = Attention.Weights(queries, keys, mask);
+        weightWatchers?.Invoke(shares);
+        Tensor attended = shares.MatMul(values);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
 
         (Tensor, Tensor) Look() {
             Tensor own = Attention.SplitHeads(Project(keyWeights!, keyBias, source), keyValueHeads);
             return (keyNorm?.Forward(own) ?? own, Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads));
+        }
+    }
+
+    private sealed class WeightWatching(MultiHeadAttention layer, Action<Tensor> report) : IDisposable {
+        private bool ended;
+
+        public void Dispose() {
+            if (!ended) {
+                ended = true;
+                layer.weightWatchers -= report;
+            }
         }
     }
 
