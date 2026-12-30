@@ -35,7 +35,7 @@ Tensor scores = loaded.Predict(images);
 
 - [Getting started](docs/guides/getting-started.md): setup, all samples, projects and limits
 - [What should I use?](docs/guides/choosing.md): the right model, loss and score for your task
-- [Images](docs/guides/images.md): classes, pretrained networks, segmentation and detection
+- [Images](docs/guides/images.md): classes, pretrained networks, segmentation, detection, and heatmaps of where a model looks
 - [Sound and speech](docs/guides/sound.md): sorting sounds, reading speech, Whisper
 - [Language models and texts](docs/guides/language.md): chat models, fine-tuning, search by meaning, SigLIP
 - [Tables and forecasts](docs/guides/tables.md): CSV files with gaps, forecasts, unusual rows
@@ -63,7 +63,7 @@ Tensor scores = loaded.Predict(images);
 | `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
 | `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
-| `Grove.Diagnostics` | Model summary, gradient report |
+| `Grove.Diagnostics` | Model summary, gradient report, loss landscape, heatmaps for vision models |
 
 ## Limits
 

@@ -22,7 +22,7 @@ Tensor scores = loaded.Predict(images);
 
 - [Getting started](guides/getting-started.md): setup, all samples, projects and limits
 - [What should I use?](guides/choosing.md): the right model, loss and score for your task
-- [Images](guides/images.md): classes, pretrained networks, segmentation and detection
+- [Images](guides/images.md): classes, pretrained networks, segmentation, detection, and heatmaps of where a model looks
 - [Sound and speech](guides/sound.md): sorting sounds, reading speech, Whisper
 - [Language models and texts](guides/language.md): chat models, fine-tuning, search by meaning, SigLIP
 - [Tables and forecasts](guides/tables.md): CSV files with gaps, forecasts, unusual rows

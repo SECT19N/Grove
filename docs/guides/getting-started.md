@@ -23,6 +23,7 @@ dotnet run -c Release --project Grove.Samples -- short
 dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
+dotnet run -c Release --project Grove.Samples -- heatmap photo.jpg
 dotnet run -c Release --project Grove.Samples -- table houses.csv price
 dotnet run -c Release --project Grove.Samples -- sounds
 dotnet run -c Release --project Grove.Samples -- speech
@@ -88,7 +89,7 @@ Tensor scores = loaded.Predict(images);
 | `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
 | `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
-| `Grove.Diagnostics` | Model summary, gradient report |
+| `Grove.Diagnostics` | Model summary, gradient report, loss landscape, heatmaps for vision models |
 
 ## Limits
 

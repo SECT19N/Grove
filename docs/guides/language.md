@@ -75,4 +75,5 @@ Tensor chances = model.Compare(model.EmbedImages(photo), model.EmbedTexts(tokens
 
 - With this mix of types the model needs 471 MB instead of 1501 MB. `Float16` is about as fast as `Float32` for a network of this size, and `Int8` about 1.5 times as fast.
 - Not tested with the published numbers yet. The calculation is tested against a second version written by hand, and the names and sizes against the header of the real file.
+- To see which part of a photo fits a text, draw a heatmap with `model.ScoreOf`: [Seeing where a model looks](images.md#seeing-where-a-model-looks).
 - To train your own, use `PairLoss`. The sample `match` does this with a small model.
