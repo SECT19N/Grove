@@ -53,4 +53,4 @@ Language models gain more. This is SmolLM2-135M on the same laptop, writing one 
 - For `Ternary`, wrap the layers while training: `new QuantizationAware(new Dense(128), NumberType.Ternary)`.
 - Packed weights cannot be trained, but adapters on top of them can. Quantize to `Nf4` first and then call `Adapters.Add`, which is QLoRA.
 
-`LanguageModel.LoadGguf` runs the language models in llama.cpp files. For other models, `GgufFile` reads the weights and settings (F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_0, Q5_1, Q4_K, Q4_0 and Q4_1), and `WeightMap` helps to match their names with yours.
+`LanguageModel.LoadGguf` runs the language models in llama.cpp files, see [Language models and texts](language.md). For other models, `GgufFile` reads the weights and settings (F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_0, Q5_1, Q4_K, Q4_0 and Q4_1), and `WeightMap` helps to match their names with yours.

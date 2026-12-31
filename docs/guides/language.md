@@ -18,9 +18,11 @@ A single GGUF file, the format of llama.cpp, works too. It brings its settings a
 LanguageModel model = LanguageModel.LoadGguf("SmolLM2-135M-Instruct-Q4_K_M.gguf", NumberType.Int4);
 ```
 
-- Llama from version 3 on, SmolLM2, Qwen 2, 2.5 and 3 are supported. Files with a tokenizer of the kind `llama`, such as those of Llama 2 and Mistral, are refused.
+- It works for Llama, SmolLM2 and 3, Qwen 2, 2.5 and 3, Gemma 3, Phi-3, OLMo 2, Granite 3 and GPT-2. Llama 2 and Mistral files say that they are Llama, and were not tried. OLMo 3 and settings that Grove cannot calculate are refused.
 - Most files with 4, 5, 6, 8, 16 or 32 bits can be read, but not `Q2_K`, `Q3_K` and `IQ`. The numbers are unpacked and packed again in the type that you choose, which loses a little more.
-- Checked with the real SmolLM2-135M: from a file with 16 bits, all scores are the same as from the published files up to 0.0001.
+- For all but Llama and Qwen, a small model with the real settings and tokenizer was turned into GGUF by llama.cpp's own converter. File and folder give exactly the same scores, and the same tokens as the official library for 324 texts, except for text that looks like a special token.
+- Checked with real models: from files with 16 bits, SmolLM2-135M and gemma-3-270m-it give the scores of the published files up to 0.0001 and 0.0004. The 4-bit files of OLMo 2 (1B) and Granite 3.3 (2B) answer two simple questions correctly. SmolLM3 and Phi-3 were not tried with their real weights.
+- While loading, the whole network is in memory with 32 bits for a moment. A model with 3 billion weights needs about 12 GB for that, even if its file is small.
 
 To teach it something new, train small additions with conversations of your own. Only the words of the assistant are learned:
 
@@ -38,7 +40,7 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
   | Qwen 2, 2.5 and 3 | `qwen2`, `qwen3` | Qwen3-0.6B. For Qwen2.5-0.5B only the tokenizer, the names and the sizes |
   | GPT-2 | `gpt2` | gpt2: the same best token as in ONNX Runtime at 680 of 680 places |
   | Gemma 3, only texts | `gemma3_text` | gemma-3-270m-it, see below |
-  | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | no weights. The tokenizers of all but Mistral give the same tokens as the official library |
+  | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | OLMo 2 and Granite 3.3 from 4-bit GGUF files, see above. No weights for the others. The tokenizers of all but Mistral give the same tokens as the official library |
 
 - For Gemma 3, the only file to compare with calculates in 16 bits and cuts large numbers off, which changes its answers a little. With the same cut, Grove's chances for the next token differ by at most 0.008.
 - GPT-2 is not made for conversations, so its `Chat` is null. Use `Continue`.
