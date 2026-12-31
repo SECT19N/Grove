@@ -157,6 +157,7 @@ static class OnnxRounding {
             (OnnxValue value, OnnxValue scale, OnnxValue? zero) = (inputs[0]!, inputs[1]!, inputs.ElementAtOrDefault(2));
             int type = zero is { Type: not 0 } ? zero.Type : step.Whole("output_dtype", 0) is int wanted and not 0 ? wanted : OnnxReader.UnsignedByte;
             (int low, int high) = RangeOf(type);
+            using OperationStep? measured = OperationMeter.Step("QuantizeLinear", OnnxValue.Count(value.Shape));
             float[] values = value.Tensor.ToArray(), scales = scale.Tensor.ToArray();
             int[] zeros = ZerosOf(zero, scales.Length);
             (int parts, int inner) = Parts(step, value.Shape, scales.Length);
@@ -186,6 +187,7 @@ static class OnnxRounding {
                 return [stored];
             }
             (OnnxValue value, OnnxValue scale, OnnxValue? zero) = (inputs[0]!, inputs[1]!, inputs.ElementAtOrDefault(2));
+            using OperationStep? measured = OperationMeter.Step("DequantizeLinear", OnnxValue.Count(value.Shape));
             float[] scales = scale.Tensor.ToArray();
             int[] zeros = ZerosOf(zero, scales.Length);
             (int parts, int inner) = Parts(step, value.Shape, scales.Length);
@@ -212,6 +214,7 @@ static class OnnxRounding {
     /// <summary>Rounds to 0..255 over the range of the input, in which zero is always exact.</summary>
     public static OnnxValue[] QuantizeByRange(OnnxValue?[] inputs) {
         OnnxValue value = inputs[0]!;
+        using OperationStep? measured = OperationMeter.Step("DynamicQuantizeLinear", OnnxValue.Count(value.Shape));
         float[] values = value.Tensor.ToArray();
         (float low, float high) = Int8Matrix.LimitsOf(values);
         float scale = (high - low) / 255;
@@ -227,6 +230,7 @@ static class OnnxRounding {
     /// <summary>Matrix product of 8-bit numbers. The sums are exact.</summary>
     public static OnnxValue[] Multiply(OnnxValue?[] inputs) {
         (OnnxValue left, OnnxValue right) = (inputs[0]!.ToSmall(), inputs[1]!.ToSmall());
+        using OperationStep? measured = OperationMeter.Step("MatMulInteger", Math.Max(OnnxValue.Count(left.Shape), OnnxValue.Count(right.Shape)));
         if (left.Rank < 2 || right.Rank < 2) {
             throw new NotSupportedException("a product with a single row or column that is not a matrix.");
         }
@@ -265,6 +269,7 @@ static class OnnxRounding {
         OnnxOperations.CheckFlat(step);
         return inputs => {
             (OnnxValue images, OnnxValue filters) = (inputs[0]!.ToSmall(), inputs[1]!.ToSmall());
+            using OperationStep? measured = OperationMeter.Step("ConvInteger", OnnxValue.Count(images.Shape));
             (byte[] pixels, int zero) = ToRows(images, inputs.ElementAtOrDefault(2));
             long[] zeros = inputs.ElementAtOrDefault(3)?.Numbers ?? [0];
             (int Before, int After)[] sides = OnnxOperations.Sides(step, images.Shape[2..], filters.Shape[2..], stride, dilation);

@@ -52,6 +52,14 @@ TrainingOptions options = new() { CheckpointPath = "run.safetensors", Checkpoint
 
 This saves after every epoch and also after every 500 updates, and keeps the last three files. If the program is stopped, start it again: it continues in the middle of the epoch, with the same result as without the pause.
 
+## Finding out what takes the time
+
+```csharp
+Console.WriteLine(OperationReport.Of(() => trainer.Fit(training)));
+```
+
+This prints how often each kind of operation ran and how long it took, forwards and backwards. What is not an operation on tensors, such as reading files, is "everything else". It works with and without a [graphics chip](graphics-chip.md#what-ran-where). `ModelSummary` shows the time per layer instead.
+
 ## Reports and charts
 
 See the [report of a real run](../example/mnist.html): LeNet on MNIST for five epochs, made with the sample `mnist`. Its example digits come from the MNIST database by Yann LeCun, Corinna Cortes and Christopher J.C. Burges.

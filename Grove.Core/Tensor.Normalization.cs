@@ -17,6 +17,7 @@ public sealed partial class Tensor {
         int[] statisticsShape = new int[input.Rank];
         Array.Fill(statisticsShape, 1);
         statisticsShape[1] = channels;
+        using OperationStep? step = OperationMeter.Step("BatchNormalization", input.storage.Length);
         if (NormalizeBatchOnDevice(input, scale, shift, epsilon, statisticsShape) is { } onDevice) {
             return onDevice;
         }
@@ -45,6 +46,7 @@ public sealed partial class Tensor {
         Tensor result = Record(new Tensor(output, input.shape),
             new Edge(input, gradient => {
                 (float[] sums, float[] products) = Statistics(gradient);
+                using OperationStep? step = OperationMeter.Step("BatchNormalization", values.Length);
                 float[] changes = new float[values.Length];
                 ForEachChannel(channel => {
                     float factor = scale.data[channel] * inverse[channel], average = sums[channel] / count, slope = products[channel] / count * inverse[channel];
@@ -76,6 +78,7 @@ public sealed partial class Tensor {
             if (kept is { } known && ReferenceEquals(known.Gradient, gradient)) {
                 return (known.Sums, known.Products);
             }
+            using OperationStep? step = OperationMeter.Step("BatchNormalization", values.Length);
             float[] sums = new float[channels], products = new float[channels];
             ForEachChannel(channel => {
                 double sum = 0, product = 0;

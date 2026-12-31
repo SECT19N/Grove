@@ -79,6 +79,7 @@ public sealed partial class Tensor {
     /// <param name="report">Called once for each visited tensor.</param>
     private void PassBack(Tensor gradient, List<Tensor> order, HashSet<Tensor>? useful, Action<Tensor, Tensor> report) {
         using IDisposable pause = Autograd.NoGrad();
+        using IDisposable? backward = OperationMeter.Current?.Backward();
         PartialGradient start = new(shape);
         start.Add(gradient);
         Dictionary<Tensor, PartialGradient> partial = new() { [this] = start };
@@ -98,6 +99,7 @@ public sealed partial class Tensor {
                 if (edge.Compute is not null) {
                     sum.Add(edge.Compute(total));
                 } else {
+                    using OperationStep? step = OperationMeter.Step(edge.Name, total.storage.Length);
                     edge.Accumulate!(total, sum.Writable());
                 }
             }

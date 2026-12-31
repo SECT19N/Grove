@@ -9,6 +9,7 @@ public sealed partial class Tensor {
     /// <param name="isLogarithm">True for the logarithms.</param>
     /// <returns>A tensor of the same shape.</returns>
     internal static Tensor SoftmaxOverLast(Tensor input, bool isLogarithm) {
+        using OperationStep? step = OperationMeter.Step(isLogarithm ? "LogSoftmax" : "Softmax", input.storage.Length);
         int size = input.Size(-1), width = Vector<float>.Count;
         float[] scores = input.data, output = new float[scores.Length];
         Kernels.Split(size is 0 ? 0 : scores.Length / size, scores.Length * 8L, (start, end) => {
@@ -48,6 +49,7 @@ public sealed partial class Tensor {
     }
 
     private static Tensor SoftmaxGradient(Tensor gradient, float[] output, int size, bool isLogarithm) {
+        using OperationStep? step = OperationMeter.Step(isLogarithm ? "LogSoftmax" : "Softmax", gradient.storage.Length);
         int width = Vector<float>.Count;
         float[] wanted = gradient.data, total = new float[wanted.Length];
         Kernels.Split(size is 0 ? 0 : wanted.Length / size, wanted.Length * 8L, (start, end) => {
@@ -92,6 +94,7 @@ public sealed partial class Tensor {
     /// <returns>New weights and averages.</returns>
     internal static (Tensor Weights, Tensor First, Tensor Second) AdamStep(Tensor weights, Tensor gradient, Tensor? first, Tensor? second, int step, float rate, float beta1, float beta2, float epsilon, float decay) {
         float scale1 = 1 / (1 - MathF.Pow(beta1, step)), scale2 = 1 / (1 - MathF.Pow(beta2, step)), rest1 = 1 - beta1, rest2 = 1 - beta2;
+        using OperationStep? measured = OperationMeter.Step("AdamStep", weights.storage.Length);
         if (DeviceWith(weights, gradient) is Device device) {
             (DeviceArray remote, DeviceArray remoteFirst, DeviceArray remoteSecond) = device.AdamStep(weights.storage, gradient.storage, first?.storage, second?.storage, scale1, scale2, rate, beta1, beta2, epsilon, decay);
             return (On(remote, weights.shape)!, On(remoteFirst, weights.shape)!, On(remoteSecond, weights.shape)!);

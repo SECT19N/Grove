@@ -133,8 +133,10 @@ public sealed class Parameter {
             return Value.IndexSelect(0, indices.Reshape(-1)).Reshape([.. indices.Shape, Shape[1]]);
         }
         float[] rows = indices.ToArray(), values = new float[checked(rows.Length * Shape[1])];
-        for (int i = 0; i < rows.Length; i++) {
-            packed.UnpackRow((int) rows[i], values.AsSpan(i * Shape[1], Shape[1]));
+        using (OperationMeter.Step("Unpack", values.Length)) {
+            for (int i = 0; i < rows.Length; i++) {
+                packed.UnpackRow((int) rows[i], values.AsSpan(i * Shape[1], Shape[1]));
+            }
         }
         Tensor output = Tensor.FromArray(values, [.. indices.Shape, Shape[1]]);
         return addition is (Tensor up, Tensor down) ? output + up.IndexSelect(0, indices.Reshape(-1)).MatMul(down).Reshape(output.Shape) : output;
