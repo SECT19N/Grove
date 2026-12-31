@@ -43,8 +43,16 @@ public enum NormKind {
     Layer,
 
     /// <summary>Layer norm without the learned shift, as in ModernBERT.</summary>
-    LayerWithoutShift
+    LayerWithoutShift,
+
+    /// <summary>RMS norm, also in layers without gates, as in T5.</summary>
+    Rms
 }
+
+/// <summary>Learned vectors for the distances between tokens, for attention that compares contents with distances, as in DeBERTa.</summary>
+/// <param name="Vectors">One vector per group of distances, [groups, features].</param>
+/// <param name="Groups">Group of each pair of positions, [query, key].</param>
+public sealed record DistanceVectors(Tensor Vectors, Tensor Groups);
 
 /// <summary>Less common details of a transformer layer, which some published models need. The defaults change nothing.</summary>
 /// <remarks>Use it to rebuild a published model. For a model of your own, the defaults are a good choice.</remarks>
@@ -69,6 +77,9 @@ public sealed record LayerDetails {
 
     /// <summary>With norms for queries and keys, norm all heads together instead of each one, as OLMo 2 does.</summary>
     public bool JointQueryNorms { get; init; }
+
+    /// <summary>Whether the feed-forward block adds learned offsets, or null for the usual: yes without gates, and no with them. With gates, only the output gets one.</summary>
+    public bool? FeedForwardBias { get; init; }
 }
 
 /// <summary>Attention with several heads over [batch, time, features]. With one input it attends to itself.</summary>
@@ -166,10 +177,15 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="mask">Added to the scores: 0 keeps a position and minus infinity hides it. Must broadcast to [batch, heads, time, contextTime].</param>
     /// <param name="cache">Earlier keys and values, or null. Only for self-attention.</param>
     /// <param name="contextCache">Keys and values of the context, or null to compute them every time.</param>
+    /// <param name="distances">Vectors for the distances between tokens, or null. Contents are then also compared with distances, and distances with contents. Only for self-attention without a cache.</param>
     /// <returns>The attended sequence, shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null) => Observe(input, () => Run(input, context, mask, cache, contextCache));
+    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null, DistanceVectors? distances = null)
+        => Observe(input, () => Run(input, context, mask, cache, contextCache, distances));
 
-    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache) {
+    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache, DistanceVectors? distances = null) {
+        if (distances is not null && (context is not null || cache is not null || keyValueHeads != heads)) {
+            throw new ArgumentException("Vectors for distances work only with self-attention, without a cache and with a key and value head for each query head.", nameof(distances));
+        }
         if (context is not null && cache is not null) {
             throw new ArgumentException("A cache works only with self-attention.", nameof(cache));
         }
@@ -209,7 +225,15 @@ public sealed class MultiHeadAttention : Module {
         }
         keys = keys.RepeatInterleave(heads / keyValueHeads, 1);
         values = values.RepeatInterleave(heads / keyValueHeads, 1);
-        Tensor shares = Attention.Weights(queries, keys, mask, scoreScale);
+        float? scale = scoreScale;
+        if (distances is not null) {
+            // The vectors of the distances go through the same weights as those of the tokens. A score is then a sum of three products, so it is divided by the root of three times the size.
+            Tensor vectors = distances.Vectors.Unsqueeze(0);
+            scale ??= 1 / MathF.Sqrt(3 * HeadSize);
+            Tensor compared = Attention.DistanceScores(queries, keys, Split(Project(queryWeights, queryBias, vectors), heads, queryNorm), Split(Project(keyWeights!, keyBias, vectors), heads, keyNorm), distances.Groups) * scale.Value;
+            mask = mask is null ? compared : mask + compared;
+        }
+        Tensor shares = Attention.Weights(queries, keys, mask, scale);
         weightWatchers?.Invoke(shares);
         Tensor attended = shares.MatMul(values);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
@@ -285,9 +309,10 @@ public sealed class FeedForward : Module {
     /// <param name="features">Size of the input and output.</param>
     /// <param name="hiddenSize">Size in between, or null for four times the features.</param>
     /// <param name="activation">Function in between, or null for GELU.</param>
-    public FeedForward(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null) {
-        Remember(new { features, hiddenSize, activation });
-        layers = AddChild(new Sequential(new Dense(hiddenSize ?? 4 * features, activation ?? Activations.Gelu), new Dense(features)), "layers");
+    /// <param name="useBias">Add learned offsets.</param>
+    public FeedForward(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null, bool useBias = true) {
+        Remember(new { features, hiddenSize, activation, useBias });
+        layers = AddChild(new Sequential(new Dense(hiddenSize ?? 4 * features, activation ?? Activations.Gelu, useBias), new Dense(features, useBias: useBias)), "layers");
     }
 
     /// <inheritdoc/>
@@ -299,15 +324,19 @@ public sealed class SwiGlu : Module {
     private readonly Func<Tensor, Tensor>? activation;
     private readonly int features;
     private readonly int hiddenSize;
+    private readonly bool outputBias;
     private Parameter? inputWeights;
     private Parameter? gateWeights;
     private Parameter? outputWeights;
+    private Parameter? offset;
 
     /// <summary>Creates the block.</summary>
     /// <param name="features">Size of the output.</param>
     /// <param name="hiddenSize">Size in between, or null for 8/3 of the features, which matches the cost of a normal block.</param>
     /// <param name="activation">Function for the gated values, or null for SiLU.</param>
-    public SwiGlu(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null) {
+    /// <param name="outputBias">Add a learned offset to the output.</param>
+    public SwiGlu(int features, int? hiddenSize = null, Func<Tensor, Tensor>? activation = null, bool outputBias = false) {
+        this.outputBias = outputBias;
         this.activation = activation;
         this.features = features;
         this.hiddenSize = hiddenSize ?? 8 * features / 3;
@@ -319,8 +348,10 @@ public sealed class SwiGlu : Module {
             inputWeights = AddParameter("inputWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]), outputsLast: true);
             gateWeights = AddParameter("gateWeights", Initializers.XavierUniform([input.Size(-1), hiddenSize]), outputsLast: true);
             outputWeights = AddParameter("outputWeights", Initializers.XavierUniform([hiddenSize, features]), outputsLast: true);
+            offset = outputBias ? AddParameter("outputBias", Tensor.Zeros(features)) : null;
         }
-        return outputWeights!.Multiply((activation ?? Activations.Silu)(inputWeights.Multiply(input)) * gateWeights!.Multiply(input));
+        Tensor output = outputWeights!.Multiply((activation ?? Activations.Silu)(inputWeights.Multiply(input)) * gateWeights!.Multiply(input));
+        return offset is null ? output : output + offset.Value;
     }
 }
 
@@ -369,7 +400,7 @@ public sealed class TransformerEncoderLayer : Module {
         outputFactor = details.OutputFactor;
         attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms ? epsilon ?? 1e-6f : null,
                                                     details.Window, details.AttentionScale, details.JointQueryNorms), "attention");
-        feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize, activation) : new FeedForward(features, hiddenSize, activation), "feedForward");
+        feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize, activation, details.FeedForwardBias ?? false) : new FeedForward(features, hiddenSize, activation, details.FeedForwardBias ?? true), "feedForward");
         attentionNorm = details.SkipAttentionNorm ? null : AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");
         if (placement is NormPlacement.Around) {
@@ -388,10 +419,11 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="input">Tensor shaped [batch, time, features].</param>
     /// <param name="mask">Added to the attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values, or null.</param>
+    /// <param name="distances">Vectors for the distances between tokens, or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null) => Observe(input, () => Run(input, mask, cache));
+    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null, DistanceVectors? distances = null) => Observe(input, () => Run(input, mask, cache, distances));
 
-    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache) {
+    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache, DistanceVectors? distances = null) {
         return placement switch {
             NormPlacement.AfterSum => Blocks.EncoderLayerNormsLast(input, Attend, Feed, First, feedForwardNorm.Forward),
             NormPlacement.AfterBlock => Blocks.EncoderLayer(input, hidden => First(Attend(hidden)), hidden => feedForwardNorm.Forward(Feed(hidden)), hidden => hidden, hidden => hidden),
@@ -400,7 +432,7 @@ public sealed class TransformerEncoderLayer : Module {
         };
 
         Tensor First(Tensor hidden) => attentionNorm?.Forward(hidden) ?? hidden;
-        Tensor Attend(Tensor hidden) => Scale(dropout.Forward(attention.Forward(hidden, null, mask, cache)));
+        Tensor Attend(Tensor hidden) => Scale(dropout.Forward(attention.Forward(hidden, null, mask, cache, distances: distances)));
         Tensor Feed(Tensor hidden) => Scale(dropout.Forward(feedForward.Forward(hidden)));
         Tensor Scale(Tensor output) => outputFactor is 1 ? output : output * outputFactor;
     }
@@ -414,7 +446,7 @@ public static class TransformerNorms {
     /// <param name="epsilon">Small number that avoids dividing by zero, or null for the default.</param>
     /// <returns>A new norm.</returns>
     public static Module Create(NormKind kind, bool gated, float? epsilon)
-        => kind is NormKind.Usual && gated ? new RmsNorm(epsilon ?? 1e-6f) : new LayerNorm(epsilon ?? 1e-5f, kind is NormKind.LayerWithoutShift);
+        => kind is NormKind.Rms || kind is NormKind.Usual && gated ? new RmsNorm(epsilon ?? 1e-6f) : new LayerNorm(epsilon ?? 1e-5f, kind is NormKind.LayerWithoutShift);
 }
 
 /// <summary>Causal self-attention, attention to an encoder's output, and a feed-forward block.</summary>
