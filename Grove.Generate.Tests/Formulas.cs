@@ -50,6 +50,13 @@ internal static class Formulas {
     /// <summary>The normal distribution, added up in small steps.</summary>
     public static double Gelu(double value) => value * (0.5 + Enumerable.Range(0, 2000).Sum(step => Math.Exp(-Math.Pow(value * (step + 0.5) / 2000, 2) / 2)) * value / 2000 / Math.Sqrt(2 * Math.PI));
 
+    /// <summary>Group of a distance in T5: half of them for each direction.</summary>
+    public static int T5Group(int query, int key, int groups, int farthest) {
+        int side = groups / 2, exact = side / 2, distance = Math.Abs(query - key);
+        int group = distance < exact ? distance : Math.Min(side - 1, (int) (exact + Math.Log((double) distance / exact) / Math.Log((double) farthest / exact) * (side - exact)));
+        return key > query ? group + side : group;
+    }
+
     /// <summary>Attention with several heads. Groups of heads can share keys and values.</summary>
     /// <param name="sees">Number to add to the score of (head, query, key), or null if the query does not see the key.</param>
     /// <param name="rotaryBase">Base of the rotary positions, or null for none. The two halves of a head are the real and the imaginary parts.</param>

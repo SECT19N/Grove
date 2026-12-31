@@ -183,6 +183,51 @@ public sealed class EncoderFamilyTests : IDisposable {
         double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], 1e-3);
     }
 
+    /// <summary>T5 has no start token, heads of their own size, scores that are not divided, and only distances instead of positions. Later versions have gates.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void T5MatchesTheFormulas(bool isGated) {
+        Tensor.Seed(17);
+        const int Head = 3, Groups = 8, Farthest = 10;
+        Add("shared.weight", Vocabulary.Length, Size);
+        tensors["encoder.embed_tokens.weight"] = tensors["shared.weight"];
+        Add("decoder.final_layer_norm.weight", Size);
+        Add("encoder.block.0.layer.0.SelfAttention.relative_attention_bias.weight", Groups, Heads);
+        Norm("encoder.final_layer_norm", hasShift: false);
+        string[] first = isGated ? ["wi_0", "wi_1"] : ["wi"];
+        for (int layer = 0; layer < Layers; layer++) {
+            string attention = $"encoder.block.{layer}.layer.0.", feed = $"encoder.block.{layer}.layer.1.";
+            foreach (string name in new[] { "q", "k", "v" }) {
+                AddDense($"{attention}SelfAttention.{name}", Heads * Head, Size, hasBias: false);
+            }
+            AddDense(attention + "SelfAttention.o", Size, Heads * Head, hasBias: false);
+            foreach (string name in first) {
+                AddDense($"{feed}DenseReluDense.{name}", Hidden, Size, hasBias: false);
+            }
+            AddDense(feed + "DenseReluDense.wo", Size, Hidden, hasBias: false);
+            Norm(attention + "layer_norm", hasShift: false);
+            Norm(feed + "layer_norm", hasShift: false);
+        }
+        WriteFiles(new { model_type = "t5", d_model = Size, num_heads = Heads, d_kv = Head, num_layers = Layers, d_ff = Hidden, n_positions = Positions, vocab_size = Vocabulary.Length, layer_norm_epsilon = 1e-3, pad_token_id = 1,
+                         feed_forward_proj = isGated ? "gated-gelu" : "relu", relative_attention_num_buckets = Groups, relative_attention_max_distance = Farthest },
+                   new { type = "TemplateProcessing", single = new object[] { new { Sequence = new { id = "A", type_id = 0 } }, new { SpecialToken = new { id = "</s>", type_id = 0 } } }, special_tokens = new Dictionary<string, object> { ["</s>"] = new { id = "</s>", ids = new[] { 2 } } } });
+
+        float[] distances = tensors["encoder.block.0.layer.0.SelfAttention.relative_attention_bias.weight"].ToArray();
+        double[][] x = Formulas.Rows(tensors["shared.weight"], SentenceTokens[1..]);
+        for (int layer = 0; layer < Layers; layer++) {
+            string attention = $"encoder.block.{layer}.layer.0.", feed = $"encoder.block.{layer}.layer.1.";
+            double[][] normed = Normed(x, attention + "layer_norm");
+            x = Formulas.Add(x, Dense(Formulas.Attend(Dense(normed, attention + "SelfAttention.q"), Dense(normed, attention + "SelfAttention.k"), Dense(normed, attention + "SelfAttention.v"), Heads, Heads,
+                                                      (head, query, key) => distances[Formulas.T5Group(query, key, Groups, Farthest) * Heads + head], scale: 1), attention + "SelfAttention.o"));
+            normed = Normed(x, feed + "layer_norm");
+            double[][] hidden = Formulas.Map(Dense(normed, feed + "DenseReluDense." + first[0]), isGated ? Formulas.GeluTanh : value => Math.Max(0, value));
+            x = Formulas.Add(x, Dense(isGated ? Formulas.Multiply(hidden, Dense(normed, feed + "DenseReluDense.wi_1")) : hidden, feed + "DenseReluDense.wo"));
+        }
+        Assert.Equal(SentenceTokens[1..], Compare(Normed(x, "encoder.final_layer_norm")).Encode(Sentence));
+
+        double[][] Normed(double[][] rows, string name) => Formulas.RmsNorm(rows, tensors[name + ".weight"], 1e-3);
+    }
+
     /// <summary>ModernBERT joins several weights in one, and most of its layers see only near tokens and turn them with another base.</summary>
     [Theory]
     [InlineData(false), InlineData(true)]

@@ -29,7 +29,7 @@ internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
         DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
-        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert
+        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5
     };
 
     /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
@@ -125,6 +125,27 @@ internal static class EncoderFamilies {
             ("^encoder\\.albert_layer_groups\\.(\\d+)\\.albert_layers\\.0\\.", "encoder.layer.$1."), ("\\.attention\\.(query|key|value)\\.", ".attention.self.$1."), ("\\.attention\\.(dense|LayerNorm)\\.", ".attention.output.$1."),
             ("\\.full_layer_layer_norm\\.", ".output.LayerNorm."), ("\\.ffn\\.", ".intermediate.dense."), ("\\.ffn_output\\.", ".output.dense."), .. BertNames
         ]));
+    }
+
+    /// <summary>The half of T5 that reads. It knows places only by the distances between tokens, and all layers share what they learned about these. Its attention does not divide the scores by anything.</summary>
+    static EncoderPlan T5(ModelSettings settings) {
+        settings.Expect("feed_forward_proj", "feed-forward blocks of the kind", "relu", "gated-gelu");
+        bool isGated = settings.Text("feed_forward_proj") is "gated-gelu";
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("d_model"), Heads = settings.Number("num_heads"), HeadSize = settings.Number("d_kv"), Layers = settings.Number("num_layers"), HiddenSize = settings.Number("d_ff"), MaxLength = settings.Whole("n_positions") ?? 512,
+            Dropout = settings.Real("dropout_rate") ?? 0, NormEpsilon = settings.Real("layer_norm_epsilon") ?? 1e-6f, Segments = 0, Positions = PositionKind.None, Gated = isGated,
+            Activation = isGated ? FeedForwardActivation.GeluTanh : FeedForwardActivation.Relu, Details = new LayerDetails { Norm = NormKind.Rms, FeedForwardBias = false, AttentionScale = 1 },
+            DistanceGroups = settings.Whole("relative_attention_num_buckets") ?? 32, FarthestDistance = settings.Whole("relative_attention_max_distance") ?? 128
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules(
+            ("^(decoder|lm_head)\\.", null), ("^(shared|encoder\\.embed_tokens)\\.weight$", "tokens"), ("^encoder\\.final_layer_norm\\.weight$", "norm.scale"), ("\\.SelfAttention\\.relative_attention_bias\\.weight$", ".distances"),
+            ("^encoder\\.block\\.0\\.layer\\.0\\.distances$", "distances"), ("^encoder\\.block\\.", "layer"), ("\\.layer\\.0\\.layer_norm\\.weight$", ".attentionNorm.scale"), ("\\.layer\\.1\\.layer_norm\\.weight$", ".feedForwardNorm.scale"),
+            ("\\.layer\\.0\\.SelfAttention\\.q\\.weight$", ".attention.queryWeights"), ("\\.layer\\.0\\.SelfAttention\\.k\\.weight$", ".attention.keyWeights"), ("\\.layer\\.0\\.SelfAttention\\.v\\.weight$", ".attention.valueWeights"),
+            ("\\.layer\\.0\\.SelfAttention\\.o\\.weight$", ".attention.outputWeights"), ("\\.layer\\.1\\.DenseReluDense\\.wi_0\\.weight$", ".feedForward.inputWeights"), ("\\.layer\\.1\\.DenseReluDense\\.wi_1\\.weight$", ".feedForward.gateWeights"),
+            ("\\.layer\\.1\\.DenseReluDense\\.wi\\.weight$", ".feedForward.layers.0.weights"), ("\\.layer\\.1\\.DenseReluDense\\.wo\\.weight$", isGated ? ".feedForward.outputWeights" : ".feedForward.layers.1.weights"))) {
+            Around = (null, "</s>"),
+            // Some files hold the table of tokens twice.
+            Prepare = tensors => tensors.ContainsKey("shared.weight") ? tensors.Where(entry => entry.Key is not "encoder.embed_tokens.weight").ToDictionary() : tensors
+        };
     }
 
     /// <summary>Size of the token vectors, or null if it is that of the network.</summary>
