@@ -207,7 +207,7 @@ public static class LineFiles {
 }
 
 /// <summary>Reads and writes WAV files. Samples run from -1 to 1.</summary>
-/// <remarks>Use it to write sounds. To read them, <see cref="AudioFile"/> also knows FLAC. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
+/// <remarks>Use it to write sounds. To read them, <see cref="AudioFile"/> also knows FLAC and MP3. More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LogMel" /></example>
 public static class WavFile {
     /// <summary>Reads a file with whole numbers of 8 to 32 bits or with 32-bit floats.</summary>
@@ -253,9 +253,12 @@ public static class WavFile {
         }
     }
 
+    /// <summary>Checks how the file starts.</summary>
+    internal static bool IsWav(ReadOnlySpan<byte> file) => file.Length >= 12 && file.StartsWith("RIFF"u8) && file[8..].StartsWith("WAVE"u8);
+
     internal static (float[][] Channels, int SampleRate) Decode(ReadOnlySpan<byte> file) {
-        if (file.Length < 12 || !file[..4].SequenceEqual("RIFF"u8) || !file[8..12].SequenceEqual("WAVE"u8)) {
-            throw new InvalidDataException("This is not a WAV file.");
+        if (!IsWav(file)) {
+            throw new InvalidDataException("This is not a WAV, FLAC or MP3 file.");
         }
         int format = 0, channelCount = 0, rate = 0, bits = 0;
         for (int position = 12; position + 8 <= file.Length;) {

@@ -12,13 +12,13 @@ static class FlacDecoder {
     static readonly int[][] FixedWeights = [[], [1], [2, -1], [3, -3, 1], [4, -6, 4, -1]];
 
     /// <summary>Checks how the file starts.</summary>
-    public static bool IsFlac(ReadOnlySpan<byte> file) => file[Math.Min(TagLength(file), file.Length)..].StartsWith("fLaC"u8);
+    public static bool IsFlac(ReadOnlySpan<byte> file) => file[AudioTags.Length(file)..].StartsWith("fLaC"u8);
 
     /// <summary>Unpacks a whole file and compares it with the checksums inside.</summary>
     /// <param name="file">File contents.</param>
     /// <returns>One array per channel with values from -1 to 1, and the samples per second.</returns>
     public static (float[][] Channels, int SampleRate) Decode(byte[] file) {
-        int position = TagLength(file) + 4, rate = 0, channelCount = 0, bits = 0;
+        int position = AudioTags.Length(file) + 4, rate = 0, channelCount = 0, bits = 0;
         long total = 0;
         byte[] checksum = [];
         for (bool isLast = false; !isLast;) {
@@ -65,10 +65,6 @@ static class FlacDecoder {
         }
         return (channels, rate);
     }
-
-    /// <summary>Some programs put a tag with title and artist before the sound. It is skipped.</summary>
-    static int TagLength(ReadOnlySpan<byte> file)
-        => file.Length >= 10 && file.StartsWith("ID3"u8) ? 10 + ((file[6] & 127) << 21 | (file[7] & 127) << 14 | (file[8] & 127) << 7 | file[9] & 127) : 0;
 
     static long[][] ReadFrame(Bits reader, int channelCount, int bits, int rate) {
         int start = reader.Position;
