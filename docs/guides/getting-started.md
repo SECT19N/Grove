@@ -83,11 +83,11 @@ Tensor scores = loaded.Predict(images);
 | `Grove.Nn` | Layers, activations, losses |
 | `Grove.Optim` | Optimizers, learning rate schedules, gradient clipping |
 | `Grove.Data` | Datasets, loaders, splits, augmentation for images, audio, tokens and tables |
-| `Grove.Text` | Tokenizers, padding, chat formats |
+| `Grove.Text` | Tokenizers, also those of published models, padding, chat formats |
 | `Grove.Train` | Training loop, callbacks, LoRA and DoRA, quantization-aware training, forecasts, reinforcement learning |
 | `Grove.Reports` | Charts, HTML reports, comparison of runs |
 | `Grove.Metrics` | Accuracy, F1, ROC, mAP and many more |
-| `Grove.IO` | Checkpoints in the safetensors format, ONNX export, `.npy` and GGUF files |
+| `Grove.IO` | Checkpoints in the safetensors format, reading and writing ONNX, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
 | `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
 | `Grove.Diagnostics` | Model summary, gradient report, loss landscape, heatmaps for vision models |

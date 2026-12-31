@@ -22,8 +22,10 @@ Start from what you have and what you want to know. Every name links to its page
 | Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> | | |
 | A question and a few texts | the best order of the texts | <xref:Grove.Generate.TextScorer> | | |
 | A network from another program | to run or train it | <xref:Grove.IO.Onnx> (`Load`) | | |
+| A small ONNX file with 8 bits | to run it | <xref:Grove.IO.Onnx> (`Load`), see [what works](other-programs.md#using-networks-from-other-programs) | | |
 | Texts | one class per text | <xref:Grove.Models.TextClassifier> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | A question | an answer in words | <xref:Grove.Generate.LanguageModel> | | |
+| A GGUF file, as for llama.cpp | an answer in words | <xref:Grove.Generate.LanguageModel> (`LoadGguf`), see [which models](language.md#published-language-models) | | |
 | A game or simulation | good decisions | <xref:Grove.Train.Agent> | | its rewards |
 | Images | new images like them | <xref:Grove.Models.Diffusion> | its own | your eyes |
 

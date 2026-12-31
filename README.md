@@ -37,12 +37,12 @@ Tensor scores = loaded.Predict(images);
 - [What should I use?](docs/guides/choosing.md): the right model, loss and score for your task
 - [Images](docs/guides/images.md): classes, pretrained networks, segmentation, detection, and heatmaps of where a model looks
 - [Sound and speech](docs/guides/sound.md): WAV, FLAC and MP3 files, sorting sounds, reading speech, Whisper
-- [Language models and texts](docs/guides/language.md): chat models, fine-tuning, search by meaning, SigLIP
+- [Language models and texts](docs/guides/language.md): chat models from a folder or a single GGUF file, fine-tuning, search by meaning, SigLIP
 - [Tables and forecasts](docs/guides/tables.md): CSV files with gaps, forecasts that know holidays and prices in advance, unusual rows
 - [Training and reports](docs/guides/training.md): progress, checkpoints, search for settings, HTML reports
 - [Building networks](docs/guides/networks.md): your own layers, shared weights, several inputs and outputs
 - [Adapters and smaller models](docs/guides/smaller-models.md): LoRA, DoRA and quantization
-- [Working with other programs](docs/guides/other-programs.md): ONNX files and weights from elsewhere
+- [Working with other programs](docs/guides/other-programs.md): ONNX files, also with 8 bits, and weights from elsewhere
 - [Using the graphics chip](docs/guides/graphics-chip.md): what gets faster, and what does not
 - [Learning by trying](docs/guides/learning-by-trying.md): reinforcement learning with PPO and DQN
 - [Drawing new images](docs/guides/drawing-images.md): diffusion models
