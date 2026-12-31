@@ -360,6 +360,7 @@ public sealed class DecoderFamilyTests : IDisposable {
     [InlineData("<bos>,<start_of_turn>,<end_of_turn>", null, "<bos>[<start_of_turn>]user\nbe nice\n\nhi[<end_of_turn>]\n[<start_of_turn>]model\nyo[<end_of_turn>]\n[<start_of_turn>]user\nok[<end_of_turn>]\n[<start_of_turn>]model\n")]
     [InlineData("<|system|>,<|user|>,<|assistant|>,<|end|>", null, "[<|system|>]be nice[<|end|>][<|user|>]hi[<|end|>][<|assistant|>]yo[<|end|>][<|user|>]ok[<|end|>][<|assistant|>]")]
     [InlineData("<|start_of_role|>,<|end_of_role|>,<|end_of_text|>", null, "[<|start_of_role|>]system[<|end_of_role|>]be nice[<|end_of_text|>]\n[<|start_of_role|>]user[<|end_of_role|>]hi[<|end_of_text|>]\n[<|start_of_role|>]assistant[<|end_of_role|>]yo[<|end_of_text|>]\n[<|start_of_role|>]user[<|end_of_role|>]ok[<|end_of_text|>]\n[<|start_of_role|>]assistant[<|end_of_role|>]")]
+    [InlineData("<s>,</s>,[INST],[/INST]", null, "[<s>][[INST]]hi[[/INST]]yo[</s>][[INST]]be nice\n\nok[[/INST]]")]
     [InlineData("<|endoftext|>,<|im_start|>,<|im_end|>", "{{ '<|user|>\n' }}", "[<|endoftext|>]<|system|>\nbe nice\n<|user|>\nhi\n<|assistant|>\nyo[<|endoftext|>]\n<|user|>\nok\n<|assistant|>\n")]
     [InlineData("<|endoftext|>,<|im_start|>,<|im_end|>", null, "[<|im_start|>]system\nbe nice[<|im_end|>]\n[<|im_start|>]user\nhi[<|im_end|>]\n[<|im_start|>]assistant\nyo[<|im_end|>]\n[<|im_start|>]user\nok[<|im_end|>]\n[<|im_start|>]assistant\n")]
     public void KnowsChatFormats(string special, string? template, string expected) {
@@ -369,6 +370,16 @@ public sealed class DecoderFamilyTests : IDisposable {
         string found = string.Concat(ids.Select(id => id >= Words - names.Length ? $"[{names[id - Words + names.Length]}]" : model.Tokenizer.Decode([id])));
         Assert.Equal(expected.Replace("<bos>[", "[<bos>][").Replace("be nice", "benice"), found);                  // this tokenizer has no space
         Assert.Contains(model.Chat.EndId, model.StopTokens);
+    }
+
+    /// <summary>Later models of Mistral have the same tokens, but write no space after them, or have others for instructions. Wrong marks would be worse than none.</summary>
+    [Fact]
+    public void KnowsOnlyTheEarlyFormatOfMistral() {
+        Dictionary<string, object> config = WriteLlama("mistral", 2, 4, isTied: true);
+        string[] names = ["<s>", "</s>", "[INST]", "[/INST]"];
+        Assert.NotNull(Load(config, names, "{{ '[INST] ' + message['content'] + '[/INST]' }}").Chat);
+        Assert.Null(Load(config, names, "{{ '[INST]' + message['content'] + '[/INST]' }}").Chat);
+        Assert.Null(Load(config, [.. names, "[SYSTEM_PROMPT]"], "{{ '[INST] ' + message['content'] + '[/INST]' }}").Chat);
     }
 
     /// <summary>A text to continue starts with the token that the tokenizer file asks for.</summary>

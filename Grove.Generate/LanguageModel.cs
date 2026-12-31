@@ -159,6 +159,10 @@ public sealed partial class LanguageModel {
     }
 
     static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {
+        // Later versions of Mistral have the same tokens, but write no space after them or have others for instructions.
+        if (tokenizer.HasSpecial("[INST]") && tokenizer.HasSpecial("[/INST]")) {
+            return (template is null || template.Contains("[INST] ")) && !tokenizer.HasSpecial("[SYSTEM_PROMPT]") ? ChatFormat.Mistral : null;
+        }
         if (tokenizer.HasSpecial("<|start_header_id|>") && tokenizer.HasSpecial("<|eot_id|>")) {
             return ChatFormat.Llama3;
         }

@@ -146,6 +146,15 @@ public class JsonTokenizerTests {
         Assert.Equal("<|im_start|>system\nnice<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n", Show(small.Encode(messages[..1])));
         Assert.StartsWith("<|im_start|>system\nx<", Show(small.Encode([new(ChatTemplate.System, "x"), .. messages])));
         Assert.Equal("<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n", Show(llama.Encode(messages[..1])));
+
+        CharacterTokenizer letters = new(new Vocabulary("abcdefghijklmnopqrstuvwxyz \n".Select(letter => letter.ToString()), ["<pad>", "<s>", "</s>", "[INST]", "[/INST]"]));
+        ChatTemplate mistral = new(letters, ChatFormat.Mistral);
+        string Written(IEnumerable<int> ids) => string.Concat(ids.Select(id => letters.Vocabulary[id]));
+        ChatMessage[] longer = [new(ChatTemplate.System, "be nice"), .. messages, new(ChatTemplate.User, "ok")];
+        Assert.Equal("<s>[INST] hi[/INST] yo</s>[INST] be nice\n\nok[/INST]", Written(mistral.Encode(longer)));
+        Sample learned = mistral.EncodeForTraining([.. longer, new(ChatTemplate.Assistant, " fine ")]);
+        Assert.Equal(" yo</s> fine</s>", Written(learned.Target.ToArray().Where(id => id >= 0).Select(id => (int) id)));
+
         Sample sample = small.EncodeForTraining(messages);
         Assert.Equal("yo<|im_end|>", Show(sample.Target.ToArray().Where(id => id >= 0).Select(id => (int) id)));
     }
@@ -222,6 +231,26 @@ public class JsonTokenizerTests {
         Assert.Equal([1, 6], tokenizer.Encode(" hi"));
         Assert.Empty(tokenizer.Encode(""));
         Assert.Equal("hi é", tokenizer.Decode(tokenizer.Encode("hi é")));
+    }
+
+    /// <summary>Newer files write spaces as "▁" while cutting, as that of Mistral. Unlike older ones, they put no second space in front.</summary>
+    [Fact]
+    public void WritesSpacesWhileCutting() {
+        string[] tokens = ["<unk>", "▁", "h", "i", "▁h", "hi", "▁hi", .. Enumerable.Range(0, 256).Select(value => $"<0x{value:X2}>"), "<tool>"];
+        JsonTokenizer Create(string scheme, bool split, object? normalizer = null) => Load(new {
+            added_tokens = new[] { new { id = 0, content = "<unk>", special = true }, new { id = tokens.Length - 1, content = "<tool>", special = false } }, normalizer,
+            pre_tokenizer = new { type = "Metaspace", replacement = "▁", prepend_scheme = scheme, split },
+            model = new { type = "BPE", unk_token = "<unk>", byte_fallback = true, vocab = tokens.Index().ToDictionary(entry => entry.Item, entry => entry.Index), merges = new[] { "▁ h", "▁h i", "h i" } }
+        });
+        JsonTokenizer tokenizer = Create("first", false);
+        Assert.Equal([6, 6], tokenizer.Encode("hi hi"));
+        Assert.Equal([6], tokenizer.Encode(" hi"));
+        Assert.Equal([6, tokens.Length - 1, 5], tokenizer.Encode("hi<tool>hi"));
+        Assert.Empty(tokenizer.Encode(""));
+        Assert.Equal("hi é", tokenizer.Decode(tokenizer.Encode("hi é")));
+        Assert.Equal([6, tokens.Length - 1, 6], Create("always", true).Encode("hi<tool>hi"));
+        Assert.Equal([5, 6], Create("never", false).Encode("hi hi"));
+        Assert.Contains("spaces", Assert.Throws<InvalidDataException>(() => Create("first", false, new { type = "NFC" })).Message);
     }
 
     /// <summary>GGUF files with "▁" for spaces have scores instead of merges. The best score goes first, and added tokens stand in them with real spaces.</summary>
