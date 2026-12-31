@@ -39,6 +39,29 @@ public sealed class DecoderFamilyTests : IDisposable {
         return LanguageModel.Load(folder);
     }
 
+    /// <summary>Loads the same model from a GGUF file, as llama.cpp would write it.</summary>
+    private LanguageModel LoadGguf(string kind, Dictionary<string, object> config, params (string Name, object Value)[] more) {
+        bool isOld = kind is "gpt2";
+        int groups = isOld ? Heads : (int) config["num_key_value_heads"];
+        string[] tokens = [.. "abcdefghijklmnopqrstuvwxyzĊ<|>".Select(letter => letter.ToString())];
+        tokens = [.. tokens, .. Enumerable.Range(tokens.Length, Words - tokens.Length - 1).Select(id => $"[PAD{id}]"), "<|endoftext|>"];
+        Dictionary<string, object> settings = new() {
+            [$"{kind}.embedding_length"] = Size, [$"{kind}.attention.head_count"] = Heads, [$"{kind}.block_count"] = Layers, [$"{kind}.feed_forward_length"] = isOld ? 4 * Size : Hidden, [$"{kind}.context_length"] = isOld ? 20 : 64,
+            [$"{kind}.attention.layer_norm_{(isOld ? "" : "rms_")}epsilon"] = (float) Epsilon, ["tokenizer.ggml.model"] = "gpt2", ["tokenizer.ggml.pre"] = "gpt-2", ["tokenizer.ggml.tokens"] = tokens,
+            ["tokenizer.ggml.token_type"] = Enumerable.Range(0, Words).Select(id => id is Words - 1 ? 3 : id < 30 ? 1 : 5).ToArray(), ["tokenizer.ggml.merges"] = Array.Empty<string>()
+        };
+        if (!isOld) {
+            settings[$"{kind}.attention.head_count_kv"] = groups;
+            settings[$"{kind}.rope.freq_base"] = 5000f;
+        }
+        foreach ((string name, object value) in more) {
+            settings[$"{kind}.{name}"] = value;
+        }
+        string path = Path.Combine(folder, "model.gguf");
+        GgufFiles.Write(path, kind, settings, tensors, Heads, groups);
+        return LanguageModel.LoadGguf(path);
+    }
+
     /// <summary>Compares the scores of the whole text, and of the same text in three steps with a cache.</summary>
     private static void Compare(LanguageModel model, double[][] expected) {
         float[] scores = [.. expected.SelectMany(row => row).Select(value => (float) value)];
@@ -110,13 +133,13 @@ public sealed class DecoderFamilyTests : IDisposable {
             config["logits_scaling"] = 8.0;
             config["attention_multiplier"] = scale;
         } else {
-            config["no_rope_layers"] = new[] { 1, 1, 0, 1 };
+            config["no_rope_layers"] = new[] { 1, 1, 1, 0 };                        // the usual choice, which GGUF files do not name
             config.Remove("tie_word_embeddings");
         }
         double[][] x = Formulas.Map(Formulas.Rows(Of("model.embed_tokens"), Text), value => value * token);
         for (int layer = 0; layer < Layers; layer++) {
             string start = $"model.layers.{layer}.";
-            x = Formulas.Add(x, Attention(Rms(x, start + "input_layernorm"), layer, Groups, isNear, type is "smollm3" && layer is 2 ? null : 5000, scale), output);
+            x = Formulas.Add(x, Attention(Rms(x, start + "input_layernorm"), layer, Groups, isNear, type is "smollm3" && layer is 3 ? null : 5000, scale), output);
             x = Formulas.Add(x, FeedForward(Rms(x, start + "post_attention_layernorm"), layer, Formulas.Silu), output);
         }
         double[][] expected = Formulas.Map(Formulas.Dense(Rms(x, "model.norm"), Of(type is "smollm3" ? "model.embed_tokens" : "lm_head")), value => value * score);
@@ -127,6 +150,11 @@ public sealed class DecoderFamilyTests : IDisposable {
             }
         }
         Compare(Load(config), expected);
+        if (type is not "mistral") {
+            Compare(LoadGguf(type, config, type switch {
+                "granite" => [("embedding_scale", (float) token), ("residual_scale", (float) output), ("logit_scale", 8f), ("attention.scale", (float) scale!)], "phi3" => [("attention.sliding_window", Near), ("rope.dimension_count", Head)], _ => []
+            }), expected);
+        }
 
         void Join(string start, string joined, params string[] parts) {
             tensors[$"{start}{joined}.weight"] = Tensor.Cat(0, [.. parts.Select(part => Of(start + part))]);
@@ -239,7 +267,10 @@ public sealed class DecoderFamilyTests : IDisposable {
             x = Formulas.Add(x, Rms(Attention(x, layer, Groups, norm: Rms), start + "post_attention_layernorm"));
             x = Formulas.Add(x, Rms(FeedForward(x, layer, Formulas.Silu), start + "post_feedforward_layernorm"));
         }
-        Compare(Load(config), Formulas.Dense(Rms(x, "model.norm"), Of("lm_head")));
+        double[][] expected = Formulas.Dense(Rms(x, "model.norm"), Of("lm_head"));
+        Compare(Load(config), expected);
+        Compare(LoadGguf("olmo2", config), expected);
+        Assert.Contains("sliding_window", Assert.Throws<NotSupportedException>(() => LoadGguf("olmo2", config, ("attention.sliding_window", 4))).Message);        // OLMo 3
     }
 
     /// <summary>Gemma 3 has four norms per layer whose scales are stored as the distance from 1, and layers with a window have another rotary base. Both ways to write the settings give the same.</summary>
@@ -271,7 +302,15 @@ public sealed class DecoderFamilyTests : IDisposable {
             x = Formulas.Add(x, Scaled(Attention(Scaled(x, start + "input_layernorm"), layer, Groups, isNear, isNear ? 70 : 5000, 1 / Math.Sqrt(10), PerHead), start + "post_attention_layernorm"));
             x = Formulas.Add(x, Scaled(FeedForward(Scaled(x, start + "pre_feedforward_layernorm"), layer, Formulas.GeluTanh), start + "post_feedforward_layernorm"));
         }
-        Compare(Load(config), Formulas.Dense(Scaled(x, "model.norm"), Of("model.embed_tokens")));
+        double[][] expected = Formulas.Dense(Scaled(x, "model.norm"), Of("model.embed_tokens"));
+        Compare(Load(config), expected);
+        // The score factor of all but the largest model follows from the size of a head, which here is another one.
+        for (int layer = 0; layer < Layers; layer++) {
+            string name = $"model.layers.{layer}.self_attn.q_norm.weight";
+            tensors[name] = (tensors[name] + 1f) * MathF.Sqrt(Head / 10f) - 1f;
+        }
+        Compare(LoadGguf("gemma3", config, ("attention.key_length", Head), ("attention.sliding_window", Near), ("rope.freq_base_swa", 70f), ("attention.sliding_window_pattern", isNewer ? new[] { true, true, false, true } : 3)), expected);
+        Assert.Contains("final_logit_softcapping", Assert.Throws<NotSupportedException>(() => LoadGguf("gemma3", config, ("attention.key_length", Head), ("final_logit_softcapping", 30f))).Message);
 
         double[][] Scaled(double[][] rows, string name) => Formulas.RmsNorm(rows, Of(name), Epsilon, added: 1);
         double[][] PerHead(double[][] rows, string name) => [.. rows.Select(row => row.Chunk(Head).SelectMany(part => Scaled([part], name)[0]).ToArray())];
@@ -301,8 +340,11 @@ public sealed class DecoderFamilyTests : IDisposable {
             x = Formulas.Add(x, Dense(Formulas.Map(Dense(Normed(x, $"h.{layer}.ln_2"), $"h.{layer}.mlp.c_fc"), Formulas.GeluTanh), $"h.{layer}.mlp.c_proj"));
             double[][] Part(int index) => [.. joined.Select(row => row[(index * Size)..((index + 1) * Size)])];
         }
-        LanguageModel model = Load(new() { ["model_type"] = "gpt2", ["n_embd"] = Size, ["n_head"] = Heads, ["n_layer"] = Layers, ["n_positions"] = 20, ["layer_norm_epsilon"] = Epsilon, ["activation_function"] = "gelu_new" });
-        Compare(model, Formulas.Dense(Normed(x, "ln_f"), Of(prefix + "wte")));
+        Dictionary<string, object> config = new() { ["model_type"] = "gpt2", ["n_embd"] = Size, ["n_head"] = Heads, ["n_layer"] = Layers, ["n_positions"] = 20, ["layer_norm_epsilon"] = Epsilon, ["activation_function"] = "gelu_new" };
+        LanguageModel model = Load(config);
+        double[][] expected = Formulas.Dense(Normed(x, "ln_f"), Of(prefix + "wte"));
+        Compare(model, expected);
+        Compare(LoadGguf("gpt2", config), expected);
         Assert.Null(model.Chat);
 
         void LayerNorm(string name) {

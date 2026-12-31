@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Grove.Core;
 using Grove.IO;
@@ -59,69 +58,24 @@ public sealed partial class LanguageModel {
     }
 
     /// <summary>Loads a model from a GGUF file, the format of llama.cpp. It holds the settings, the tokenizer and the weights.</summary>
-    /// <param name="path">File to read. Llama, SmolLM2, Qwen 2, 2.5 and 3 are supported.</param>
+    /// <param name="path">File to read. The same families are supported as for <see cref="Load"/>.</param>
     /// <param name="type">Number type for the weights, or null for 32-bit floats. The packed numbers of the file are unpacked first, so packing them again loses a little.</param>
     /// <returns>The model.</returns>
     public static LanguageModel LoadGguf(string path, NumberType? type = null) {
         using GgufFile file = new(path);
-        IReadOnlyDictionary<string, object> settings = file.Metadata;
-        string kind = settings.GetValueOrDefault("general.architecture") as string ?? "";
-        if (kind is not ("llama" or "qwen2" or "qwen3")) {
-            throw new NotSupportedException($"{path} holds a model of the type '{kind}'. Supported are llama, qwen2 and qwen3.");
+        GgufSettings settings = new(file, path);
+        if (!GgufFamilies.All.TryGetValue(settings.Kind, out GgufFamily? family)) {
+            throw new NotSupportedException($"{path} holds a model of the type '{settings.Kind}'. Supported are {string.Join(", ", GgufFamilies.All.Keys.Order(StringComparer.Ordinal))}.");
         }
-        if (!file.Tensors.TryGetValue("token_embd.weight", out GgufTensor? table)) {
-            throw new InvalidDataException($"{path} has no table of tokens.");
-        }
-        bool isTied = !file.Tensors.ContainsKey("output.weight");
-        // The same settings as in a config.json, so there is one place that knows what is supported.
-        JsonObject config = new() {
-            ["model_type"] = kind, ["vocab_size"] = table.Shape[0], ["tie_word_embeddings"] = isTied, ["hidden_size"] = Of("embedding_length"), ["num_attention_heads"] = Of("attention.head_count"),
-            ["num_key_value_heads"] = Of("attention.head_count_kv"), ["num_hidden_layers"] = Of("block_count"), ["intermediate_size"] = Of("feed_forward_length"), ["max_position_embeddings"] = Of("context_length"),
-            ["rms_norm_eps"] = Of("attention.layer_norm_rms_epsilon"), ["rope_theta"] = Of("rope.freq_base"), ["head_dim"] = Of("attention.key_length")
-        };
-        if (settings.GetValueOrDefault($"{kind}.rope.scaling.type") is string scaling and not "none") {
-            config["rope_scaling"] = new JsonObject { ["rope_type"] = scaling, ["factor"] = Of("rope.scaling.factor") };
-        }
-        if (file.Tensors.ContainsKey("rope_freqs.weight")) {
-            // The file holds only the finished factors. All published models of this kind share the other settings, and the comparison makes sure.
-            float[] factors = file.Load("rope_freqs.weight").ToArray();
-            RotaryScaling guess = new(factors.Max()) { LowFactor = 1, HighFactor = 4, OriginalLength = 8192 };
-            float[] expected = guess.Factors(2 * factors.Length, Convert.ToSingle(settings.GetValueOrDefault($"{kind}.rope.freq_base") ?? 10000f));
-            if (factors.Zip(expected, (factor, share) => Math.Abs(factor * share - 1)).Max() > 1e-3) {
-                throw new NotSupportedException($"{path} stretches its rotary positions in an unknown way (rope_freqs).");
-            }
-            config["rope_scaling"] = new JsonObject { ["rope_type"] = "llama3", ["factor"] = guess.Factor, ["low_freq_factor"] = guess.LowFactor, ["high_freq_factor"] = guess.HighFactor, ["original_max_position_embeddings"] = guess.OriginalLength };
-        }
-        using JsonDocument json = JsonDocument.Parse(config.ToJsonString());
-        Gpt network = ReadPlan(json.RootElement, path).CreateNetwork();
-        int heads = Convert.ToInt32(settings[$"{kind}.attention.head_count"]), sharedHeads = Convert.ToInt32(settings.GetValueOrDefault($"{kind}.attention.head_count_kv") ?? heads);
+        using JsonDocument config = JsonDocument.Parse(GgufFamilies.Config(settings, family, path).ToJsonString());
+        DecoderPlan plan = ReadPlan(config.RootElement, path);
+        Gpt network = plan.CreateNetwork();
         network.Build(Tensor.Zeros(1, 1));
         Pack(network, type);
-        Dictionary<string, WeightSource> tensors = [];
-        foreach ((string name, GgufTensor tensor) in file.Tensors.Where(entry => entry.Key is not "rope_freqs.weight")) {
-            int groups = kind is not "llama" ? 0 : name.EndsWith(".attn_q.weight", StringComparison.Ordinal) ? heads : name.EndsWith(".attn_k.weight", StringComparison.Ordinal) ? sharedHeads : 0;
-            tensors[name] = new WeightSource(tensor.Shape, () => groups is 0 ? file.Load(name) : InHalves(file.Load(name), groups));
-        }
-        WeightMap.Load(tensors, network, WeightMap.Rules(
-            ("^token_embd\\.weight$", "tokens"), ("^output\\.weight$", "output"), ("^output_norm\\.weight$", "norm.scale"), ("^blk\\.", "layer"),
-            ("\\.attn_norm\\.weight$", ".attentionNorm.scale"), ("\\.ffn_norm\\.weight$", ".feedForwardNorm.scale"),
-            ("\\.attn_q_norm\\.weight$", ".attention.queryNorm.scale"), ("\\.attn_k_norm\\.weight$", ".attention.keyNorm.scale"),
-            ("\\.attn_q\\.", ".attention.query_"), ("\\.attn_k\\.", ".attention.key_"), ("\\.attn_v\\.", ".attention.value_"), ("\\.attn_output\\.", ".attention.output_"),
-            ("\\.ffn_gate\\.", ".feedForward.input_"), ("\\.ffn_up\\.", ".feedForward.gate_"), ("\\.ffn_down\\.", ".feedForward.output_"),
-            ("_weight$", "Weights"), ("_bias$", "Bias")), path, outputsFirst: true);
-        return Create(network, JsonTokenizer.FromGguf(settings), settings.GetValueOrDefault("tokenizer.chat_template") as string,
-                      new[] { "eos", "eot" }.Select(name => settings.GetValueOrDefault($"tokenizer.ggml.{name}_token_id")).OfType<object>().Select(Convert.ToInt32));
-
-        JsonNode? Of(string name) => settings.GetValueOrDefault($"{kind}.{name}") switch {
-            null => null, string text => text, float real => real, double real => real, object number and (byte or ushort or uint or int or long or ulong) => Convert.ToInt64(number),
-            _ => throw new InvalidDataException($"{path} has a wrong value for '{kind}.{name}'.")
-        };
-    }
-
-    /// <summary>llama.cpp writes the two numbers that turn together next to each other. Published files, and Grove, keep the first ones of all pairs in one half of the head and the second ones in the other.</summary>
-    static Tensor InHalves(Tensor weight, int groups) {
-        int rows = weight.Size(0), columns = weight.Size(1);
-        return weight.Reshape(groups, rows / groups / 2, 2, columns).Transpose(1, 2).Reshape(rows, columns);
+        Dictionary<string, WeightSource> tensors = GgufFamilies.Weights(settings, family);
+        WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, path, outputsFirst: true);
+        return Create(network, JsonTokenizer.FromGguf(file.Metadata), file.Metadata.GetValueOrDefault("tokenizer.chat_template") as string,
+                      new[] { "eos", "eot" }.Select(name => file.Metadata.GetValueOrDefault($"tokenizer.ggml.{name}_token_id")).OfType<object>().Select(Convert.ToInt32));
     }
 
     static void Pack(Gpt network, NumberType? type) {

@@ -175,74 +175,19 @@ public sealed class LanguageModelTests : IDisposable {
     }
 
     /// <summary>Writes the same model as a GGUF file, in the way of llama.cpp.</summary>
-    private string WriteGguf(string type, Dictionary<string, Tensor> tensors, float[]? factors = null, string rules = "smollm", float rotaryBase = 50000) {
-        const uint Whole = 4, Real = 6, Text = 8, List = 9;
+    private string WriteGguf(string type, Dictionary<string, Tensor> tensors, float[]? factors = null, string rules = "smollm", float rotaryBase = 50000, bool? hasStart = null) {
         string path = Path.Combine(folder, "model.gguf");
-        int head = tensors["model.layers.0.self_attn.q_proj.weight"].Size(0) / 4;
-        (string Name, uint Kind, object Value)[] settings = [
-            ("general.architecture", Text, type), ($"{type}.embedding_length", Whole, 16u), ($"{type}.attention.head_count", Whole, 4u), ($"{type}.attention.head_count_kv", Whole, 2u), ($"{type}.block_count", Whole, 2u),
-            ($"{type}.feed_forward_length", Whole, 24u), ($"{type}.context_length", Whole, 64u), ($"{type}.attention.layer_norm_rms_epsilon", Real, 1e-5f), ($"{type}.rope.freq_base", Real, rotaryBase), ($"{type}.attention.key_length", Whole, (uint) head),
-            ("tokenizer.ggml.model", Text, "gpt2"), ("tokenizer.ggml.pre", Text, rules), ("tokenizer.ggml.tokens", List, Tokens), ("tokenizer.ggml.token_type", List, Tokens.Select(token => Special.Contains(token) ? 3 : 1).ToArray()),
-            ("tokenizer.ggml.merges", List, Array.Empty<string>()), ("tokenizer.ggml.eos_token_id", Whole, 96u)
-        ];
-        (string From, string To)[] names = [("model.embed_tokens", "token_embd"), ("model.norm", "output_norm"), ("lm_head", "output"), ("model.layers.", "blk."), ("self_attn.q_norm", "attn_q_norm"), ("self_attn.k_norm", "attn_k_norm"),
-            ("self_attn.q_proj", "attn_q"), ("self_attn.k_proj", "attn_k"), ("self_attn.v_proj", "attn_v"), ("self_attn.o_proj", "attn_output"), ("mlp.gate_proj", "ffn_gate"), ("mlp.up_proj", "ffn_up"), ("mlp.down_proj", "ffn_down"), ("input_layernorm", "attn_norm"), ("post_attention_layernorm", "ffn_norm")];
-        List<(string Name, int[] Shape, float[] Values)> weights = [];
-        foreach ((string name, Tensor value) in tensors) {
-            float[] values = value.ToArray();
-            int groups = type is not "llama" ? 0 : name.EndsWith("q_proj.weight") ? 4 : name.EndsWith("k_proj.weight") ? 2 : 0;
-            if (groups > 0) {
-                // Row 0 of a head stays, then comes the first row of its second half, and so on.
-                float[] turned = new float[values.Length];
-                for (int row = 0; row < groups * head; row++) {
-                    int place = row % head, target = row / head * head + (place < head / 2 ? 2 * place : 2 * (place - head / 2) + 1);
-                    values.AsSpan(row * 16, 16).CopyTo(turned.AsSpan(target * 16));
-                }
-                values = turned;
-            }
-            weights.Add((names.Aggregate(name, (text, pair) => text.Replace(pair.From, pair.To)), value.Shape, values));
+        Dictionary<string, object> settings = new() {
+            [$"{type}.embedding_length"] = 16, [$"{type}.attention.head_count"] = 4, [$"{type}.attention.head_count_kv"] = 2, [$"{type}.block_count"] = 2, [$"{type}.feed_forward_length"] = 24, [$"{type}.context_length"] = 64,
+            [$"{type}.attention.layer_norm_rms_epsilon"] = 1e-5f, [$"{type}.rope.freq_base"] = rotaryBase, [$"{type}.attention.key_length"] = tensors["model.layers.0.self_attn.q_proj.weight"].Size(0) / 4,
+            ["tokenizer.ggml.model"] = "gpt2", ["tokenizer.ggml.pre"] = rules, ["tokenizer.ggml.tokens"] = Tokens, ["tokenizer.ggml.token_type"] = Tokens.Select(token => Special.Contains(token) ? 3 : 1).ToArray(),
+            ["tokenizer.ggml.merges"] = Array.Empty<string>(), ["tokenizer.ggml.eos_token_id"] = 96, ["tokenizer.ggml.bos_token_id"] = 95
+        };
+        if (hasStart is bool adds) {
+            settings["tokenizer.ggml.add_bos_token"] = adds;
         }
-        if (factors is not null) {
-            weights.Add(("rope_freqs.weight", [factors.Length], factors));
-        }
-        using BinaryWriter writer = new(File.Create(path));
-        writer.Write("GGUF"u8);
-        writer.Write(3u);
-        writer.Write((ulong) weights.Count);
-        writer.Write((ulong) settings.Length);
-        foreach ((string name, uint kind, object value) in settings) {
-            WriteText(name);
-            writer.Write(kind);
-            switch (value) {
-                case uint number: writer.Write(number); break;
-                case float number: writer.Write(number); break;
-                case string text: WriteText(text); break;
-                case string[] texts: writer.Write(Text); writer.Write((ulong) texts.Length); Array.ForEach(texts, WriteText); break;
-                case int[] numbers: writer.Write(5u); writer.Write((ulong) numbers.Length); Array.ForEach(numbers, writer.Write); break;
-            }
-        }
-        ulong offset = 0;
-        foreach ((string name, int[] shape, float[] values) in weights) {
-            WriteText(name);
-            writer.Write((uint) shape.Length);
-            foreach (int size in shape.Reverse()) {
-                writer.Write((ulong) size);
-            }
-            writer.Write(0u);
-            writer.Write(offset);
-            offset += (ulong) (values.Length * 4 + 31) / 32 * 32;
-        }
-        foreach ((_, _, float[] values) in weights) {
-            writer.Write(new byte[(32 - writer.BaseStream.Position % 32) % 32]);
-            Array.ForEach(values, writer.Write);
-        }
+        GgufFiles.Write(path, type, settings, tensors, 4, 2, factors is null ? null : new() { ["rope_freqs.weight"] = Tensor.FromArray(factors, factors.Length) });
         return path;
-
-        void WriteText(string text) {
-            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
-            writer.Write((ulong) bytes.Length);
-            writer.Write(bytes);
-        }
     }
 
     /// <summary>A GGUF file gives the same model as the published files, whose scores are checked above.</summary>
@@ -272,6 +217,19 @@ public sealed class LanguageModelTests : IDisposable {
         Check.Close(LanguageModel.Load(folder).Network.Forward(input).ToArray(), model.Network.Forward(input), 1e-4);
         Assert.Contains("rope_freqs", Assert.Throws<NotSupportedException>(() => LanguageModel.LoadGguf(WriteGguf("llama", tensors, [2, 8], rotaryBase: Base))).Message);
         Assert.Contains("tekken", Assert.Throws<NotSupportedException>(() => LanguageModel.LoadGguf(WriteGguf("llama", tensors, rules: "tekken"))).Message);
+    }
+
+    /// <summary>A text to continue starts with the token that a GGUF file asks for. Files with the rules of Llama 3 want one if they do not say otherwise.</summary>
+    [Theory]
+    [InlineData("smollm", null, false), InlineData("smollm", true, true), InlineData("llama-bpe", null, true), InlineData("llama-bpe", false, false)]
+    public void ReadsStartTokenOfGguf(string rules, bool? says, bool expected) {
+        Dictionary<string, Tensor> tensors = WriteModel("llama", true);
+        LanguageModel model = LanguageModel.LoadGguf(WriteGguf("llama", tensors, rules: rules, hasStart: says));
+        Assert.Equal(expected ? [95] : [], model.Tokenizer.StartIds);
+        Assert.Empty(model.Tokenizer.EndIds);
+        GenerationOptions options = new() { MaxTokens = 12, StopTokens = [98] };
+        int[] prompt = [.. model.Tokenizer.StartIds, .. model.Tokenizer.Encode("cat")];
+        Assert.Equal(model.Tokenizer.Decode(Generator.Generate(model.Network, prompt, new Random(3), options with { StopTokens = [96, 97, 98] })), string.Concat(model.Continue("cat", new Random(3), options)));
     }
 
     /// <summary>What cannot be calculated correctly is named instead of ignored.</summary>

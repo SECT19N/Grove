@@ -224,6 +224,56 @@ public class JsonTokenizerTests {
         Assert.Equal("hi é", tokenizer.Decode(tokenizer.Encode("hi é")));
     }
 
+    /// <summary>GGUF files with "▁" for spaces have scores instead of merges. The best score goes first, and added tokens stand in them with real spaces.</summary>
+    [Fact]
+    public void ReadsScoresOfGguf() {
+        // Token, score and kind: 1 normal, 2 unknown, 3 special, 4 added, 6 a byte
+        (string Token, float Score, int Kind)[] tokens = [("<unk>", 0, 2), ("<s>", 0, 3), ("</s>", 0, 3), .. Enumerable.Range(0, 256).Select(value => ($"<0x{value:X2}>", 0f, 6)),
+            ("ab", -1, 1), ("▁a", -2, 1), ("bc", -3, 1), ("  ", -1000, 4), ("   ", -1000, 4), ("a", -9, 1), ("b", -9, 1), ("c", -9, 1), ("▁", -9, 1), ("é", -9, 1), ("<go>", -1000, 4)];
+        Dictionary<string, object> file = new() {
+            ["tokenizer.ggml.model"] = "llama", ["tokenizer.ggml.pre"] = "default", ["tokenizer.ggml.tokens"] = tokens.Select(token => (object) token.Token).ToArray(), ["tokenizer.ggml.scores"] = tokens.Select(token => (object) token.Score).ToArray(),
+            ["tokenizer.ggml.token_type"] = tokens.Select(token => (object) token.Kind).ToArray(), ["tokenizer.ggml.bos_token_id"] = 1u, ["tokenizer.ggml.eos_token_id"] = 2u, ["tokenizer.ggml.add_space_prefix"] = false
+        };
+        JsonTokenizer tokenizer = JsonTokenizer.FromGguf(file);
+        Assert.Equal(["ab", "c"], Pieces(tokenizer, "abc"));                        // "ab" is better than "bc"
+        Assert.Equal([" ", "ab"], Pieces(tokenizer, " ab"));                        // and better than "▁a"
+        Assert.Equal([" a", "c"], Pieces(tokenizer, " ac"));
+        Assert.Equal(["   ", " a", "é"], Pieces(tokenizer, "    aé"));              // three spaces at once, not two and two
+        Assert.Equal(["a", "<go>", "b"], Pieces(tokenizer, "a<go>b"));
+        Assert.Equal("a 🌳  ñ", tokenizer.Decode(tokenizer.Encode("a 🌳  ñ")));
+        Assert.Equal((1, 0), (tokenizer.StartIds.Single(), tokenizer.EndIds.Count));
+        Assert.False(tokenizer.AddsSpace);
+
+        file.Remove("tokenizer.ggml.add_space_prefix");
+        (file["tokenizer.ggml.add_bos_token"], file["tokenizer.ggml.add_eos_token"]) = (false, true);
+        JsonTokenizer other = JsonTokenizer.FromGguf(file);
+        Assert.Equal([" ", "ab"], other.Encode("ab").Select(id => other.DecodePiece([id])));
+        Assert.Equal("ab", other.Decode(other.Encode("ab")));
+        Assert.Equal((0, 2), (other.StartIds.Count, other.EndIds.Single()));
+
+        // Some files mark the token for unknown text as a special one, and name it in a setting.
+        (file["tokenizer.ggml.token_type"], file["tokenizer.ggml.unknown_token_id"]) = (tokens.Select(token => (object) (token.Kind is 2 ? 3 : token.Kind)).ToArray(), 0u);
+        Assert.Equal(other.Encode("ab c é"), JsonTokenizer.FromGguf(file).Encode("ab c é"));
+
+        file["tokenizer.ggml.model"] = "bert";
+        Assert.Contains("'bert'", Assert.Throws<NotSupportedException>(() => JsonTokenizer.FromGguf(file)).Message);
+        (file["tokenizer.ggml.model"], file["tokenizer.ggml.scores"]) = ("llama", new object[] { 1f });
+        Assert.Contains("scores", Assert.Throws<InvalidDataException>(() => JsonTokenizer.FromGguf(file)).Message);
+    }
+
+    /// <summary>Granite files name the rules "refact". Its tokenizer keeps a space together with a sign such as "①", which counts as a digit, but the rules "smollm" cut there.</summary>
+    [Fact]
+    public void KeepsDigitsTogetherAsPublished() {
+        // The bytes of " ①" as this kind of tokenizer writes them
+        string[] tokens = ["Ġ", "â", "ĳ", "ł", "Ġâ"];
+        Dictionary<string, object> file = new() {
+            ["tokenizer.ggml.model"] = "gpt2", ["tokenizer.ggml.pre"] = "refact", ["tokenizer.ggml.tokens"] = tokens, ["tokenizer.ggml.token_type"] = tokens.Select(_ => (object) 1).ToArray(), ["tokenizer.ggml.merges"] = new object[] { "Ġ â" }
+        };
+        Assert.Equal([4, 2, 3], JsonTokenizer.FromGguf(file).Encode(" ①"));
+        file["tokenizer.ggml.pre"] = "smollm";
+        Assert.Equal([0, 1, 2, 3], JsonTokenizer.FromGguf(file).Encode(" ①"));
+    }
+
     /// <summary>The tokens around a text are read from all three ways to write them down.</summary>
     [Fact]
     public void KnowsTokensAroundText() {

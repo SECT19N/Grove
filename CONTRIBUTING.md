@@ -60,6 +60,7 @@ Most published transformers are the same parts in another combination. A family 
    For ready-made classifiers of the family, name their last layers in `EncoderFamilies.Heads`.
 3. Refuse settings that Grove cannot calculate, with `Refuse` or `Expect` of `ModelSettings`. An error is better than wrong answers.
 4. If a part is missing, add it to `Grove.Nn` as an option whose default changes nothing, so that saved models still load.
+   If llama.cpp can store a language model of the family, describe in `Grove.Generate/GgufFamilies.cs` what its files leave out or change. The rest is shared.
 5. Add a tiny made-up model to `EncoderFamilyTests` or `DecoderFamilyTests`, and compare it with the formulas in `Formulas.cs`. They are written with plain loops, so that both do not share a mistake.
 6. If you can, compare a real model with another program. Add the family to the table in `docs/guides/language.md`, and say there what was checked.
 
