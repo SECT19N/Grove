@@ -11,7 +11,7 @@ Thank you for helping with Grove. Bug reports, documentation, tests and code are
 
 ## Building and testing
 
-You need the .NET 11 SDK.
+You need the .NET 10 SDK or a newer one.
 
 ```
 dotnet build Grove.slnx

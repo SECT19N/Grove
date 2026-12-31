@@ -1,6 +1,6 @@
 # Getting started
 
-Grove is not on NuGet yet. You need the .NET 11 SDK and a copy of the code:
+Grove is not on NuGet yet. You need the .NET 10 SDK or a newer one, and a copy of the code:
 
 ```
 git clone https://github.com/SECT19N/Grove.git
