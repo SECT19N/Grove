@@ -282,6 +282,63 @@ public sealed class EncoderFamilyTests : IDisposable {
         double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], 1e-3);
     }
 
+    /// <summary>Nomic and GTE turn queries and keys and have gates, but keep the norms of BERT. GTE has offsets and GELU, and stretches its positions.</summary>
+    [Theory]
+    [InlineData("nomic_bert"), InlineData("gte")]
+    public void TurnedBertsMatchTheFormulas(string type) {
+        Tensor.Seed(19);
+        bool isGte = type is "gte";
+        const double Stretch = 1.5;
+        Add("embeddings.word_embeddings.weight", Vocabulary.Length, Size);
+        if (!isGte) {
+            Add("embeddings.token_type_embeddings.weight", 2, Size);
+        }
+        string first = isGte ? "embeddings.LayerNorm" : "emb_ln";
+        Norm(first);
+        string[] Names(int layer) => [.. (isGte ? new[] { "attention.qkv_proj", "attention.o_proj", "mlp.up_gate_proj", "mlp.down_proj", "attn_ln", "mlp_ln" } : ["attn.Wqkv", "attn.out_proj", "mlp.fc", "mlp.fc2", "norm1", "norm2"]).Select(name => $"encoder.layer{(isGte ? "" : "s")}.{layer}.{name}")];
+        for (int layer = 0; layer < Layers; layer++) {
+            string[] names = Names(layer);
+            AddDense(names[0], 3 * Size, Size, isGte);
+            AddDense(names[1], Size, Size, isGte);
+            AddDense(names[2], 2 * Hidden, Size, false);                // the values that are multiplied, and then the gates
+            AddDense(names[3], Size, Hidden, isGte);
+            Norm(names[4]);
+            Norm(names[5]);
+        }
+        double[][] x = Formulas.Rows(tensors["embeddings.word_embeddings.weight"], SentenceTokens);
+        x = Normed(isGte ? x : Formulas.Add(x, Formulas.Rows(tensors["embeddings.token_type_embeddings.weight"], SentenceTokens.Select(_ => 0))), first);
+        for (int layer = 0; layer < Layers; layer++) {
+            string[] names = Names(layer);
+            double[][] joined = Dense(x, names[0]), both;
+            double[][] Part(double[][] rows, int from, int size) => [.. rows.Select(row => row[from..(from + size)])];
+            x = Normed(Formulas.Add(x, Dense(Formulas.Attend(Part(joined, 0, Size), Part(joined, Size, Size), Part(joined, 2 * Size, Size), Heads, Heads, (_, _, _) => 0, 900, stretch: isGte ? Stretch : 1), names[1])), names[4]);
+            both = Dense(x, names[2]);
+            x = Normed(Formulas.Add(x, Dense(Formulas.Multiply(Part(both, 0, Hidden), Formulas.Map(Part(both, Hidden, Hidden), isGte ? Formulas.Gelu : Formulas.Silu)), names[3])), names[5]);
+        }
+        for (int layer = 0; layer < Layers && !isGte; layer++) {
+            string name = Names(layer)[2];
+            tensors[name + "11.weight"] = tensors[name + ".weight"].Slice(0, 0, Hidden);
+            tensors[name + "12.weight"] = tensors[name + ".weight"].Slice(0, Hidden, 2 * Hidden);
+            tensors.Remove(name + ".weight");
+        }
+        Dictionary<string, object> config = isGte ? new() {
+            ["model_type"] = type, ["hidden_size"] = Size, ["num_attention_heads"] = Heads, ["num_hidden_layers"] = Layers, ["intermediate_size"] = Hidden, ["max_position_embeddings"] = Positions, ["layer_norm_eps"] = 1e-3, ["hidden_act"] = "gelu",
+            ["type_vocab_size"] = 0, ["rope_parameters"] = new { rope_type = "linear", factor = Stretch, rope_theta = 900 }
+        } : new() {
+            ["model_type"] = type, ["n_embd"] = Size, ["n_head"] = Heads, ["n_layer"] = Layers, ["n_inner"] = Hidden, ["n_positions"] = Positions, ["layer_norm_epsilon"] = 1e-3, ["activation_function"] = "swiglu", ["type_vocab_size"] = 2, ["rotary_emb_base"] = 900,
+            ["rotary_scaling_factor"] = null!
+        };
+        config["vocab_size"] = Vocabulary.Length;
+        config["pad_token_id"] = 1;
+        WriteFiles(config, Around);
+        Compare(x);
+        config[isGte ? "rope_parameters" : "qkv_proj_bias"] = isGte ? new { rope_type = "yarn" } : true;
+        WriteFiles(config, Around);
+        Assert.Contains(isGte ? "yarn" : "qkv_proj_bias", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+
+        double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], 1e-3);
+    }
+
     /// <summary>ModernBERT joins several weights in one, and most of its layers see only near tokens and turn them with another base.</summary>
     [Theory]
     [InlineData(false), InlineData(true)]

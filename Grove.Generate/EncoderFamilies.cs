@@ -30,7 +30,7 @@ internal static class EncoderFamilies {
     public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
         DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
         ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5,
-        ["deberta-v2"] = Deberta
+        ["deberta-v2"] = Deberta, ["nomic_bert"] = Nomic, ["gte"] = Gte
     };
 
     /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
@@ -173,6 +173,44 @@ internal static class EncoderFamilies {
             ])
         };
     }
+
+    /// <summary>BERT with rotary positions and gated blocks, and without offsets.</summary>
+    static EncoderPlan Nomic(ModelSettings settings) {
+        settings.Expect("activation_function", "the activation", "swiglu");
+        foreach (string setting in new[] { "prenorm", "causal", "parallel_block", "qkv_proj_bias", "mlp_fc1_bias", "mlp_fc2_bias", "use_rms_norm" }) {
+            settings.Refuse(settings.IsTrue(setting), $"another kind of layer ({setting})");
+        }
+        settings.Refuse(settings.Real("rotary_emb_fraction") is not (null or 1), "rotary positions for a part of each head (rotary_emb_fraction)");
+        settings.Refuse(settings.Has("rotary_scaling_factor"), "stretched rotary positions (rotary_scaling_factor)");
+        return new EncoderPlan(settings.Number("vocab_size"), Turned(settings) with {
+            Features = settings.Number("n_embd"), Heads = settings.Number("n_head"), Layers = settings.Number("n_layer"), HiddenSize = settings.Number("n_inner"), MaxLength = settings.Whole("max_trained_positions") ?? settings.Number("n_positions"),
+            Dropout = settings.Real("resid_pdrop") ?? 0, NormEpsilon = settings.Real("layer_norm_epsilon") ?? 1e-12f, AttentionBias = false, RotaryBase = ModelSettings.Real(settings.Part("rope_parameters"), "rope_theta") ?? settings.Real("rotary_emb_base") ?? 10000
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("^emb_ln\\.", "embeddings.LayerNorm."), ("^encoder\\.layers\\.", "encoder.layer."), ("\\.norm1\\.", ".attention.output.LayerNorm."), ("\\.norm2\\.", ".output.LayerNorm."), ("\\.attn\\.out_proj\\.weight$", ".attention.outputWeights"),
+            ("\\.mlp\\.fc12\\.weight$", ".feedForward.inputWeights"), ("\\.mlp\\.fc11\\.weight$", ".feedForward.gateWeights"), ("\\.mlp\\.fc2\\.weight$", ".feedForward.outputWeights"), .. BertNames
+        ])) { Prepare = tensors => WeightMap.Split(tensors, "\\.attn\\.Wqkv\\.weight$", ".attention.queryWeights", ".attention.keyWeights", ".attention.valueWeights") };
+    }
+
+    /// <summary>The same as Nomic with GELU and with offsets.</summary>
+    static EncoderPlan Gte(ModelSettings settings) {
+        settings.Expect("hidden_act", "the activation", "gelu");
+        JsonElement rotary = settings.Part("rope_parameters");
+        string kind = rotary.ValueKind is JsonValueKind.Object && rotary.TryGetProperty("rope_type", out JsonElement type) ? type.GetString() ?? "" : "default";
+        settings.Refuse(kind is not ("default" or "linear"), $"rotary positions of the kind '{kind}' (rope_parameters)");
+        return new EncoderPlan(settings.Number("vocab_size"), Turned(settings) with {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
+            Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f, RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? 10000,
+            RotaryScaling = kind is "linear" ? new RotaryScaling(ModelSettings.Real(rotary, "factor") ?? 1) : null, Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.Layer, FeedForwardBias = true }
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("\\.attention\\.o_proj\\.", ".attention.output.dense."), ("\\.attn_ln\\.", ".attention.output.LayerNorm."), ("\\.mlp_ln\\.", ".output.LayerNorm."), ("\\.mlp\\.down_proj\\.weight$", ".feedForward.outputWeights"), ("\\.mlp\\.down_proj\\.bias$", ".feedForward.outputBias"), .. BertNames
+        ])) {
+            Prepare = tensors => WeightMap.Split(WeightMap.Split(tensors, "\\.attention\\.qkv_proj\\.", ".attention.self.query.", ".attention.self.key.", ".attention.self.value."), "\\.mlp\\.up_gate_proj\\.weight$", ".feedForward.gateWeights", ".feedForward.inputWeights")
+        };
+    }
+
+    /// <summary>What later relatives of BERT share: the norms stay last, but the positions turn the queries and keys, and the blocks have gates.</summary>
+    static TransformerOptions Turned(ModelSettings settings)
+        => new() { NormsLast = true, Positions = PositionKind.Rotary, Gated = true, Segments = settings.Whole("type_vocab_size") ?? 0, Details = new LayerDetails { Norm = NormKind.Layer } };
 
     /// <summary>Size of the token vectors, or null if it is that of the network.</summary>
     static int? SmallerTokens(ModelSettings settings) => settings.Whole("embedding_size") is int own && own != settings.Number("hidden_size") ? own : null;
