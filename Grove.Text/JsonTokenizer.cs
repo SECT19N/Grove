@@ -40,6 +40,7 @@ public sealed partial class JsonTokenizer : ITokenizer {
     private readonly Dictionary<string, int> ids = [];
     private readonly Dictionary<(int Left, int Right), (int Rank, int Joined)> merges = [];
     private readonly Dictionary<string, int> specialIds = [];
+    private readonly PairPart[]? pairRule;
     private readonly HashSet<int> hidden = [];
     private readonly int[] byteIds;
     private readonly int unknownId;
@@ -106,6 +107,7 @@ public sealed partial class JsonTokenizer : ITokenizer {
         wholeTokens = whole.Count is 0 ? null : new Regex(string.Join('|', whole.OrderByDescending(token => token.Length).Select(Regex.Escape)), RegexOptions.CultureInvariant);
 
         (StartIds, EndIds) = ReadAround(Optional(root, "post_processor"));
+        pairRule = ReadPair(Optional(root, "post_processor"));
 
         int Known(string token) => ids.TryGetValue(token, out int id) ? id : throw new FormatException($"The token '{token}' has no id.");
     }
@@ -252,6 +254,35 @@ public sealed partial class JsonTokenizer : ITokenizer {
 
     /// <inheritdoc/>
     public int SpecialId(string name) => specialIds.TryGetValue(name, out int id) ? id : throw new ArgumentException($"The tokenizer has no special token '{name}'.", nameof(name));
+
+    /// <summary>Whether the file says how to join two texts for models that read both together.</summary>
+    public bool CanPair => pairRule is not null;
+
+    /// <summary>Joins two texts, such as a question and an answer, with the special tokens that the file names for this.</summary>
+    /// <param name="first">The first text.</param>
+    /// <param name="second">The second text.</param>
+    /// <param name="maxLength">Most tokens for both together, or null for all. The longer text loses its end first.</param>
+    /// <returns>The tokens, and for each of them the kind of its text, which is 0 or 1.</returns>
+    /// <exception cref="NotSupportedException">The file does not say how to join texts.</exception>
+    public (int[] Tokens, int[] Segments) EncodePair(string first, string second, int? maxLength = null) {
+        if (pairRule is null) {
+            throw new NotSupportedException("The tokenizer does not say how to join two texts.");
+        }
+        int[][] texts = [Encode(first), Encode(second)];
+        if (maxLength is int most) {
+            int room = most - pairRule.Sum(part => part.Tokens.Length);
+            if (room < 2) {
+                throw new ArgumentOutOfRangeException(nameof(maxLength), $"{most} tokens leave no room for two texts.");
+            }
+            int shorter = texts[0].Length <= texts[1].Length ? 0 : 1, kept = Math.Min(texts[shorter].Length, room / 2);
+            if (texts[0].Length + texts[1].Length > room) {
+                texts[shorter] = texts[shorter][..kept];
+                texts[1 - shorter] = texts[1 - shorter][..(room - kept)];
+            }
+        }
+        (int Token, int Segment)[] joined = [.. pairRule.SelectMany(part => (part.Text is int text ? texts[text] : part.Tokens).Select(token => (token, part.Segment)))];
+        return ([.. joined.Select(entry => entry.Token)], [.. joined.Select(entry => entry.Segment)]);
+    }
 
     /// <summary>Whether there is a special token with this name.</summary>
     /// <param name="name">Name of the token, such as "&lt;|im_start|&gt;".</param>
@@ -420,6 +451,31 @@ public sealed partial class JsonTokenizer : ITokenizer {
         }
         return ([.. start], [.. end]);
     }
+
+    /// <summary>Reads how two texts are joined, or null if the file does not say it.</summary>
+    private static PairPart[]? ReadPair(JsonElement step) {
+        switch (TypeOf(step)) {
+            case "Sequence":
+                return step.GetProperty("processors").EnumerateArray().Select(ReadPair).FirstOrDefault(rule => rule is not null);
+            case "BertProcessing" or "RobertaProcessing":
+                PairPart start = new([step.GetProperty("cls")[1].GetInt32()], null, 0);
+                int[] end = [step.GetProperty("sep")[1].GetInt32()];
+                return TypeOf(step) is "BertProcessing" ? [start, new([], 0, 0), new(end, null, 0), new([], 1, 1), new(end, null, 1)] : [start, new([], 0, 0), new([.. end, .. end], null, 0), new([], 1, 0), new(end, null, 0)];
+            case "TemplateProcessing" when Optional(step, "pair").ValueKind is JsonValueKind.Array:
+                PairPart[] rule = [.. step.GetProperty("pair").EnumerateArray().Select(part => part.TryGetProperty("SpecialToken", out JsonElement token)
+                    ? new PairPart([.. step.GetProperty("special_tokens").GetProperty(token.GetProperty("id").GetString()!).GetProperty("ids").EnumerateArray().Select(id => id.GetInt32())], null, token.GetProperty("type_id").GetInt32())
+                    : new PairPart([], part.GetProperty("Sequence").GetProperty("id").GetString() is "A" ? 0 : 1, part.GetProperty("Sequence").GetProperty("type_id").GetInt32()))];
+                return rule.Count(part => part.Text is 0) is 1 && rule.Count(part => part.Text is 1) is 1 ? rule : null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>One piece of two joined texts: fixed tokens, or one of the texts.</summary>
+    /// <param name="Tokens">Fixed tokens. Empty for a text.</param>
+    /// <param name="Text">0 for the first text, 1 for the second, or null for fixed tokens.</param>
+    /// <param name="Segment">Kind of text that the model is told.</param>
+    private sealed record PairPart(int[] Tokens, int? Text, int Segment);
 
     private static string TypeOf(JsonElement element) => element.ValueKind is JsonValueKind.Object ? element.GetProperty("type").GetString() ?? "" : "";
 

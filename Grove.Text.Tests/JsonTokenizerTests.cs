@@ -240,4 +240,37 @@ public class JsonTokenizerTests {
 
         static string Around(JsonTokenizer tokenizer) => $"{string.Join(',', tokenizer.StartIds)} / {string.Join(',', tokenizer.EndIds)}";
     }
+
+    /// <summary>Two texts are joined as the file says. If they are too long, the longer one loses its end first.</summary>
+    [Fact]
+    public void JoinsTwoTexts() {
+        static JsonTokenizer With(object? around) => Load(new {
+            added_tokens = new[] { new { id = 0, content = "<s>", special = true }, new { id = 1, content = "</s>", special = true } }, pre_tokenizer = new { type = "ByteLevel", add_prefix_space = false }, post_processor = around,
+            model = new { type = "BPE", vocab = new Dictionary<string, int> { ["a"] = 2, ["b"] = 3, ["c"] = 4 }, merges = Array.Empty<string>() }
+        });
+        object[] end = ["</s>", 1], start = ["<s>", 0];
+        JsonTokenizer roberta = With(new { type = "RobertaProcessing", sep = end, cls = start }), bert = With(new { type = "BertProcessing", sep = end, cls = start });
+        Assert.Equal("0 2 3 1 1 4 1 / 0 0 0 0 0 0 0", Joined(roberta, "ab", "c"));
+        Assert.Equal("0 2 3 1 4 1 / 0 0 0 0 1 1", Joined(bert, "ab", "c"));
+        static object Token(string id, int kind) => new { SpecialToken = new { id, type_id = kind } };
+        static object Text(string id, int kind) => new { Sequence = new { id, type_id = kind } };
+        object template = new { type = "TemplateProcessing", single = new[] { Text("A", 0) }, pair = new[] { Text("A", 0), Token("</s>", 0), Text("B", 1) }, special_tokens = new Dictionary<string, object> { ["</s>"] = new { ids = new[] { 1 } } } };
+        JsonTokenizer other = With(new { type = "Sequence", processors = new[] { new { type = "ByteLevel" }, template } });
+        Assert.Equal("2 3 1 4 / 0 0 0 1", Joined(other, "ab", "c"));
+
+        Assert.Equal("2 3 2 1 4 4 4 / 0 0 0 0 1 1 1", Joined(other, "aba", "ccc", 7));
+        Assert.Equal("2 3 1 4 4 4 / 0 0 0 1 1 1", Joined(other, "ab", "ccccc", 6));
+        Assert.Equal("2 3 1 4 4 4 / 0 0 0 1 1 1", Joined(other, "abab", "cccccc", 6));
+        Assert.Equal("2 3 2 1 4 / 0 0 0 0 1", Joined(other, "abab", "c", 5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => other.EncodePair("a", "b", 2));
+
+        JsonTokenizer none = With(null);
+        Assert.True(bert.CanPair && !none.CanPair);
+        Assert.Throws<NotSupportedException>(() => none.EncodePair("a", "b"));
+
+        static string Joined(JsonTokenizer tokenizer, string first, string second, int? maxLength = null) {
+            (int[] tokens, int[] segments) = tokenizer.EncodePair(first, second, maxLength);
+            return $"{string.Join(' ', tokens)} / {string.Join(' ', segments)}";
+        }
+    }
 }

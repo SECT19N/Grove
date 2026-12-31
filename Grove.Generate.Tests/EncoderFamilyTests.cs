@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Grove.IO;
 using Grove.Models;
 
@@ -98,6 +99,9 @@ public sealed class EncoderFamilyTests : IDisposable {
         // The other text is longer, so there is padding too.
         Tensor found = encoder.Embed([Text, Text + " the rain rain rain"]).Slice(0, 0, 1);
         Check.Close([.. mean.Select(value => (float) (value / length))], found, 1e-4);
+        if (type is not "mpnet") {
+            CompareClasses(x);
+        }
 
         double[][] Dense(double[][] rows, string name) => Formulas.Dense(rows, tensors[name + ".weight"], tensors[name + ".bias"]);
         double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], epsilon);
@@ -120,6 +124,36 @@ public sealed class EncoderFamilyTests : IDisposable {
         TextEncoder encoder = TextEncoder.Load(folder);
         Check.Close([.. mean.Select(value => (float) (value / length))], encoder.Embed([Sentence, Sentence + longer]).Slice(0, 0, 1), 1e-4);
         return encoder;
+    }
+
+    /// <summary>Adds the last layers of a classifier to the files, and compares its chances with the formulas.</summary>
+    /// <param name="vectors">Expected vector of each token of the sentence.</param>
+    /// <param name="isMean">Whether the average is used instead of the first token.</param>
+    private void CompareClasses(double[][] vectors, bool isMean = false) {
+        string path = Path.Combine(folder, "config.json");
+        JsonNode config = JsonNode.Parse(File.ReadAllText(path))!;
+        string type = (string) config["model_type"]!;
+        config["id2label"] = new JsonObject { ["0"] = "no", ["1"] = "yes", ["2"] = "maybe" };
+        if (type is "modernbert") {
+            config["classifier_pooling"] = isMean ? "mean" : "cls";
+        }
+        File.WriteAllText(path, config.ToJsonString());
+        (string dense, Func<double, double> activation, string output) = type switch {
+            "distilbert" => ("pre_classifier", value => Math.Max(0, value), "classifier"), "deberta-v2" => ("pooler.dense", Formulas.Gelu, "classifier"), "modernbert" => ("head.dense", Formulas.Gelu, "classifier"),
+            "electra" => ("classifier.dense", Formulas.Gelu, "classifier.out_proj"), _ => ("classifier.dense", (Func<double, double>) Math.Tanh, "classifier.out_proj")
+        };
+        AddDense(dense, Size, Size, hasBias: type is not "modernbert");
+        AddDense(output, 3, Size);
+        double[][] row = Formulas.Map(Dense([isMean ? [.. Enumerable.Range(0, Size).Select(i => vectors.Average(vector => vector[i]))] : vectors[0]], dense), activation);
+        if (type is "modernbert") {
+            Norm("head.norm", hasShift: false);
+            row = Formulas.LayerNorm(row, tensors["head.norm.weight"], null, 1e-3);
+        }
+        Safetensors.Save(Path.Combine(folder, "model.safetensors"), tensors);
+        double[] powers = [.. Dense(row, output)[0].Select(Math.Exp)];
+        TextScorer scorer = TextScorer.Load(folder);
+        Assert.Equal(["no", "yes", "maybe"], scorer.Labels);
+        Check.Close([.. powers.Select(power => (float) (power / powers.Sum()))], scorer.Classify([Sentence, Sentence + " the rain rain"]).Slice(0, 0, 1), 1e-4);
     }
 
     private double[][] Dense(double[][] rows, string name) => Formulas.Dense(rows, tensors[name + ".weight"], tensors.GetValueOrDefault(name + ".bias"));
@@ -174,6 +208,9 @@ public sealed class EncoderFamilyTests : IDisposable {
             x = Normed(Formulas.Add(x, Dense(Formulas.Map(Dense(x, names[4]), isAlbert ? Formulas.GeluTanh : Formulas.Gelu), names[5])), names[7]);
         }
         Assert.Equal(SentenceTokens, Compare(x).Encode(Sentence));
+        if (!isAlbert) {
+            CompareClasses(x);
+        }
 
         config["inner_group_num"] = 2;
         config["embedding_size"] = Size;
@@ -270,6 +307,7 @@ public sealed class EncoderFamilyTests : IDisposable {
             x = Normed(Formulas.Add(x, Dense(Formulas.Map(Dense(x, names[4]), Formulas.Gelu), names[5])), names[7]);
         }
         Compare(x);
+        CompareClasses(x);
 
         config["pos_att_type"] = new[] { "p2c", "c2p" };
         WriteFiles(config, Around);
@@ -391,6 +429,7 @@ public sealed class EncoderFamilyTests : IDisposable {
         double[] mean = [.. Enumerable.Range(0, Size).Select(i => x.Average(row => row[i]))];
         double length = Math.Sqrt(mean.Sum(value => value * value));
         Check.Close([.. mean.Select(value => (float) (value / length))], encoder.Embed([Text, Text + " the rain rain rain"]).Slice(0, 0, 1), 1e-4);
+        CompareClasses(x, isMean: isNewer);
 
         double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], null, 1e-3);
     }

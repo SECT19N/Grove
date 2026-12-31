@@ -97,7 +97,7 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
   | ModernBERT | `modernbert` | modernbert-embed-base: the same direction to five digits, compared with a 16-bit file |
   | RoBERTa, DistilBERT | `roberta`, `distilbert` | all-distilroberta-v1 and multi-qa-distilbert-cos-v1: similar (0.98 to 0.99 of 1), but only compared with coarse 8-bit files |
   | BERT with many languages | `bert` | multilingual-e5-small: the same tokens as the official library. Its vectors were not compared, but it finds the right sentence across languages |
-  | XLM-RoBERTa, such as BGE-M3 | `xlm-roberta` | no weights. The tokenizer gives the same tokens as the official library |
+  | XLM-RoBERTa, such as BGE-M3 | `xlm-roberta` | bge-reranker-base, [see below](#questions-and-texts-read-together): the same scores to four digits. The tokenizer gives the same tokens as the official library |
 
   | ELECTRA | `electra` | electra-small-discriminator: the same to five digits. The original has no safetensors file, so the weights came from a published ONNX file |
   | ALBERT | `albert` | paraphrase-albert-small-v2: the vector of each token differs by at most 0.0001, with values up to 8 |
@@ -117,6 +117,32 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
 - Qwen3-Embedding-0.6B as `Int8` takes 600 MB, and needed 6.2 GB for a moment while loading. Its similarities then differed by up to 0.04 in a few examples.
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
 - The sample `similar` searches in ten sentences, or in the lines of your own file.
+
+## Questions and texts read together
+
+A `TextEncoder` turns each text into a vector without knowing the question. `TextScorer` loads published models that read a question and a text together, called rerankers or cross-encoders. This is more exact, but it takes one run of the network per text and question. So let the encoder find some texts, and sort only these:
+
+```csharp
+string[] found = ["The trains are late again because of the snow.", "He broke his leg while skiing."];     // for example the best 20 finds of a TextEncoder
+TextScorer scorer = TextScorer.Load("ms-marco-MiniLM-L6-v2");
+float[] scores = scorer.Score("public transport in winter", found);                                       // higher for the first
+```
+
+It also loads ready-made classifiers, for single texts or for pairs. `Labels` holds the names of their classes:
+
+```csharp
+TextScorer scorer = TextScorer.Load("nli-deberta-v3-small");                                              // does the second text follow from the first?
+float[] chances = scorer.Classify(["A man is eating pizza."], ["A man eats something."]).ToArray();
+string best = scorer.Labels[chances.IndexOf(chances.Max())];                                              // entailment
+```
+
+- Models of the types `bert`, `roberta`, `xlm-roberta`, `electra`, `distilbert`, `deberta-v2` and `modernbert` are supported. Their last layers are checked against a second calculation written by hand.
+- Checked with ONNX Runtime, also with 512 tokens: the scores of ms-marco-MiniLM-L6-v2, ms-marco-electra-base and bge-reranker-base differ by at most 0.00003, and the chances of nli-deberta-v3-small are the same to six digits. RoBERTa, DistilBERT and ModernBERT were not compared with a real classifier.
+- The scores of a reranker have no fixed limits. Only their order counts, and it says nothing if no text fits. Some programs squeeze them between 0 and 1 (`1 / (1 + e^-score)`), which keeps the order.
+- If both texts are too long together, the longer one loses its end first.
+- Rerankers that are made from language models, such as Qwen3-Reranker, do not work.
+- For classes of your own, train a `TextClassifier` as above.
+- The sample `similar` does both steps with `sort` as an argument.
 
 ## Pictures and texts together
 
