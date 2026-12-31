@@ -21,7 +21,7 @@ public sealed class OnnxModel : MultiModule {
     private readonly Dictionary<string, OnnxValue> fixedValues = [];
     private readonly Dictionary<string, Parameter> weights = [];
     private readonly Dictionary<string, Buffer> averages = [];
-    private readonly Dictionary<string, OnnxKind> inputKinds;
+    private readonly Dictionary<string, (OnnxKind Kind, int Type)> inputKinds;
     private readonly string[] outputNames;
     private readonly string[][] finished;
 
@@ -43,20 +43,25 @@ public sealed class OnnxModel : MultiModule {
         }
         // The averages of batch norm are not learned by gradients.
         HashSet<string> averageNames = [.. file.Steps.Where(step => step.Kind is "BatchNormalization").SelectMany(step => step.Inputs[3..5])];
+        // Neither are the steps between rounded numbers.
+        HashSet<string> scaleNames = [.. file.Steps.Where(step => step.Kind is "QuantizeLinear" or "DequantizeLinear").Select(step => step.Inputs[1])];
         foreach (OnnxConstant constant in file.Constants) {
             if (constant.Reals is not float[] reals) {
-                fixedValues[constant.Name] = new OnnxValue(constant.Wholes!, constant.Shape, constant.Kind);
+                fixedValues[constant.Name] = constant.ToValue();
             } else if (averageNames.Contains(constant.Name)) {
                 averages[constant.Name] = AddBuffer(constant.Name, Tensor.FromArray(reals, constant.Shape));
-            } else if (reals.Length > 1) {
+            } else if (reals.Length > 1 && !scaleNames.Contains(constant.Name)) {
                 weights[constant.Name] = AddParameter(constant.Name, Tensor.FromArray(reals, constant.Shape));
             } else {
                 fixedValues[constant.Name] = new OnnxValue(Tensor.FromArray(reals, constant.Shape));         // single numbers belong to the calculation, such as the 0.5 in GELU
             }
         }
+        foreach (OnnxValue value in fixedValues.Values) {
+            value.IsFixed = true;
+        }
         Inputs = [.. file.Inputs.Select(Describe)];
         Outputs = [.. file.Outputs.Select(Describe)];
-        inputKinds = file.Inputs.ToDictionary(input => input.Name, input => input.Kind);
+        inputKinds = file.Inputs.ToDictionary(input => input.Name, input => (input.Kind, input.Type));
         outputNames = [.. file.Outputs.Select(output => output.Name)];
         finished = FindFinished();
         SetTraining(false);
@@ -92,8 +97,8 @@ public sealed class OnnxModel : MultiModule {
             throw new ArgumentException($"The network has no input '{unknown}'. It has: {string.Join(", ", inputKinds.Keys)}.", nameof(inputs));
         }
         Dictionary<string, OnnxValue> values = new(fixedValues);
-        foreach ((string name, OnnxKind kind) in inputKinds) {
-            values[name] = new OnnxValue(inputs.TryGetValue(name, out Tensor? input) ? input : throw new ArgumentException($"The input '{name}' is missing.", nameof(inputs)), kind);
+        foreach ((string name, (OnnxKind kind, int type)) in inputKinds) {
+            values[name] = new OnnxValue(inputs.TryGetValue(name, out Tensor? input) ? input : throw new ArgumentException($"The input '{name}' is missing.", nameof(inputs)), kind) { Type = type };
         }
         foreach ((string name, Parameter weight) in weights) {
             values[name] = new OnnxValue(weight.Value);

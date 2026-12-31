@@ -12,4 +12,8 @@
     <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Grove.IO.Tests" />
+  </ItemGroup>
+
 </Project>

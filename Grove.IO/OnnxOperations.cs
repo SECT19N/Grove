@@ -34,7 +34,7 @@ static class OnnxOperations {
         ["Not"] = (_, _) => inputs => [inputs[0]!.IsExact ? new OnnxValue(Array.ConvertAll(inputs[0]!.Numbers, value => 1 - value), inputs[0]!.Shape, OnnxKind.Truth) : new OnnxValue(1f - inputs[0]!.Tensor, OnnxKind.Truth)],
         ["Identity"] = (_, _) => inputs => [inputs[0]!],
         ["Dropout"] = (_, _) => inputs => [inputs[0]!, new OnnxValue(Array.ConvertAll(new long[OnnxValue.Count(inputs[0]!.Shape)], _ => 1L), inputs[0]!.Shape, OnnxKind.Truth)],
-        ["Cast"] = (step, _) => CastTo(OnnxReader.KindOf(step.Whole("to", 0))), ["CastLike"] = (_, _) => inputs => CastTo(inputs[1]!.Kind)([inputs[0]]), ["Clip"] = (step, _) => Clip(step),
+        ["Cast"] = (step, _) => CastTo(OnnxReader.KindOf(step.Whole("to", 0)), step.Whole("to", 0)), ["CastLike"] = (_, _) => inputs => CastTo(inputs[1]!.Kind, inputs[1]!.Type)([inputs[0]]), ["Clip"] = (step, _) => Clip(step),
 
         // Number by number, with several inputs
         ["Add"] = Pairs((a, b) => a + b, (a, b) => a + b), ["Sub"] = Pairs((a, b) => a - b, (a, b) => a - b), ["Mul"] = Pairs((a, b) => a * b, (a, b) => a * b), ["Div"] = (_, _) => inputs => [Divide(inputs[0]!, inputs[1]!)],
@@ -85,14 +85,14 @@ static class OnnxOperations {
         // Making and picking values
         ["Constant"] = (step, _) => {
             OnnxValue value = step.Settings.FirstOrDefault() is { Key: not null } setting ? setting.Value switch {
-                OnnxConstant { Reals: float[] reals } own => new OnnxValue(Tensor.FromArray(reals, own.Shape)), OnnxConstant own => new OnnxValue(own.Wholes!, own.Shape, own.Kind), float real => new OnnxValue(Tensor.FromArray([real])),
+                OnnxConstant { Reals: float[] reals } own => new OnnxValue(Tensor.FromArray(reals, own.Shape)), OnnxConstant own => own.ToValue(), float real => new OnnxValue(Tensor.FromArray([real])),
                 long whole => new OnnxValue([whole], []), float[] reals => new OnnxValue(Tensor.FromArray(reals, reals.Length)), long[] wholes => new OnnxValue(wholes, [wholes.Length]), _ => throw new NotSupportedException($"the setting {setting.Key}")
             } : throw new NotSupportedException("no value");
             return _ => [value];
         },
         ["ConstantOfShape"] = (step, _) => inputs => {
             int[] shape = inputs[0]!.Sizes;
-            return [step.Settings.GetValueOrDefault("value") is OnnxConstant { Wholes: long[] whole } own ? new OnnxValue(Array.ConvertAll(new long[OnnxValue.Count(shape)], _ => whole[0]), shape, own.Kind)
+            return [step.Settings.GetValueOrDefault("value") is OnnxConstant { Reals: null } own ? new OnnxValue(Array.ConvertAll(new long[OnnxValue.Count(shape)], _ => own.ToValue().Numbers[0]), shape, own.Kind) { Type = own.Type }
                 : new OnnxValue(Tensor.Full(step.Settings.GetValueOrDefault("value") is OnnxConstant { Reals: float[] real } ? real[0] : 0, shape))];
         },
         ["Range"] = (_, _) => inputs => [Range(inputs[0]!, inputs[1]!, inputs[2]!)],
@@ -162,6 +162,8 @@ static class OnnxOperations {
             Tensor product = Scale(a.MatMul(b), step.Real("alpha", 1));
             return [new OnnxValue(inputs.Length > 2 && inputs[2] is OnnxValue shift ? product + Scale(shift.Tensor, step.Real("beta", 1)) : product)];
         },
+        ["QuantizeLinear"] = (step, _) => OnnxRounding.Quantize(step), ["DequantizeLinear"] = (step, _) => OnnxRounding.Dequantize(step), ["DynamicQuantizeLinear"] = (_, _) => OnnxRounding.QuantizeByRange,
+        ["MatMulInteger"] = (_, _) => OnnxRounding.Multiply, ["ConvInteger"] = (step, _) => OnnxRounding.Convolve(step),
         ["Einsum"] = (step, _) => {
             string pattern = step.Text("equation", "").Replace(" ", "");
             if (pattern.Contains('.')) {
@@ -247,12 +249,12 @@ static class OnnxOperations {
     /// <summary>Dimensions from a setting or, in newer files, from an input. Null if there are none.</summary>
     static int[]? Axes(OnnxStep step, OnnxValue?[] inputs, int input, int rank) => (inputs.Length > input && inputs[input] is OnnxValue given ? given.Sizes : step.Wholes("axes")) is int[] axes ? Array.ConvertAll(axes, axis => Dim(axis, rank)) : null;
 
-    static OnnxOperation CastTo(OnnxKind kind) => inputs => {
+    static OnnxOperation CastTo(OnnxKind kind, int type) => inputs => {
         OnnxValue value = inputs[0]!;
         return [
-            value.Kind == kind ? value
+            value.Kind == kind ? value.As(type)
             : kind is OnnxKind.Truth ? value.IsExact ? new OnnxValue(Array.ConvertAll(value.Numbers, number => number is 0 ? 0L : 1L), value.Shape, kind) : new OnnxValue(1f - value.Tensor.Eq(0), kind)
-            : kind is OnnxKind.Whole ? value.IsExact ? new OnnxValue(value.Numbers, value.Shape, kind) : new OnnxValue(value.Kind is OnnxKind.Truth ? value.Tensor : Whole(value.Tensor), kind)
+            : kind is OnnxKind.Whole ? value.IsExact ? new OnnxValue(value.Numbers, value.Shape, kind) { Type = type } : new OnnxValue(value.Kind is OnnxKind.Truth ? value.Tensor : Whole(value.Tensor), kind) { Type = type }
             : new OnnxValue(value.Tensor)
         ];
     };
@@ -406,7 +408,7 @@ static class OnnxOperations {
     static OnnxValue Gather(OnnxValue value, OnnxValue index, int axis) {
         axis = Dim(axis, value.Rank);
         int[] shape = [.. value.Shape[..axis], .. index.Shape, .. value.Shape[(axis + 1)..]];
-        return index.IsExact ? value.Pick(axis, index.Sizes).Reshape(shape) : new OnnxValue(value.Tensor.IndexSelect(axis, Positive(index, value.Shape[axis]).Reshape(-1)).Reshape(shape), value.Kind);
+        return index.IsExact || value.IsSmall ? value.Pick(axis, index.Sizes, index).Reshape(shape) : new OnnxValue(value.Tensor.IndexSelect(axis, Positive(index, value.Shape[axis]).Reshape(-1)).Reshape(shape), value.Kind);
     }
 
     /// <summary>Turns places with several coordinates into row numbers of the flat value.</summary>
@@ -443,10 +445,10 @@ static class OnnxOperations {
     };
 
     /// <summary>One number for all sides, because Grove's filters move alike in both directions.</summary>
-    static int Alike(OnnxStep step, string setting) => step.Wholes(setting) is not int[] all ? 1 : all.Distinct().Count() is 1 ? all[0] : throw new NotSupportedException($"different {setting} for height and width");
+    public static int Alike(OnnxStep step, string setting) => step.Wholes(setting) is not int[] all ? 1 : all.Distinct().Count() is 1 ? all[0] : throw new NotSupportedException($"different {setting} for height and width");
 
     /// <summary>What to add before and after each side.</summary>
-    static (int Before, int After)[] Sides(OnnxStep step, int[] sizes, int[] kernel, int stride, int dilation, bool roundsUp = false) {
+    public static (int Before, int After)[] Sides(OnnxStep step, int[] sizes, int[] kernel, int stride, int dilation, bool roundsUp = false) {
         string auto = step.Text("auto_pad", "NOTSET");
         int[] pads = step.Wholes("pads") ?? new int[2 * sizes.Length];
         return [.. sizes.Select((size, side) => {
@@ -479,7 +481,7 @@ static class OnnxOperations {
         };
     }
 
-    static void CheckFlat(OnnxStep step) {
+    public static void CheckFlat(OnnxStep step) {
         if ((step.Wholes("kernel_shape") ?? step.Wholes("strides"))?.Length > 2) {
             throw new NotSupportedException("three-dimensional filters");
         }

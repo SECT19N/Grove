@@ -16,7 +16,9 @@ public sealed record OnnxNumbers(int Type, int[] Shape, double[] Numbers) {
 
     /// <summary>The bytes as the format stores them.</summary>
     public byte[] Raw() => Type switch {
-        1 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (float) number).AsSpan()).ToArray(), 7 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (long) number).AsSpan()).ToArray(), _ => Array.ConvertAll(Numbers, number => (byte) number)
+        1 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (float) number).AsSpan()).ToArray(), 7 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (long) number).AsSpan()).ToArray(), 
+        3 => Array.ConvertAll(Numbers, number => (byte) (sbyte) number), 4 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (ushort) number).AsSpan()).ToArray(), 5 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (short) number).AsSpan()).ToArray(),
+        6 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (int) number).AsSpan()).ToArray(), _ => Array.ConvertAll(Numbers, number => (byte) number)
     };
 }
 
