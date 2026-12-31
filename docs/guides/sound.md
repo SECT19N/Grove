@@ -15,7 +15,13 @@ model.Fit(new DataLoader(parts[0], 32, shuffle: true, transform: augment.OnInput
     new DataLoader(parts[1], 64, transform: picture.OnInput()));
 ```
 
-MP3 files can have any sample rate and bit rate. 5 minutes of sound at 44,100 samples per second take less than a second to read on an i5-1135G7. Damaged places become silence or are skipped. Files that change between mono and stereo are refused, and so are the older Layers I and II. Grove writes only WAV (`WavFile.Write`).
+The format is found from the content, not from the name. About MP3 files:
+
+- All usual sample rates and bit rates work. 5 minutes of sound at 44,100 samples per second take less than a second to read on an i5-1135G7.
+- Damaged places become silence or are skipped, and a last frame that was cut off is left out.
+- Encoders add a little silence at both ends. It is cut off if the file says how much in the way of LAME. Otherwise a few hundredths of a second stay, for example in files made by Windows.
+- Files that change their sample rate or between mono and stereo are refused, and so are the older Layers I and II.
+- Grove does not write MP3, only WAV (`WavFile.Write`).
 
 If several people or places are in the recordings, keep all sounds of some of them for validation. Otherwise the result looks better than it is.
 
@@ -51,4 +57,4 @@ string text = model.Transcribe(samples, rate, language: "en");               // 
 - whisper-tiny gets 8.5 % of the words wrong in 109 English recordings of LibriSpeech dev-clean (upper case and punctuation do not count). `Int8` weights change that by 0.1 points. A recording of 47 seconds takes 3 to 4 seconds on an i5-1135G7. Larger Whisper models have the same format but were not tested, and neither were other languages.
 - Long recordings are cut at a quiet moment into pieces of at most 30 seconds. There are no times for the words, and it does not tell speakers apart.
 - With noise instead of speech, the model can make up words. Silent pieces are skipped.
-- The sample `transcribe` takes your own file. For a few fixed words, a small model of your own (sample `speech`) is enough.
+- The sample `transcribe` takes your own WAV, FLAC or MP3 file. For a few fixed words, a small model of your own (sample `speech`) is enough.

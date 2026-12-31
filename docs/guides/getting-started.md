@@ -38,7 +38,7 @@ dotnet run -c Release --project Grove.Samples -- gpt book.txt
 dotnet run -c Release --project Grove.Samples -- chat
 dotnet run -c Release --project Grove.Samples -- chat-finetune
 dotnet run -c Release --project Grove.Samples -- similar "public transport in winter"
-dotnet run -c Release --project Grove.Samples -- transcribe speech.wav
+dotnet run -c Release --project Grove.Samples -- transcribe speech.mp3
 dotnet run -c Release --project Grove.Samples -- forecast
 dotnet run -c Release --project Grove.Samples -- bikes
 dotnet run -c Release --project Grove.Samples -- unusual

@@ -55,6 +55,7 @@ Forecast next = Forecaster.Fit(sales, options, known).Predict(sales, known);
 - The first rows of both tables must belong to the same day. Training needs a row for every day of the series, and `Predict` also one for every day to predict. Further rows are ignored.
 - **Only give what is really known before the day comes.** The measured weather of tomorrow is not. With it, the backtest looks far too good, and the real forecasts are worse.
 - The model has to see enough examples. A kind of day that never occurred in the past cannot be learned.
+- One column of 0 and 1 treats all holidays alike. In the sample `bikes`, Thanksgiving 2012 is still missed by a lot: about 5,000 registered riders were predicted, and 1,470 came.
 
 The sample `bikes` predicts the rented bikes in Washington, D.C., 14 days ahead, for casual and registered riders. It tests the last 182 days of 2012. The mean errors in riders per day:
 

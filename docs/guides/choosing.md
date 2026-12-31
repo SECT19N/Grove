@@ -10,14 +10,15 @@ Start from what you have and what you want to know. Every name links to its page
 | A table without answers | groups of similar rows | <xref:Grove.Models.KMeans>, <xref:Grove.Models.Dbscan> | | |
 | A table without answers | unusual rows | <xref:Grove.Models.IsolationForest> | | |
 | Numbers over time | what comes next | <xref:Grove.Train.Forecaster> | chosen for you | its backtest |
+| Numbers over time, and known holidays or prices | what comes next | <xref:Grove.Train.Forecaster> with a [second table](tables.md#things-known-in-advance) | chosen for you | its backtest |
 | Up to a few thousand photos | one class per photo | <xref:Grove.Models.Pretrained> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | Many small images | one class per image | <xref:Grove.Models.Networks> (`Cnn`, `ResNet`) | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | Photos | several labels per photo | <xref:Grove.Models.Pretrained> | <xref:Grove.Nn.BinaryCrossEntropyLoss> | <xref:Grove.Metrics.BinaryAccuracy> |
 | Photos and masks | a class for every pixel | <xref:Grove.Models.UNet> | <xref:Grove.Nn.PixelOverlapLoss> | <xref:Grove.Metrics.ConfusionMetric> (`MeanIou`) |
 | Photos and boxes | where objects are | <xref:Grove.Models.Detector> | <xref:Grove.Models.DetectionLoss> | <xref:Grove.Metrics.DetectionPrecision> |
 | Photos, but no labels | to sort them by descriptions | <xref:Grove.Models.Siglip> | | |
-| Short sounds | one class per sound | <xref:Grove.Models.Networks> (`AudioCnn`) with <xref:Grove.Data.LogMel> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
-| Recordings of speech | the text | <xref:Grove.Generate.SpeechToText> | | <xref:Grove.Metrics.SpeechMetrics> |
+| Short sounds (WAV, FLAC or MP3) | one class per sound | <xref:Grove.Models.Networks> (`AudioCnn`) with <xref:Grove.Data.LogMel> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
+| Recordings of speech (WAV, FLAC or MP3) | the text | <xref:Grove.Generate.SpeechToText> | | <xref:Grove.Metrics.SpeechMetrics> |
 | Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> | | |
 | A network from another program | to run or train it | <xref:Grove.IO.Onnx> (`Load`) | | |
 | Texts | one class per text | <xref:Grove.Models.TextClassifier> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
