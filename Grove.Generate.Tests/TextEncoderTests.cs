@@ -120,6 +120,22 @@ public sealed class TextEncoderTests : IDisposable {
         Check.Close(vectors.ToArray(), TextEncoder.Load(folder, NumberType.Int8).Embed(texts), 0.1);
     }
 
+    /// <summary>Only the large matrices are packed, and everything else can still be trained.</summary>
+    [Fact]
+    public void PacksWhileLoading() {
+        WriteModel();
+        (string Name, Parameter Value)[] exact = [.. TextEncoder.Load(folder).Network.NamedParameters()], packed = [.. TextEncoder.Load(folder, NumberType.Int8).Network.NamedParameters()];
+        Assert.Equal(exact.Select(weight => weight.Name), packed.Select(weight => weight.Name));
+        Assert.All(packed, weight => Assert.Equal(weight.Value.Packed is null, weight.Value.IsTrainable));
+        Assert.Contains(packed, weight => weight.Value.Packed is not null);
+        foreach (((_, Parameter own), (_, Parameter other)) in packed.Zip(exact)) {
+            Check.Close(other.Value.ToArray(), own.Value, own.Packed is null ? 0 : 0.05);
+        }
+        Dense later = new(3);
+        later.Build(Tensor.Ones(1, 2));
+        Assert.NotEqual(0, later.Parameters().First().Value.Abs().Sum().Item());             // later networks start with random weights again
+    }
+
     /// <summary>The loaded network can be trained further as a classifier.</summary>
     [Fact]
     public void LearnsClasses() {

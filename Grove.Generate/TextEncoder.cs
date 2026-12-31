@@ -94,11 +94,11 @@ public sealed class TextEncoder {
 
     /// <summary>Creates the network of a family and fills it with the published weights.</summary>
     internal static TokenEncoder CreateNetwork(EncoderPlan plan, Dictionary<string, WeightSource> tensors, string folder, NumberType? type) {
-        TokenEncoder network = plan.CreateNetwork();
-        network.Build(Tensor.Arange(2).Reshape(1, 2));                    // two different tokens, because a text of nothing but padding has no meaning
-        if (type is not null) {
-            network.Quantize(name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens" ? type.Value : NumberType.Float32);
-        }
+        TokenEncoder network = Compression.CreateEmpty(type, name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens", () => {
+            TokenEncoder created = plan.CreateNetwork();
+            created.Build(Tensor.Arange(2).Reshape(1, 2));                // two different tokens, because a text of nothing but padding has no meaning
+            return created;
+        });
         WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
         network.SetTraining(false);
         return network;

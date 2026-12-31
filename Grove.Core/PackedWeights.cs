@@ -171,19 +171,29 @@ public sealed class PackedWeights {
         if (shape.Length < 2) {
             throw new ArgumentException("Packed weights have at least two dimensions.", nameof(shape));
         }
+        (int wantedBytes, int wantedScales) = SizesOf(type, shape, outputsLast);
+        if (bytes.Length != wantedBytes || scales.Length != wantedScales) {
+            throw new ArgumentException($"{type} weights shaped [{string.Join(", ", shape)}] need {wantedBytes} bytes and {wantedScales} scales, got {bytes.Length} and {scales.Length}.", nameof(bytes));
+        }
+        return type is NumberType.Int8 ? new PackedWeights(type, shape, outputsLast, null, scales, new Int8Matrix(MemoryMarshal.Cast<byte, sbyte>(bytes), shape, outputsLast))
+            : new PackedWeights(type, shape, outputsLast, bytes, scales);
+    }
+
+    /// <summary>Packed zeros, for weights that are replaced later.</summary>
+    internal static PackedWeights Zeros(NumberType type, int[] shape, bool outputsLast) {
+        (int bytes, int scales) = SizesOf(type, shape, outputsLast);
+        return FromBytes(type, shape, outputsLast, new byte[bytes], new float[scales]);
+    }
+
+    static (int Bytes, int Scales) SizesOf(NumberType type, int[] shape, bool outputsLast) {
         int count = Kernels.Count(shape), rows = shape[0], length = count / Math.Max(1, rows), outputs = outputsLast ? shape[^1] : rows;
-        (int wantedBytes, int wantedScales) = type switch {
+        return type switch {
             NumberType.Float16 or NumberType.BFloat16 => (2 * count, 0),
             NumberType.Int8 => (count, outputs),
             NumberType.Ternary => (rows * ((length + 3) / 4), outputs),
             NumberType.Int4 or NumberType.Nf4 => (rows * ((length + 1) / 2), rows * ((length + BlockOf(type) - 1) / BlockOf(type))),
             _ => throw new ArgumentException($"{type} is not a packed type.", nameof(type))
         };
-        if (bytes.Length != wantedBytes || scales.Length != wantedScales) {
-            throw new ArgumentException($"{type} weights shaped [{string.Join(", ", shape)}] need {wantedBytes} bytes and {wantedScales} scales, got {bytes.Length} and {scales.Length}.", nameof(bytes));
-        }
-        return type is NumberType.Int8 ? new PackedWeights(type, shape, outputsLast, null, scales, new Int8Matrix(MemoryMarshal.Cast<byte, sbyte>(bytes), shape, outputsLast))
-            : new PackedWeights(type, shape, outputsLast, bytes, scales);
     }
 
     /// <summary>The stored numbers row by row, without the scales.</summary>

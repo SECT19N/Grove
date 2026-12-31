@@ -11,6 +11,25 @@ namespace Grove.Generate.Tests;
 public sealed class LanguageModelTests : IDisposable {
     private readonly string folder = Directory.CreateTempSubdirectory("grove").FullName;
 
+    /// <summary>Packing while the network is created gives the same as packing the finished one, and the same parts can be trained.</summary>
+    [Theory]
+    [InlineData(NumberType.Float16), InlineData(NumberType.BFloat16), InlineData(NumberType.Int8), InlineData(NumberType.Int4), InlineData(NumberType.Nf4), InlineData(NumberType.Ternary)]
+    public void PacksWhileLoading(NumberType type) {
+        WriteModel("qwen3", tied: false);
+        Gpt early = LanguageModel.Load(folder, type).Network, late = LanguageModel.Load(folder).Network;
+        late.Quantize(type);
+        (string Name, Parameter Value)[] weights = [.. late.NamedParameters()];
+        foreach (((string name, Parameter own), (string otherName, Parameter other)) in early.NamedParameters().Zip(weights)) {
+            Assert.Equal(otherName, name);
+            Assert.Equal(other.Packed?.Type, own.Packed?.Type);
+            Assert.Equal(other.IsTrainable, own.IsTrainable);
+            Assert.Equal(other.Value.ToArray(), own.Value.ToArray());
+        }
+        Assert.Contains(weights, weight => weight.Value.IsTrainable);
+        Tensor input = Tensor.Arange(9).Reshape(1, 9);
+        Assert.Equal(late.Forward(input).ToArray(), early.Forward(input).ToArray());
+    }
+
     /// <inheritdoc/>
     public void Dispose() => Directory.Delete(folder, recursive: true);
 

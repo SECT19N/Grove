@@ -42,10 +42,7 @@ public sealed partial class LanguageModel {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = Read(configPath);
         DecoderPlan plan = ReadPlan(config.RootElement, configPath);
-        Gpt network = plan.CreateNetwork();
-        // Weights are created only to be replaced. One token is enough for that. They are packed first, so the real ones are packed one by one as they arrive.
-        network.Build(Tensor.Zeros(1, 1));
-        Pack(network, type);
+        Gpt network = CreateNetwork(plan, type);
         Dictionary<string, WeightSource> tensors = Tensors(folder);
         WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
         JsonTokenizer tokenizer = JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json"));
@@ -69,20 +66,19 @@ public sealed partial class LanguageModel {
         }
         using JsonDocument config = JsonDocument.Parse(GgufFamilies.Config(settings, family, path).ToJsonString());
         DecoderPlan plan = ReadPlan(config.RootElement, path);
-        Gpt network = plan.CreateNetwork();
-        network.Build(Tensor.Zeros(1, 1));
-        Pack(network, type);
+        Gpt network = CreateNetwork(plan, type);
         Dictionary<string, WeightSource> tensors = GgufFamilies.Weights(settings, family);
         WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, path, outputsFirst: true);
         return Create(network, JsonTokenizer.FromGguf(file.Metadata), file.Metadata.GetValueOrDefault("tokenizer.chat_template") as string,
                       new[] { "eos", "eot" }.Select(name => file.Metadata.GetValueOrDefault($"tokenizer.ggml.{name}_token_id")).OfType<object>().Select(Convert.ToInt32));
     }
 
-    static void Pack(Gpt network, NumberType? type) {
-        if (type is not null) {
-            network.Quantize(name => name.EndsWith(".scale", StringComparison.Ordinal) || name.EndsWith("Bias", StringComparison.Ordinal) ? NumberType.Float32 : type.Value);
-        }
-    }
+    /// <summary>Weights are created only to be replaced. One token is enough for that. They are packed at once, and so are the real ones as they arrive.</summary>
+    static Gpt CreateNetwork(DecoderPlan plan, NumberType? type) => Compression.CreateEmpty(type, name => !name.EndsWith(".scale", StringComparison.Ordinal) && !name.EndsWith("Bias", StringComparison.Ordinal), () => {
+        Gpt network = plan.CreateNetwork();
+        network.Build(Tensor.Zeros(1, 1));
+        return network;
+    });
 
     static LanguageModel Create(Gpt network, JsonTokenizer tokenizer, string? template, IEnumerable<int> stops) {
         ChatFormat? format = FindFormat(tokenizer, template);
@@ -147,7 +143,7 @@ public sealed partial class LanguageModel {
     internal static Dictionary<string, WeightSource> Tensors(string folder) {
         string single = Path.Combine(folder, "model.safetensors"), index = single + ".index.json";
         if (!File.Exists(index)) {
-            return Stored(single);
+            return Safetensors.Sources(single);
         }
         using JsonDocument parts = Read(index);
         Dictionary<string, WeightSource> all = [];
@@ -155,14 +151,11 @@ public sealed partial class LanguageModel {
             if (part != Path.GetFileName(part)) {
                 throw new InvalidDataException($"{index} names a file outside its folder: {part}.");
             }
-            foreach ((string name, WeightSource value) in Stored(Path.Combine(folder, part))) {
+            foreach ((string name, WeightSource value) in Safetensors.Sources(Path.Combine(folder, part))) {
                 all[name] = value;
             }
         }
         return all;
-
-        // Published files mostly hold numbers of 16 bits. They stay that way until each weight has its turn.
-        static Dictionary<string, WeightSource> Stored(string path) => Safetensors.LoadStored(path).Tensors.ToDictionary(entry => entry.Key, entry => new WeightSource(entry.Value.Shape, entry.Value.ToTensor));
     }
 
     static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {

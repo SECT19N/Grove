@@ -52,6 +52,26 @@ public sealed class CheckpointTests : IDisposable {
         Assert.Equal([-7f], tensors["i"].ToArray());
     }
 
+    /// <summary>Names and shapes come from the start of the file. The numbers follow later, and only those that are asked for.</summary>
+    [Fact]
+    public void SafetensorsOneByOne() {
+        Dictionary<string, Tensor> tensors = new() { ["a"] = Tensor.Randn(3, 4), ["b"] = Tensor.Randn(5), ["empty"] = Tensor.Zeros(0, 5) };
+        Safetensors.Save(At("a"), tensors, new Dictionary<string, string> { ["note"] = "x" });
+        Dictionary<string, WeightSource> sources = Safetensors.Sources(At("a"));
+        Assert.Equal(tensors.Keys.Order(), sources.Keys.Order());
+        foreach ((string name, Tensor tensor) in tensors) {
+            Assert.Equal(tensor.Shape, sources[name].Shape);
+            Assert.Equal(tensor.ToArray(), sources[name].Read().ToArray());
+            Assert.Equal(tensor.ToArray(), sources[name].Read().ToArray());             // as often as needed
+        }
+        byte[] file = File.ReadAllBytes(At("a"));
+        File.WriteAllBytes(At("a"), file[..^8]);
+        Assert.Contains("a is not", Assert.Throws<InvalidDataException>(() => sources["b"].Read()).Message);
+        Assert.Throws<InvalidDataException>(() => Safetensors.Sources(At("a")));
+        File.Delete(At("a"));                                                           // no reader keeps the file open
+        Assert.Throws<FileNotFoundException>(() => sources["a"].Read());
+    }
+
     /// <summary>Damaged files give a clear error.</summary>
     [Fact]
     public void DamagedFiles() {

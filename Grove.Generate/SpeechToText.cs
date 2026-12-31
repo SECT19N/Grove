@@ -72,11 +72,11 @@ public sealed class SpeechToText {
         model.Refuse(model.IsTrue("scale_embedding"), "scaled token vectors (scale_embedding)");
         model.Check();
         int bands = Number("num_mel_bins"), vocabularySize = Number("vocab_size");
-        Whisper network = new(vocabularySize, Part("encoder", Number("max_source_positions")), Part("decoder", Number("max_target_positions")));
-        network.Build(Tensor.Zeros(1, bands, 4));
-        if (type is not null) {
-            network.Quantize(weight => weight.EndsWith("Weights", StringComparison.Ordinal) || weight.Contains(".feedForward.") && weight.EndsWith(".weights", StringComparison.Ordinal) || weight is "tokens" ? type.Value : NumberType.Float32);
-        }
+        Whisper network = Compression.CreateEmpty(type, weight => weight.EndsWith("Weights", StringComparison.Ordinal) || weight.Contains(".feedForward.") && weight.EndsWith(".weights", StringComparison.Ordinal) || weight is "tokens", () => {
+            Whisper created = new(vocabularySize, Part("encoder", Number("max_source_positions")), Part("decoder", Number("max_target_positions")));
+            created.Build(Tensor.Zeros(1, bands, 4));
+            return created;
+        });
         Dictionary<string, WeightSource> tensors = LanguageModel.Tensors(folder);
         foreach (string key in tensors.Keys.Where(key => key.EndsWith(".k_proj.weight", StringComparison.Ordinal)).ToArray()) {
             int size = tensors[key].Shape[0];
