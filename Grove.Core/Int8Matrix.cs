@@ -170,10 +170,10 @@ sealed class Int8Matrix {
             return output;
         }
         // Zeros around the image, so that no window has to check for the edge.
-        int paddedHeight = Math.Max(window.Height + window.Top, (window.OutputHeight - 1) * window.Stride + window.Dilation * (window.KernelHeight - 1) + 1);
-        int paddedWidth = Math.Max(window.Width + window.Left, (window.OutputWidth - 1) * window.Stride + window.Dilation * (window.KernelWidth - 1) + 1);
+        int paddedHeight = Math.Max(window.Height + window.Top, (window.OutputHeight - 1) * window.Stride.Height + window.Dilation.Height * (window.KernelHeight - 1) + 1);
+        int paddedWidth = Math.Max(window.Width + window.Left, (window.OutputWidth - 1) * window.Stride.Width + window.Dilation.Width * (window.KernelWidth - 1) + 1);
         int width = quads * Quad;
-        bool isDense = window.Dilation is 1;
+        bool isDense = window.Dilation.Width is 1;
         // Many images: one thread per image. Few images: all threads work on each.
         bool together = batch >= Environment.ProcessorCount;
         if (together) {
@@ -219,16 +219,16 @@ sealed class Int8Matrix {
                 for (int first = start * Quad; first < Math.Min(end * Quad, positions); first += Quad) {
                     int count = Math.Min(Quad, positions - first);
                     for (int i = 0; i < count; i++) {
-                        int top = (first + i) / window.OutputWidth * window.Stride, left = (first + i) % window.OutputWidth * window.Stride, target = i * width;
+                        int top = (first + i) / window.OutputWidth * window.Stride.Height, left = (first + i) % window.OutputWidth * window.Stride.Width, target = i * width;
                         for (int row = 0; row < window.KernelHeight; row++) {
-                            int source = ((top + row * window.Dilation) * paddedWidth + left) * channels;
+                            int source = ((top + row * window.Dilation.Height) * paddedWidth + left) * channels;
                             if (isDense) {
                                 pixels.AsSpan(source, window.KernelWidth * channels).CopyTo(windows.AsSpan(target));
                                 target += window.KernelWidth * channels;
                                 continue;
                             }
                             for (int column = 0; column < window.KernelWidth; column++, target += channels) {
-                                pixels.AsSpan(source + column * window.Dilation * channels, channels).CopyTo(windows.AsSpan(target));
+                                pixels.AsSpan(source + column * window.Dilation.Width * channels, channels).CopyTo(windows.AsSpan(target));
                             }
                         }
                     }

@@ -377,31 +377,31 @@ public sealed unsafe class OpenCl : Device {
         public int Blocks => (Shape.Filters + 15) / 16;
 
         public static Plan? Of(WindowShape shape) {
-            int span = shape.Dilation * (shape.KernelWidth - 1);
-            int positions = span > 15 ? 0 : Math.Min(8, (15 - span) / shape.Stride + 1), together = Math.Clamp(12 / shape.KernelWidth, 1, 8);
-            if (positions is 0 || shape.Groups is not 1 || shape.OutputHeight is 0 || shape.OutputWidth is 0 || shape.Terms is 0) {
+            int stride = shape.Stride.Width, dilation = shape.Dilation.Width, span = dilation * (shape.KernelWidth - 1);
+            int positions = span > 15 ? 0 : Math.Min(8, (15 - span) / stride + 1), together = Math.Clamp(12 / shape.KernelWidth, 1, 8);
+            if (!shape.IsEven || positions is 0 || shape.Groups is not 1 || shape.OutputHeight is 0 || shape.OutputWidth is 0 || shape.Terms is 0) {
                 return null;
             }
             int groups = (shape.OutputWidth + positions - 1) / positions;
-            return new Plan(shape, positions, together, (shape.OutputHeight - 1) * shape.Stride + shape.Dilation * (shape.KernelHeight - 1) + 1, (groups - 1) * positions * shape.Stride + 16,
-                            $"-DKH={shape.KernelHeight} -DKW={shape.KernelWidth} -DSTRIDE={shape.Stride} -DDILATION={shape.Dilation} -DPOSITIONS={positions} -DCHANNELS={together}");
+            return new Plan(shape, positions, together, (shape.OutputHeight - 1) * stride + dilation * (shape.KernelHeight - 1) + 1, (groups - 1) * positions * stride + 16,
+                            $"-DKH={shape.KernelHeight} -DKW={shape.KernelWidth} -DSTRIDE={stride} -DDILATION={dilation} -DPOSITIONS={positions} -DCHANNELS={together}");
         }
     }
 
     private Block Framed(Storage images, int batch, Plan plan) {
         WindowShape shape = plan.Shape;
         Block framed = Rent((long) batch * shape.Channels * plan.FrameHeight * plan.FrameWidth);
-        Run("frame", "", (plan.FrameWidth, plan.FrameHeight, batch * shape.Channels), false, On(images), framed, shape.Height, shape.Width, shape.Top, shape.Left, shape.Spacing);
+        Run("frame", "", (plan.FrameWidth, plan.FrameHeight, batch * shape.Channels), false, On(images), framed, shape.Height, shape.Width, shape.Top, shape.Left, shape.Spacing.Width);
         return framed;
     }
 
     /// <summary>One filter per channel, forwards or for one of the two gradients.</summary>
     private Block? ConvolveChannels(string kernel, Storage first, Storage second, int batch, WindowShape shape, long outputLength, (long, long, long) size) {
-        if (shape.Groups != shape.Channels || shape.Channels != shape.Filters || shape.Spacing is not 1 || !Fits(outputLength)) {
+        if (shape.Groups != shape.Channels || shape.Channels != shape.Filters || !shape.IsEven || shape.Spacing != 1 || !Fits(outputLength)) {
             return null;
         }
         Block output = Rent(outputLength);
-        Run(kernel, $"-DKH={shape.KernelHeight} -DKW={shape.KernelWidth} -DSTRIDE={shape.Stride} -DDILATION={shape.Dilation} -DPOSITIONS=1 -DCHANNELS=1", size, false,
+        Run(kernel, $"-DKH={shape.KernelHeight} -DKW={shape.KernelWidth} -DSTRIDE={shape.Stride.Width} -DDILATION={shape.Dilation.Width} -DPOSITIONS=1 -DCHANNELS=1", size, false,
             On(first), On(second), output, shape.Channels, shape.Height, shape.Width, shape.OutputHeight, shape.OutputWidth, shape.Top, shape.Left, batch);
         return output;
     }
@@ -425,9 +425,10 @@ public sealed unsafe class OpenCl : Device {
     internal override DeviceArray? ConvolveInputGradient(Storage gradient, Storage weights, int batch, WindowShape shape)
         => shape.Groups > 1
         ? ConvolveChannels("channel_input_gradient", gradient, weights, batch, shape, (long) batch * shape.Channels * shape.Height * shape.Width, (shape.Width, shape.Height, batch * shape.Channels))
-        : shape.Spacing is not 1 ? null : Convolve(gradient, weights, batch, shape with {
+        // Uneven windows stay on the processor.
+        : shape.Spacing != 1 || !shape.IsEven ? null : Convolve(gradient, weights, batch, shape with {
             Channels = shape.Filters, Height = shape.OutputHeight, Width = shape.OutputWidth, Filters = shape.Channels, OutputHeight = shape.Height, OutputWidth = shape.Width,
-            Top = shape.Dilation * (shape.KernelHeight - 1) - shape.Top, Left = shape.Dilation * (shape.KernelWidth - 1) - shape.Left, Stride = 1, Spacing = shape.Stride
+            Top = shape.Dilation.Height * (shape.KernelHeight - 1) - shape.Top, Left = shape.Dilation.Width * (shape.KernelWidth - 1) - shape.Left, Stride = 1, Spacing = shape.Stride
         }, mirrored: true);
 
     internal override DeviceArray? ConvolveWeightGradient(Storage images, Storage gradient, int batch, WindowShape shape) {
@@ -441,7 +442,7 @@ public sealed unsafe class OpenCl : Device {
             Run("sum_middle", "", (count, 1, 1), false, each, all, batch, count);
             return all;
         }
-        if (!hasSubgroups || shape.Spacing is not 1 || Plan.Of(shape) is not Plan plan || !Fits((long) batch * shape.Channels * plan.FrameHeight * plan.FrameWidth, (long) batch * plan.Blocks * 16 * shape.OutputHeight * plan.Wide)) {
+        if (!hasSubgroups || shape.Spacing != 1 || Plan.Of(shape) is not Plan plan || !Fits((long) batch * shape.Channels * plan.FrameHeight * plan.FrameWidth, (long) batch * plan.Blocks * 16 * shape.OutputHeight * plan.Wide)) {
             return null;
         }
         // Small layers have few sums to compute, so the images are shared between several tasks.
@@ -541,18 +542,18 @@ public sealed unsafe class OpenCl : Device {
     }
 
     internal override (DeviceArray Values, DeviceArray Positions)? MaxPool(Storage images, int planes, WindowShape shape) {
-        if (shape.OutputHeight is 0 || shape.OutputWidth is 0) {
+        if (!shape.IsEven || shape.Dilation != 1 || shape.OutputHeight is 0 || shape.OutputWidth is 0) {
             return null;
         }
         long count = (long) planes * shape.OutputHeight * shape.OutputWidth;
         Block values = Rent(count), positions = Rent(count);
-        Run("max_pool", "", (shape.OutputWidth, shape.OutputHeight, planes), false, On(images), values, positions, shape.Height, shape.Width, shape.Top, shape.Left, shape.Stride, shape.KernelHeight, shape.KernelWidth);
+        Run("max_pool", "", (shape.OutputWidth, shape.OutputHeight, planes), false, On(images), values, positions, shape.Height, shape.Width, shape.Top, shape.Left, shape.Stride.Width, shape.KernelHeight, shape.KernelWidth);
         return (values, positions);
     }
 
     internal override DeviceArray? MaxPoolGradient(Storage gradient, DeviceArray positions, int planes, WindowShape shape) {
         Block output = Rent((long) planes * shape.Height * shape.Width);
-        Run("max_pool_gradient", "", (shape.Width, shape.Height, planes), false, On(gradient), (Block) positions, output, shape.OutputHeight, shape.OutputWidth, shape.Top, shape.Left, shape.Stride, shape.KernelHeight, shape.KernelWidth);
+        Run("max_pool_gradient", "", (shape.Width, shape.Height, planes), false, On(gradient), (Block) positions, output, shape.OutputHeight, shape.OutputWidth, shape.Top, shape.Left, shape.Stride.Width, shape.KernelHeight, shape.KernelWidth);
         return output;
     }
 
