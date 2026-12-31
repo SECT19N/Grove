@@ -19,6 +19,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["heatmap"] = ("<image> [network] [best|class number] [all] draws where a pretrained network looks (downloads 15 to 102 MB once)", PretrainedSamples.DrawHeatmaps),
     ["table"] = ("[csv or tsv] [column]    predicts a column of a raw table with gaps, dates and texts", TableSample.Run),
     ["forecast"] = ("[svg file]              continues a series of daily sales and checks the forecasts on the past (seconds)", ForecastSample.Run),
+    ["bikes"] = ("[svg file]                 predicts rented bikes, with and without knowing the holidays (downloads 0.3 MB once, about a minute)", BikeSample.Run),
     ["unusual"] = ("                       finds broken machines without knowing any (seconds)", _ => UnusualSample.Run()),
     ["cartpole"] = ("[runs]                learns to balance a pole by trying (about 2 minutes)", CartPoleSample.Run),
     ["draw"] = ("[image file] [updates] [data folder] learns to draw digits (downloads 12 MB once, about 10 minutes)", DrawSample.Run),
