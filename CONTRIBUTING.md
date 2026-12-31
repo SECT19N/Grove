@@ -34,6 +34,22 @@ dotnet run -c Release --project Grove.Benchmarks
 - Update the guides in `docs/guides` when something changes for users. To see the site, run `dotnet tool restore` once and then `dotnet docfx docs/docfx.json --serve`.
 - Do not commit datasets, model weights or build output.
 
+## Own code, libraries and other languages
+
+- The library itself is C# and needs nothing else to be installed.
+- If a step is too slow, measure it in a real network and improve the C# first.
+- If a well-known library is still at least twice as fast, it may become an **optional** project of its own, such as `Grove.Backends.OpenBlas`. Without it, everything must still work.
+- Code for a graphics chip is written in the language of that chip, such as OpenCL C or CUDA, and lives in its `Grove.Backends` project.
+- Our own C++ or Rust is the last choice, because it has to be built and tested for every system.
+
+| If | Then |
+|---|---|
+| it is normal code, or maths on the processor | write it in C#, without a library |
+| a step in C# is too slow | measure it in a real network, and improve the C# first |
+| a good library is still at least twice as fast | offer it as an optional project. Everything must work without it |
+| it runs on a graphics chip | use the language of the chip, in its `Grove.Backends` project |
+| none of this is enough, and no library does the job | think about C++ or Rust, and open an issue first |
+
 ## Adding a model family
 
 Most published transformers are the same parts in another combination. A family is a short description of which parts it uses:
