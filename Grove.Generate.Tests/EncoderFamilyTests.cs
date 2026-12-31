@@ -110,6 +110,79 @@ public sealed class EncoderFamilyTests : IDisposable {
         }
     }
 
+    static readonly object Around = new { type = "BertProcessing", sep = new object[] { "</s>", 2 }, cls = new object[] { "<s>", 0 } };
+    const string Sentence = "The dogs. a cat the rain the sun . . dogs a a";
+
+    /// <summary>Compares the average of the expected vectors with what the encoder finds, also next to a longer text.</summary>
+    private TextEncoder Compare(double[][] expected, string longer = " the rain rain rain") {
+        double[] mean = [.. Enumerable.Range(0, Size).Select(i => expected.Average(row => row[i]))];
+        double length = Math.Sqrt(mean.Sum(value => value * value));
+        TextEncoder encoder = TextEncoder.Load(folder);
+        Check.Close([.. mean.Select(value => (float) (value / length))], encoder.Embed([Sentence, Sentence + longer]).Slice(0, 0, 1), 1e-4);
+        return encoder;
+    }
+
+    private double[][] Dense(double[][] rows, string name) => Formulas.Dense(rows, tensors[name + ".weight"], tensors.GetValueOrDefault(name + ".bias"));
+
+    private void AddDense(string name, int outputs, int inputs, bool hasBias = true) {
+        Add(name + ".weight", outputs, inputs);
+        if (hasBias) {
+            Add(name + ".bias", outputs);
+        }
+    }
+
+    static readonly int[] SentenceTokens = [0, 9, 5, 6, 11, 10, 4, 9, 7, 9, 8, 11, 11, 5, 6, 10, 10, 2];
+
+    /// <summary>ELECTRA and ALBERT have token vectors of 6 numbers in a network of 8. The four layers of ALBERT use only two sets of weights.</summary>
+    [Theory]
+    [InlineData("electra"), InlineData("albert")]
+    public void SmallerTokenVectorsMatchTheFormulas(string type) {
+        Tensor.Seed(16);
+        const int Small = 6;
+        bool isAlbert = type is "albert";
+        string start = type + ".", map = start + (isAlbert ? "encoder.embedding_hidden_mapping_in" : "embeddings_project");
+        Add(start + "embeddings.word_embeddings.weight", Vocabulary.Length, Small);
+        Add(start + "embeddings.position_embeddings.weight", Positions, Small);
+        Add(start + "embeddings.token_type_embeddings.weight", 2, Small);
+        tensors[start + "embeddings.LayerNorm.weight"] = Tensor.Rand(Small) + 0.5f;
+        Add(start + "embeddings.LayerNorm.bias", Small);
+        AddDense(map, Size, Small);
+        AddDense(isAlbert ? "predictions.dense" : "discriminator_predictions.dense", Size, Size);
+        string[] Names(int layer) => isAlbert ? [.. new[] { "attention.query", "attention.key", "attention.value", "attention.dense", "ffn", "ffn_output", "attention.LayerNorm", "full_layer_layer_norm" }.Select(name => $"albert.encoder.albert_layer_groups.{layer / 2}.albert_layers.0.{name}")]
+            : [.. NamesOf("roberta", layer).Select(name => name.Replace("roberta.", "electra."))];
+        for (int layer = 0; layer < Layers; layer += isAlbert ? 2 : 1) {
+            foreach ((int i, string name) in Names(layer).Index()) {
+                if (i >= 6) {
+                    Norm(name);
+                } else {
+                    AddDense(name, i is 4 ? Hidden : Size, i is 5 ? Hidden : Size);
+                }
+            }
+        }
+        Dictionary<string, object> config = new() {
+            ["model_type"] = type, ["embedding_size"] = Small, ["hidden_size"] = Size, ["num_attention_heads"] = Heads, ["num_hidden_layers"] = Layers, ["intermediate_size"] = Hidden, ["max_position_embeddings"] = Positions, ["vocab_size"] = Vocabulary.Length,
+            ["layer_norm_eps"] = 1e-3, ["hidden_act"] = isAlbert ? "gelu_new" : "gelu", ["type_vocab_size"] = 2, ["pad_token_id"] = 1, ["num_hidden_groups"] = 2, ["inner_group_num"] = 1
+        };
+        WriteFiles(config, Around);
+
+        double[][] x = Formulas.Add(Formulas.Rows(tensors[start + "embeddings.word_embeddings.weight"], SentenceTokens), Formulas.Rows(tensors[start + "embeddings.position_embeddings.weight"], Enumerable.Range(0, SentenceTokens.Length)));
+        x = Normed(Formulas.Add(x, Formulas.Rows(tensors[start + "embeddings.token_type_embeddings.weight"], SentenceTokens.Select(_ => 0))), start + "embeddings.LayerNorm");
+        x = Dense(x, map);
+        for (int layer = 0; layer < Layers; layer++) {
+            string[] names = Names(layer);
+            x = Normed(Formulas.Add(x, Dense(Formulas.Attend(Dense(x, names[0]), Dense(x, names[1]), Dense(x, names[2]), Heads, Heads, (_, _, _) => 0), names[3])), names[6]);
+            x = Normed(Formulas.Add(x, Dense(Formulas.Map(Dense(x, names[4]), isAlbert ? Formulas.GeluTanh : Formulas.Gelu), names[5])), names[7]);
+        }
+        Assert.Equal(SentenceTokens, Compare(x).Encode(Sentence));
+
+        config["inner_group_num"] = 2;
+        config["embedding_size"] = Size;
+        WriteFiles(config, Around);
+        Assert.Contains(isAlbert ? "inner_group_num" : "wrong shape", Assert.ThrowsAny<Exception>(() => TextEncoder.Load(folder)).Message);
+
+        double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], 1e-3);
+    }
+
     /// <summary>ModernBERT joins several weights in one, and most of its layers see only near tokens and turn them with another base.</summary>
     [Theory]
     [InlineData(false), InlineData(true)]

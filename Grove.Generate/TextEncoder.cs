@@ -66,7 +66,7 @@ public sealed class TextEncoder {
     public int MaxLength { get; }
 
     /// <summary>Loads a model from a folder as on Hugging Face, with config.json, tokenizer.json and model.safetensors. The files of Sentence Transformers next to them tell how to make one vector per text. Without them, it is the average with length 1. The folders of these steps, such as 1_Pooling, are needed too.</summary>
-    /// <param name="folder">Folder with the files. Models of the types bert, roberta, xlm-roberta, mpnet, distilbert and modernbert are supported. So are the types of <see cref="LanguageModel"/>, such as qwen3, if the files tell how to make one vector per text.</param>
+    /// <param name="folder">Folder with the files. Models of the types bert, roberta, xlm-roberta, mpnet, distilbert, modernbert, electra and albert are supported. So are the types of <see cref="LanguageModel"/>, such as qwen3, if the files tell how to make one vector per text.</param>
     /// <param name="type">Number type for the weights, or null for 32-bit floats. Keep these if you want to train the model.</param>
     /// <returns>The model.</returns>
     public static TextEncoder Load(string folder, NumberType? type = null) {

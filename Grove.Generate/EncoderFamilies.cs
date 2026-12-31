@@ -29,7 +29,7 @@ internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
         DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
-        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert
+        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert
     };
 
     /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
@@ -100,6 +100,35 @@ internal static class EncoderFamilies {
             Prepare = tensors => WeightMap.Split(WeightMap.Split(tensors, "\\.attn\\.Wqkv\\.weight$", ".attention.queryWeights", ".attention.keyWeights", ".attention.valueWeights"), "\\.mlp\\.Wi\\.weight$", ".feedForward.inputWeights", ".feedForward.gateWeights")
         };
     }
+
+    /// <summary>BERT with token vectors that can be smaller than the network.</summary>
+    static EncoderPlan Electra(ModelSettings settings) {
+        EncoderPlan plan = Bert(settings);
+        return plan with {
+            Options = plan.Options with { TokenSize = SmallerTokens(settings) },
+            Rename = WeightMap.Rules([("^electra\\.", ""), ("^(discriminator|generator)_\\w+\\.", null), ("^embeddings_project\\.weight$", "tokenMapWeights"), ("^embeddings_project\\.bias$", "tokenMapBias"), .. BertNames])
+        };
+    }
+
+    /// <summary>BERT whose layers all use the same weights, also with smaller token vectors.</summary>
+    static EncoderPlan Albert(ModelSettings settings) {
+        settings.Expect("position_embedding_type", "positions of the kind", "absolute");
+        settings.Expect("hidden_act", "the activation", "gelu_new", "gelu");
+        settings.Refuse(settings.Whole("inner_group_num") is not (null or 1), "several layers in a group (inner_group_num)");
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"),
+            MaxLength = settings.Number("max_position_embeddings"), NormsLast = true, Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f,
+            Segments = settings.Whole("type_vocab_size") ?? 2, Activation = settings.Text("hidden_act") is "gelu" ? FeedForwardActivation.Gelu : FeedForwardActivation.GeluTanh,
+            TokenSize = SmallerTokens(settings), DistinctLayers = settings.Whole("num_hidden_groups") ?? 1
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("^albert\\.", ""), ("^(predictions|sop_classifier)\\.", null), ("^encoder\\.embedding_hidden_mapping_in\\.weight$", "tokenMapWeights"), ("^encoder\\.embedding_hidden_mapping_in\\.bias$", "tokenMapBias"),
+            ("^encoder\\.albert_layer_groups\\.(\\d+)\\.albert_layers\\.0\\.", "encoder.layer.$1."), ("\\.attention\\.(query|key|value)\\.", ".attention.self.$1."), ("\\.attention\\.(dense|LayerNorm)\\.", ".attention.output.$1."),
+            ("\\.full_layer_layer_norm\\.", ".output.LayerNorm."), ("\\.ffn\\.", ".intermediate.dense."), ("\\.ffn_output\\.", ".output.dense."), .. BertNames
+        ]));
+    }
+
+    /// <summary>Size of the token vectors, or null if it is that of the network.</summary>
+    static int? SmallerTokens(ModelSettings settings) => settings.Whole("embedding_size") is int own && own != settings.Number("hidden_size") ? own : null;
 
     /// <summary>The first text position is the one after the number of the padding token. The rows before it are never used, so they are left out.</summary>
     static EncoderPlan CountedFromPadding(EncoderPlan plan, ModelSettings settings) {
