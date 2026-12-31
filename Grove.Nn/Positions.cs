@@ -92,6 +92,24 @@ public static class Positions {
         return Tensor.FromArray(result, time, time);
     }
 
+    /// <summary>Sorts the distances between positions into groups, as DeBERTa does. Up to a quarter of the number of groups, each distance has one of its own, and longer ones share one. The group in the middle is that of the distance 0.</summary>
+    /// <param name="time">Number of positions.</param>
+    /// <param name="groups">Number of groups for both directions together. Must divide by 4.</param>
+    /// <param name="farthest">Distance at which the last group starts.</param>
+    /// <returns>Group numbers shaped [query, key].</returns>
+    public static Tensor CenteredDistanceGroups(int time, int groups = 512, int farthest = 512) {
+        int perSide = groups / 2, exact = perSide / 2;
+        float[] result = new float[time * time];
+        for (int query = 0; query < time; query++) {
+            for (int key = 0; key < time; key++) {
+                int distance = Math.Abs(query - key);
+                int group = distance <= exact ? distance : exact + (int) Math.Ceiling(Math.Log((double) distance / exact) / Math.Log((farthest - 1.0) / exact) * (exact - 1));
+                result[query * time + key] = Math.Clamp(perSide + (query > key ? group : -group), 0, groups - 1);
+            }
+        }
+        return Tensor.FromArray(result, time, time);
+    }
+
     /// <summary>[heads, time, time]; add to scores before the causal mask. The slopes are for a power-of-two head count.</summary>
     /// <param name="heads">Number of attention heads.</param>
     /// <param name="time">Number of positions.</param>

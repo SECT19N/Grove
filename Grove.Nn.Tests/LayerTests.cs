@@ -21,6 +21,33 @@ public class LayerTests {
     [Fact]
     public void GcnOfOneIsolatedNodeIsReluOfLinear()
         => Check.Close([1, 1], [6], Graph.GcnLayer(Tensor.Zeros(1, 1), Check.Of([2], 1, 1), Check.Of([3], 1, 1)));
+
+    /// <summary>With 8 groups, distances up to 2 have a group of their own. Longer ones share one, and those from the farthest on are in the last, which only the lower side has.</summary>
+    [Fact]
+    public void DistancesHaveGroupsAroundTheMiddle() {
+        Tensor groups = Positions.CenteredDistanceGroups(9, groups: 8, farthest: 6);
+        Assert.Equal([9, 9], groups.Shape);
+        Assert.Equal([4, 3, 2, 1, 1, 1, 0, 0, 0], groups.Slice(0, 0, 1).ToArray()[..9].Select(group => (int) group));
+        Assert.Equal([4, 5, 6, 7, 7, 7, 7, 7, 7], groups.Slice(1, 0, 1).ToArray()[..9].Select(group => (int) group));
+    }
+
+    /// <summary>Contents are compared with distances in both directions.</summary>
+    [Fact]
+    public void DistanceScoresMatchTheFormula() {
+        Tensor.Seed(3);
+        Tensor queries = Tensor.Randn(2, 2, 4, 3), keys = Tensor.Randn(2, 2, 4, 3), distanceQueries = Tensor.Randn(1, 2, 8, 3), distanceKeys = Tensor.Randn(1, 2, 8, 3), groups = Positions.CenteredDistanceGroups(4, 8, 6);
+        float[] expected = new float[2 * 2 * 4 * 4];
+        for (int i = 0; i < expected.Length; i++) {
+            (int batch, int head, int query, int key) = (i / 32, i / 16 % 2, i / 4 % 4, i % 4);
+            int group = (int) groups.ToArray()[query * 4 + key];
+            for (int f = 0; f < 3; f++) {
+                expected[i] += At(queries, batch, head, query, f) * At(distanceKeys, 0, head, group, f) + At(distanceQueries, 0, head, group, f) * At(keys, batch, head, key, f);
+            }
+        }
+        Check.Close(expected, Attention.DistanceScores(queries, keys, distanceQueries, distanceKeys, groups));
+
+        static float At(Tensor values, int batch, int head, int time, int feature) => values.ToArray()[((batch * values.Size(1) + head) * values.Size(2) + time) * values.Size(3) + feature];
+    }
 }
 
 /// <summary>Tests for activation functions.</summary>

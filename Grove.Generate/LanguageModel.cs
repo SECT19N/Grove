@@ -184,6 +184,7 @@ public sealed partial class LanguageModel {
     static DecoderPlan ReadPlan(JsonElement config, string source) {
         ModelSettings settings = new(config, source);
         DecoderPlan plan = settings.Choose(DecoderFamilies.All)(settings);
+        settings.Refuse(plan.Options.BothDirections, "attention in both directions (use_bidirectional_attention). Such a model cannot write, but TextEncoder can load it");
         settings.Check();
         return plan;
     }

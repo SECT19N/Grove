@@ -93,16 +93,16 @@ public sealed class TextEncoderTests : IDisposable {
 
     /// <summary>Vectors are those of the published formulas, whatever other texts are in the batch, for both ways to join them and both ways to name the weights.</summary>
     [Theory]
-    [InlineData(TextPooling.Mean, ""), InlineData(TextPooling.First, "bert.")]
+    [InlineData(TextPooling.Mean, ""), InlineData(TextPooling.First, "bert."), InlineData(TextPooling.Last, ""), InlineData(TextPooling.Max, "")]
     public void MatchesTheFormulas(TextPooling pooling, string prefix) {
         Dictionary<string, Tensor> tensors = WriteModel(prefix);
-        WritePooling(pooling is TextPooling.Mean ? "pooling_mode_mean_tokens" : "pooling_mode_cls_token");
+        WritePooling(pooling switch { TextPooling.Mean => "pooling_mode_mean_tokens", TextPooling.First => "pooling_mode_cls_token", TextPooling.Last => "pooling_mode_lasttoken", _ => "pooling_mode_max_tokens" });
         TextEncoder encoder = TextEncoder.Load(folder);
         Assert.Equal((pooling, false, 10), (encoder.Pooling, encoder.Normalizes, encoder.MaxLength));
         int[] tokens = encoder.Encode("The dogs.");
         Assert.Equal([2, 9, 5, 6, 11, 3], tokens);
         double[][] expected = Vectors(tensors, tokens);
-        double[] joined = pooling is TextPooling.First ? expected[0] : [.. Enumerable.Range(0, 8).Select(i => expected.Average(row => row[i]))];
+        double[] joined = pooling is TextPooling.First ? expected[0] : pooling is TextPooling.Last ? expected[^1] : [.. Enumerable.Range(0, 8).Select(i => pooling is TextPooling.Max ? expected.Max(row => row[i]) : expected.Average(row => row[i]))];
         Tensor found = encoder.Embed(["a cat the cat the cat", "The dogs.", "sun"], batchSize: 2);
         Assert.Equal([3, 8], found.Shape);
         Check.Close([.. joined.Select(value => (float) value)], found.Slice(0, 1, 2), 1e-4);
@@ -136,14 +136,32 @@ public sealed class TextEncoderTests : IDisposable {
         Assert.Equal(classes.ToArray(), model.Forward(tokens).Argmax(1).ToArray());
     }
 
+    /// <summary>The instruction that the files call the usual one is used if nothing else is asked for.</summary>
+    [Fact]
+    public void UsesTheUsualPrompt() {
+        WriteModel();
+        float[] expected = TextEncoder.Load(folder).Embed(["the dog"]).ToArray();
+        Write("config_sentence_transformers.json", new { prompts = new { front = "the ", none = "" }, default_prompt_name = "front" });
+        TextEncoder encoder = TextEncoder.Load(folder);
+        Assert.Equal(expected, encoder.Embed(["dog"]).ToArray());
+        Assert.Equal(expected, encoder.Embed(["the dog"], prompt: "none").ToArray());
+    }
+
     /// <summary>What cannot be calculated correctly is named instead of ignored.</summary>
     [Fact]
     public void RefusesUnknownSettings() {
         WriteModel();
-        WritePooling("pooling_mode_max_tokens");
-        Assert.Contains("max_tokens", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
-        WriteConfig(type: "deberta-v2");
-        Assert.Contains("deberta-v2", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WritePooling("pooling_mode_weightedmean_tokens");
+        Assert.Contains("weightedmean_tokens", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WritePooling("pooling_mode_mean_tokens");
+        Write("config_sentence_transformers.json", new { default_prompt_name = "query" });
+        Assert.Contains("query", Assert.Throws<InvalidDataException>(() => TextEncoder.Load(folder)).Message);
+        Write("1_Pooling/config.json", new { pooling_mode_mean_tokens = true, include_prompt = false });
+        Assert.Contains("include_prompt", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        Write("modules.json", new[] { new { path = "", type = "sentence_transformers.models.Transformer" }, new { path = "1_Normalize", type = "sentence_transformers.models.Normalize" } });
+        Assert.Contains("before there is one", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        WriteConfig(type: "deberta");
+        Assert.Contains("'deberta'", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
         WriteConfig(activation: "silu");
         Assert.Contains("hidden_act", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
     }

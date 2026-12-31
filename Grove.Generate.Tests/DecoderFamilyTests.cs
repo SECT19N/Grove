@@ -134,6 +134,96 @@ public sealed class DecoderFamilyTests : IDisposable {
         }
     }
 
+    /// <summary>Models that make vectors were made from language models. Qwen 3 takes that of the last token. EmbeddingGemma sees both directions, takes the average, and has two dense layers behind it.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void LanguageModelsMakeVectors(bool isGemma) {
+        const int Head = 6, Window = 5, Wide = 20;
+        int groups = isGemma ? 1 : 2;
+        Dictionary<string, object> config = WriteLlama(isGemma ? "gemma3_text" : "qwen3", groups, Head, isTied: true);
+        for (int layer = 0; layer < Layers; layer++) {
+            string start = $"model.layers.{layer}.";
+            Norm(start + "self_attn.q_norm", Head);
+            Norm(start + "self_attn.k_norm", Head);
+            if (isGemma) {
+                Norm(start + "pre_feedforward_layernorm");
+                Norm(start + "post_feedforward_layernorm");
+            }
+        }
+        double added = isGemma ? 1 : 0;
+        int[] tokens = [0, 1, .. "fmbcfxyzqq".Select(letter => letter - 'a'), Words - 1];            // the instruction "ab", the text and the end
+        double[][] x = Formulas.Map(Formulas.Rows(Of("model.embed_tokens"), tokens), value => isGemma ? value * Math.Sqrt(Size) : value);
+        for (int layer = 0; layer < Layers; layer++) {
+            string start = $"model.layers.{layer}.", own = start + "self_attn.";
+            bool isNear = isGemma && layer is not 2;
+            double[][] normed = Normed(x, start + "input_layernorm");
+            double[][] attended = Formulas.Dense(Formulas.Attend(NormedHeads(Formulas.Dense(normed, Of(own + "q_proj")), own + "q_norm"), NormedHeads(Formulas.Dense(normed, Of(own + "k_proj")), own + "k_norm"), Formulas.Dense(normed, Of(own + "v_proj")), Heads, groups,
+                (_, query, key) => isGemma ? !isNear || Math.Abs(query - key) <= Window / 2 ? 0 : null : key <= query ? 0 : null, isNear ? 70 : 5000, isGemma ? 1 / Math.Sqrt(10) : null), Of(own + "o_proj"));
+            x = Formulas.Add(x, isGemma ? Normed(attended, start + "post_attention_layernorm") : attended);
+            double[][] fed = FeedForward(Normed(x, start + (isGemma ? "pre_feedforward_layernorm" : "post_attention_layernorm")), layer, isGemma ? Formulas.GeluTanh : Formulas.Silu);
+            x = Formulas.Add(x, isGemma ? Normed(fed, start + "post_feedforward_layernorm") : fed);
+        }
+        x = Normed(x, "model.norm");
+        double[][] vector = isGemma ? [[.. Enumerable.Range(0, Size).Select(i => x.Average(row => row[i]))]] : [x[^1]];
+
+        // Such files leave out the first word of the names.
+        foreach (string name in tensors.Keys.ToArray()) {
+            tensors[name["model.".Length..]] = tensors[name];
+            tensors.Remove(name);
+        }
+        List<object> steps = [new { path = "", type = "sentence_transformers.models.Transformer" }, new { path = "1_Pooling", type = "sentence_transformers.models.Pooling" }];
+        Directory.CreateDirectory(Path.Combine(folder, "1_Pooling"));
+        Write("1_Pooling/config.json", new Dictionary<string, object> { [isGemma ? "pooling_mode_mean_tokens" : "pooling_mode_lasttoken"] = true, ["pooling_mode_cls_token"] = false, ["include_prompt"] = true });
+        if (isGemma) {
+            config["query_pre_attn_scalar"] = 10;
+            config["sliding_window"] = Window;
+            config["_sliding_window_pattern"] = 3;
+            config["rope_local_base_freq"] = 70;
+            config["hidden_activation"] = "gelu_pytorch_tanh";
+            config["use_bidirectional_attention"] = true;
+            foreach ((string path, int outputs, int inputs, bool isLast) in new[] { ("2_Dense", Wide, Size, false), ("3_Dense", Size, Wide, true) }) {
+                Directory.CreateDirectory(Path.Combine(folder, path));
+                Write(path + "/config.json", new { in_features = inputs, out_features = outputs, bias = isLast, activation_function = isLast ? "torch.nn.modules.activation.Tanh" : "torch.nn.modules.linear.Identity" });
+                Dictionary<string, Tensor> own = new() { ["linear.weight"] = Tensor.Randn(outputs, inputs) * 0.3f };
+                if (isLast) {
+                    own["linear.bias"] = Tensor.Randn(outputs);
+                }
+                Safetensors.Save(Path.Combine(folder, path, "model.safetensors"), own);
+                steps.Add(new { path, type = "sentence_transformers.models.Dense" });
+                vector = Formulas.Map(Formulas.Dense(vector, own["linear.weight"], own.GetValueOrDefault("linear.bias")), isLast ? Math.Tanh : value => value);
+            }
+        }
+        steps.Add(new { path = "9_Normalize", type = "sentence_transformers.models.Normalize" });
+        config["eos_token_id"] = Words - 1;                             // Qwen fills up with the token that also ends a text
+        Write("config_sentence_transformers.json", new { prompts = new { query = "ab", document = "" }, default_prompt_name = (string?) null });
+        object around = new { type = "TemplateProcessing", single = new object[] { new { Sequence = new { id = "A", type_id = 0 } }, new { SpecialToken = new { id = "<|endoftext|>", type_id = 0 } } },
+                              special_tokens = new Dictionary<string, object> { ["<|endoftext|>"] = new { id = "<|endoftext|>", ids = new[] { Words - 1 } } } };
+        if (isGemma) {
+            Assert.Contains("use_bidirectional_attention", Assert.Throws<NotSupportedException>(() => Load(config, around: around)).Message);
+        } else {
+            Assert.ThrowsAny<Exception>(() => Load(config, around: around));            // the names of a model that writes are others
+        }
+        Assert.Contains("modules.json", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        Write("modules.json", steps);
+
+        TextEncoder encoder = TextEncoder.Load(folder);
+        Assert.Equal((isGemma ? TextPooling.Mean : TextPooling.Last, true), (encoder.Pooling, encoder.Normalizes));
+        Assert.Equal(["query", "document"], encoder.Prompts.Keys);
+        Assert.Equal(tokens, encoder.Encode("abfmbcfxyzqq"));
+        foreach (int kept in new[] { Size, 5 }) {
+            double length = Math.Sqrt(vector[0].Take(kept).Sum(value => value * value));
+            Tensor found = encoder.Embed(["fmbcfxyzqq", "a much longer text"], prompt: "query", size: kept);
+            Assert.Equal([2, kept], found.Shape);
+            Check.Close([.. vector[0].Take(kept).Select(value => (float) (value / length))], found.Slice(0, 0, 1), 1e-3);
+        }
+        Assert.NotEqual(encoder.Embed(["cat"]).ToArray(), encoder.Embed(["cat"], prompt: "query").ToArray());
+        Assert.Contains("query, document", Assert.Throws<ArgumentException>(() => encoder.Embed(["cat"], prompt: "question")).Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => encoder.Embed(["cat"], size: Size + 1));
+
+        double[][] Normed(double[][] rows, string name) => Formulas.RmsNorm(rows, Of(name), Epsilon, added);
+        double[][] NormedHeads(double[][] rows, string name) => [.. rows.Select(row => row.Chunk(Head).SelectMany(part => Formulas.RmsNorm([part], Of(name), Epsilon, added)[0]).ToArray())];
+    }
+
     /// <summary>OLMo 2 has its norms after each block, and one norm for the queries of all heads together.</summary>
     [Fact]
     public void Olmo2MatchesTheFormulas() {

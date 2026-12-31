@@ -142,6 +142,16 @@ public class TextExamples : Example {
         #endregion
     }
 
+    static void Questions() {
+        #region TextEncoderPrompts
+        TextEncoder encoder = TextEncoder.Load("Qwen3-Embedding-0.6B", NumberType.Int8);
+        Tensor known = encoder.Embed(["The capital of China is Beijing.", "Gravity attracts two bodies towards each other."], size: 256);  // shorter vectors
+
+        Tensor question = encoder.Embed(["What is the capital of China?"], prompt: "query", size: 256);  // questions need an instruction
+        Tensor scores = TextEncoder.Similarity(question, known);  // higher for the first
+        #endregion
+    }
+
     static void Listening() {
         #region SpeechToText
         SpeechToText model = SpeechToText.Load("whisper-tiny");

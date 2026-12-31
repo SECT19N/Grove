@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Grove.IO;
 using Grove.Models;
 using Grove.Nn;
@@ -14,15 +15,34 @@ internal sealed record EncoderPlan(int VocabularySize, TransformerOptions Option
     public Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? Prepare { get; init; }
 
     /// <summary>Tokens around a text, if the tokenizer file does not name them.</summary>
-    public (string Start, string End) Around { get; init; } = ("[CLS]", "[SEP]");
+    public (string? Start, string? End) Around { get; init; } = ("[CLS]", "[SEP]");
+
+    /// <summary>Description as a language model, if the encoder was made from one. Null builds a <see cref="Bert"/>.</summary>
+    public DecoderPlan? Decoder { get; init; }
+
+    /// <summary>Creates the network, still without the published weights.</summary>
+    public TokenEncoder CreateNetwork() => Decoder is null ? new Bert(VocabularySize, Options, PaddingId) : (Decoder with { Options = Options }).CreateNetwork(PaddingId);
 }
 
-/// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list.</summary>
+/// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list. Families of language models need no second description.</summary>
 internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
-    public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>> {
-        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert
+    public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
+        DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
+        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5,
+        ["deberta-v2"] = Deberta, ["nomic_bert"] = Nomic, ["gte"] = Gte
     };
+
+    /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
+    static EncoderPlan FromDecoder(DecoderPlan plan, ModelSettings settings)
+        => new(plan.VocabularySize, plan.Options with { SeparateOutput = false }, settings.Whole("pad_token_id") ?? settings.Whole("eos_token_id") ?? 0, name => plan.Rename(name) is string own and not "output" ? own : null) {
+            Decoder = plan, Around = (null, null),
+            Prepare = tensors => {
+                // Without the part that writes, the names lose their first word.
+                Dictionary<string, WeightSource> named = tensors.ContainsKey("embed_tokens.weight") ? tensors.ToDictionary(entry => "model." + entry.Key, entry => entry.Value) : tensors;
+                return plan.Prepare?.Invoke(named) ?? named;
+            }
+        };
 
     static EncoderPlan Bert(ModelSettings settings) {
         settings.Expect("position_embedding_type", "positions of the kind", "absolute");
@@ -82,6 +102,119 @@ internal static class EncoderFamilies {
         };
     }
 
+    /// <summary>BERT with token vectors that can be smaller than the network.</summary>
+    static EncoderPlan Electra(ModelSettings settings) {
+        EncoderPlan plan = Bert(settings);
+        return plan with {
+            Options = plan.Options with { TokenSize = SmallerTokens(settings) },
+            Rename = WeightMap.Rules([("^electra\\.", ""), ("^(discriminator|generator)_\\w+\\.", null), ("^embeddings_project\\.weight$", "tokenMapWeights"), ("^embeddings_project\\.bias$", "tokenMapBias"), .. BertNames])
+        };
+    }
+
+    /// <summary>BERT whose layers all use the same weights, also with smaller token vectors.</summary>
+    static EncoderPlan Albert(ModelSettings settings) {
+        settings.Expect("position_embedding_type", "positions of the kind", "absolute");
+        settings.Expect("hidden_act", "the activation", "gelu_new", "gelu");
+        settings.Refuse(settings.Whole("inner_group_num") is not (null or 1), "several layers in a group (inner_group_num)");
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"),
+            MaxLength = settings.Number("max_position_embeddings"), NormsLast = true, Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f,
+            Segments = settings.Whole("type_vocab_size") ?? 2, Activation = settings.Text("hidden_act") is "gelu" ? FeedForwardActivation.Gelu : FeedForwardActivation.GeluTanh,
+            TokenSize = SmallerTokens(settings), DistinctLayers = settings.Whole("num_hidden_groups") ?? 1
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("^albert\\.", ""), ("^(predictions|sop_classifier)\\.", null), ("^encoder\\.embedding_hidden_mapping_in\\.weight$", "tokenMapWeights"), ("^encoder\\.embedding_hidden_mapping_in\\.bias$", "tokenMapBias"),
+            ("^encoder\\.albert_layer_groups\\.(\\d+)\\.albert_layers\\.0\\.", "encoder.layer.$1."), ("\\.attention\\.(query|key|value)\\.", ".attention.self.$1."), ("\\.attention\\.(dense|LayerNorm)\\.", ".attention.output.$1."),
+            ("\\.full_layer_layer_norm\\.", ".output.LayerNorm."), ("\\.ffn\\.", ".intermediate.dense."), ("\\.ffn_output\\.", ".output.dense."), .. BertNames
+        ]));
+    }
+
+    /// <summary>The half of T5 that reads. It knows places only by the distances between tokens, and all layers share what they learned about these. Its attention does not divide the scores by anything.</summary>
+    static EncoderPlan T5(ModelSettings settings) {
+        settings.Expect("feed_forward_proj", "feed-forward blocks of the kind", "relu", "gated-gelu");
+        bool isGated = settings.Text("feed_forward_proj") is "gated-gelu";
+        return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
+            Features = settings.Number("d_model"), Heads = settings.Number("num_heads"), HeadSize = settings.Number("d_kv"), Layers = settings.Number("num_layers"), HiddenSize = settings.Number("d_ff"), MaxLength = settings.Whole("n_positions") ?? 512,
+            Dropout = settings.Real("dropout_rate") ?? 0, NormEpsilon = settings.Real("layer_norm_epsilon") ?? 1e-6f, Segments = 0, Positions = PositionKind.None, Gated = isGated,
+            Activation = isGated ? FeedForwardActivation.GeluTanh : FeedForwardActivation.Relu, Details = new LayerDetails { Norm = NormKind.Rms, FeedForwardBias = false, AttentionScale = 1 },
+            DistanceGroups = settings.Whole("relative_attention_num_buckets") ?? 32, FarthestDistance = settings.Whole("relative_attention_max_distance") ?? 128
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules(
+            ("^(decoder|lm_head)\\.", null), ("^(shared|encoder\\.embed_tokens)\\.weight$", "tokens"), ("^encoder\\.final_layer_norm\\.weight$", "norm.scale"), ("\\.SelfAttention\\.relative_attention_bias\\.weight$", ".distances"),
+            ("^encoder\\.block\\.0\\.layer\\.0\\.distances$", "distances"), ("^encoder\\.block\\.", "layer"), ("\\.layer\\.0\\.layer_norm\\.weight$", ".attentionNorm.scale"), ("\\.layer\\.1\\.layer_norm\\.weight$", ".feedForwardNorm.scale"),
+            ("\\.layer\\.0\\.SelfAttention\\.q\\.weight$", ".attention.queryWeights"), ("\\.layer\\.0\\.SelfAttention\\.k\\.weight$", ".attention.keyWeights"), ("\\.layer\\.0\\.SelfAttention\\.v\\.weight$", ".attention.valueWeights"),
+            ("\\.layer\\.0\\.SelfAttention\\.o\\.weight$", ".attention.outputWeights"), ("\\.layer\\.1\\.DenseReluDense\\.wi_0\\.weight$", ".feedForward.inputWeights"), ("\\.layer\\.1\\.DenseReluDense\\.wi_1\\.weight$", ".feedForward.gateWeights"),
+            ("\\.layer\\.1\\.DenseReluDense\\.wi\\.weight$", ".feedForward.layers.0.weights"), ("\\.layer\\.1\\.DenseReluDense\\.wo\\.weight$", isGated ? ".feedForward.outputWeights" : ".feedForward.layers.1.weights"))) {
+            Around = (null, "</s>"),
+            // Some files hold the table of tokens twice.
+            Prepare = tensors => tensors.ContainsKey("shared.weight") ? tensors.Where(entry => entry.Key is not "encoder.embed_tokens.weight").ToDictionary() : tensors
+        };
+    }
+
+    /// <summary>BERT whose attention also compares contents with distances. This is version 3, and version 2 where it has the same parts.</summary>
+    static EncoderPlan Deberta(ModelSettings settings) {
+        EncoderPlan plan = Bert(settings);
+        JsonElement kinds = settings.Part("pos_att_type");
+        string[] compared = kinds.ValueKind is JsonValueKind.Array ? [.. kinds.EnumerateArray().Select(kind => kind.GetString() ?? "")] : settings.Text("pos_att_type")?.Split('|') ?? [];
+        settings.Refuse(!settings.IsTrue("relative_attention"), "attention without distances (relative_attention)");
+        settings.Refuse(!compared.Order(StringComparer.Ordinal).SequenceEqual(["c2p", "p2c"]), $"distances of the kind '{string.Join('|', compared)}' (pos_att_type)");
+        settings.Refuse(!settings.IsTrue("share_att_key"), "own weights for the distances (share_att_key)");
+        settings.Refuse(settings.Text("norm_rel_ebd") is not "layer_norm", "distances without a norm (norm_rel_ebd)");
+        settings.Refuse(settings.Flag("position_biased_input", true), "learned positions besides the distances (position_biased_input)");
+        settings.Refuse(settings.Whole("conv_kernel_size") is > 0, "a convolution after the first layer (conv_kernel_size)");
+        settings.Refuse(settings.Whole("position_buckets") is not > 0, "distances that are not in groups (position_buckets)");
+        settings.Refuse(settings.Has("attention_head_size") || SmallerTokens(settings) is not null, "other sizes for heads or tokens (attention_head_size, embedding_size)");
+        return plan with {
+            Options = plan.Options with {
+                Segments = settings.Whole("type_vocab_size") ?? 0, Positions = PositionKind.None, DistanceVectors = 2 * (settings.Whole("position_buckets") ?? 256),
+                FarthestDistance = settings.Whole("max_relative_positions") is int own and > 0 ? own : plan.Options.MaxLength
+            },
+            Rename = WeightMap.Rules([
+                ("^deberta\\.", ""), ("^(lm|mask)_predictions\\.", null), ("^encoder\\.rel_embeddings\\.weight$", "distanceVectors"), ("^encoder\\.LayerNorm\\.", "distanceNorm."), ("^distanceNorm\\.weight$", "distanceNorm.scale"), ("^distanceNorm\\.bias$", "distanceNorm.shift"),
+                ("\\.self\\.(query|key|value)_proj\\.", ".self.$1."), .. BertNames
+            ])
+        };
+    }
+
+    /// <summary>BERT with rotary positions and gated blocks, and without offsets.</summary>
+    static EncoderPlan Nomic(ModelSettings settings) {
+        settings.Expect("activation_function", "the activation", "swiglu");
+        foreach (string setting in new[] { "prenorm", "causal", "parallel_block", "qkv_proj_bias", "mlp_fc1_bias", "mlp_fc2_bias", "use_rms_norm" }) {
+            settings.Refuse(settings.IsTrue(setting), $"another kind of layer ({setting})");
+        }
+        settings.Refuse(settings.Real("rotary_emb_fraction") is not (null or 1), "rotary positions for a part of each head (rotary_emb_fraction)");
+        settings.Refuse(settings.Has("rotary_scaling_factor"), "stretched rotary positions (rotary_scaling_factor)");
+        return new EncoderPlan(settings.Number("vocab_size"), Turned(settings) with {
+            Features = settings.Number("n_embd"), Heads = settings.Number("n_head"), Layers = settings.Number("n_layer"), HiddenSize = settings.Number("n_inner"), MaxLength = settings.Whole("max_trained_positions") ?? settings.Number("n_positions"),
+            Dropout = settings.Real("resid_pdrop") ?? 0, NormEpsilon = settings.Real("layer_norm_epsilon") ?? 1e-12f, AttentionBias = false, RotaryBase = ModelSettings.Real(settings.Part("rope_parameters"), "rope_theta") ?? settings.Real("rotary_emb_base") ?? 10000
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("^emb_ln\\.", "embeddings.LayerNorm."), ("^encoder\\.layers\\.", "encoder.layer."), ("\\.norm1\\.", ".attention.output.LayerNorm."), ("\\.norm2\\.", ".output.LayerNorm."), ("\\.attn\\.out_proj\\.weight$", ".attention.outputWeights"),
+            ("\\.mlp\\.fc12\\.weight$", ".feedForward.inputWeights"), ("\\.mlp\\.fc11\\.weight$", ".feedForward.gateWeights"), ("\\.mlp\\.fc2\\.weight$", ".feedForward.outputWeights"), .. BertNames
+        ])) { Prepare = tensors => WeightMap.Split(tensors, "\\.attn\\.Wqkv\\.weight$", ".attention.queryWeights", ".attention.keyWeights", ".attention.valueWeights") };
+    }
+
+    /// <summary>The same as Nomic with GELU and with offsets.</summary>
+    static EncoderPlan Gte(ModelSettings settings) {
+        settings.Expect("hidden_act", "the activation", "gelu");
+        JsonElement rotary = settings.Part("rope_parameters");
+        string kind = rotary.ValueKind is JsonValueKind.Object && rotary.TryGetProperty("rope_type", out JsonElement type) ? type.GetString() ?? "" : "default";
+        settings.Refuse(kind is not ("default" or "linear"), $"rotary positions of the kind '{kind}' (rope_parameters)");
+        return new EncoderPlan(settings.Number("vocab_size"), Turned(settings) with {
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
+            Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f, RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? 10000,
+            RotaryScaling = kind is "linear" ? new RotaryScaling(ModelSettings.Real(rotary, "factor") ?? 1) : null, Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.Layer, FeedForwardBias = true }
+        }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
+            ("\\.attention\\.o_proj\\.", ".attention.output.dense."), ("\\.attn_ln\\.", ".attention.output.LayerNorm."), ("\\.mlp_ln\\.", ".output.LayerNorm."), ("\\.mlp\\.down_proj\\.weight$", ".feedForward.outputWeights"), ("\\.mlp\\.down_proj\\.bias$", ".feedForward.outputBias"), .. BertNames
+        ])) {
+            Prepare = tensors => WeightMap.Split(WeightMap.Split(tensors, "\\.attention\\.qkv_proj\\.", ".attention.self.query.", ".attention.self.key.", ".attention.self.value."), "\\.mlp\\.up_gate_proj\\.weight$", ".feedForward.gateWeights", ".feedForward.inputWeights")
+        };
+    }
+
+    /// <summary>What later relatives of BERT share: the norms stay last, but the positions turn the queries and keys, and the blocks have gates.</summary>
+    static TransformerOptions Turned(ModelSettings settings)
+        => new() { NormsLast = true, Positions = PositionKind.Rotary, Gated = true, Segments = settings.Whole("type_vocab_size") ?? 0, Details = new LayerDetails { Norm = NormKind.Layer } };
+
+    /// <summary>Size of the token vectors, or null if it is that of the network.</summary>
+    static int? SmallerTokens(ModelSettings settings) => settings.Whole("embedding_size") is int own && own != settings.Number("hidden_size") ? own : null;
+
     /// <summary>The first text position is the one after the number of the padding token. The rows before it are never used, so they are left out.</summary>
     static EncoderPlan CountedFromPadding(EncoderPlan plan, ModelSettings settings) {
         int unused = (settings.Whole("pad_token_id") ?? 1) + 1;
@@ -94,7 +227,7 @@ internal static class EncoderFamilies {
 
     /// <summary>The names of BERT, which many later families kept.</summary>
     static readonly (string Pattern, string? Replacement)[] BertNames = [
-        ("^(pooler|cls)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
+        ("^(pooler|cls|classifier)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
         ("^embeddings\\.word_embeddings\\.weight$", "tokens"), ("^embeddings\\.token_type_embeddings\\.weight$", "segments"), ("^embeddings\\.position_embeddings\\.weight$", "positions.table"), ("^embeddings\\.LayerNorm", "norm"),
         ("^encoder\\.layer\\.", "layer"), ("\\.attention\\.output\\.LayerNorm", ".attentionNorm"), ("\\.output\\.LayerNorm", ".feedForwardNorm"),
         ("\\.attention\\.self\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attention\\.output\\.dense\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),

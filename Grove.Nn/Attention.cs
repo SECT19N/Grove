@@ -26,6 +26,19 @@ public static class Attention {
         return Activations.Softmax(scores, -1);
     }
 
+    /// <summary>Compares contents with distances: how well each query fits the distance to each key, plus how well each key fits the distance to each query, as DeBERTa does.</summary>
+    /// <param name="queries">What each position is looking for, [batch, heads, time, headSize].</param>
+    /// <param name="keys">What each position offers, [batch, heads, time, headSize].</param>
+    /// <param name="distanceQueries">What each group of distances is looking for, [1, heads, groups, headSize].</param>
+    /// <param name="distanceKeys">What each group of distances offers, [1, heads, groups, headSize].</param>
+    /// <param name="groups">Group of each pair of positions, [query, key].</param>
+    /// <returns>Scores shaped [batch, heads, query, key], not yet divided by anything.</returns>
+    public static Tensor DistanceScores(Tensor queries, Tensor keys, Tensor distanceQueries, Tensor distanceKeys, Tensor groups) {
+        int[] shape = [queries.Size(0), queries.Size(1), groups.Size(0), groups.Size(1)];
+        Tensor contents = queries.MatMul(distanceKeys.T).Gather(-1, groups.Expand(shape));
+        return contents + keys.MatMul(distanceQueries.T).Gather(-1, groups.T.Expand(shape)).T;
+    }
+
     /// <summary>0 keeps a score and minus infinity blocks it.</summary>
     /// <param name="length">Number of positions.</param>
     /// <param name="window">How many positions back can be seen, including the current one.</param>

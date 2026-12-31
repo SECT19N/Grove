@@ -51,7 +51,7 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
 
 ## Texts by meaning
 
-`TextEncoder` loads a published text encoder, such as BERT, from a folder as on Hugging Face and turns texts into vectors. Texts with a similar meaning get similar vectors, even without a word in common:
+`TextEncoder` loads a published text encoder, such as BERT or Qwen3-Embedding, from a folder as on Hugging Face and turns texts into vectors. Texts with a similar meaning get similar vectors, even without a word in common:
 
 ```csharp
 TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");
@@ -66,6 +66,20 @@ TextEncoder encoder = TextEncoder.Load("multilingual-e5-small");
 Tensor vectors = encoder.Embed(["passage: Er hat sich beim Skifahren das Bein gebrochen.", "passage: Las tomates necesitan mucho sol."]);
 float[] scores = TextEncoder.Similarity(encoder.Embed(["query: injury on a winter holiday"]), vectors).ToArray();     // the first one is higher
 ```
+
+Some models want an instruction in front of questions. If their files hold it, `Prompts` lists it, and you choose it by its name. Models that were trained for it can also give shorter vectors, which take less space and are a little less exact:
+
+```csharp
+TextEncoder encoder = TextEncoder.Load("Qwen3-Embedding-0.6B", NumberType.Int8);
+Tensor vectors = encoder.Embed(["The capital of China is Beijing.", "Gravity attracts two bodies towards each other."], size: 256);
+float[] scores = TextEncoder.Similarity(encoder.Embed(["What is the capital of China?"], prompt: "query", size: 256), vectors).ToArray();     // the first one is higher
+```
+
+Which one to start with:
+
+- all-MiniLM-L6-v2 (91 MB) for English on a small computer.
+- multilingual-e5-small (471 MB) for many languages.
+- Qwen3-Embedding-0.6B (1.2 GB) for many languages, long texts and better results. It is much slower.
 
 It is also a good start for sorting texts into classes, because it already knows the language:
 
@@ -85,8 +99,22 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
   | BERT with many languages | `bert` | multilingual-e5-small: the same tokens as the official library. Its vectors were not compared, but it finds the right sentence across languages |
   | XLM-RoBERTa, such as BGE-M3 | `xlm-roberta` | no weights. The tokenizer gives the same tokens as the official library |
 
-- T5, DeBERTa, ALBERT and ELECTRA do not work.
-- Some models want a word in front of each text, such as `query: ` for the E5 models. Their page on Hugging Face says so. Grove does not add it.
+  | ELECTRA | `electra` | electra-small-discriminator: the same to five digits. The original has no safetensors file, so the weights came from a published ONNX file |
+  | ALBERT | `albert` | paraphrase-albert-small-v2: the vector of each token differs by at most 0.0001, with values up to 8 |
+  | T5, only the half that reads | `t5` | t5-small: the same to five digits. sentence-t5-base finds the right sentence |
+  | DeBERTa v3 | `deberta-v2` | nli-deberta-v3-small: its scores for three classes are the same to five digits, also with 512 tokens |
+  | Nomic | `nomic_bert` | nomic-embed-text-v1.5: the vector of each token differs by at most 0.0002, with values up to 10 |
+  | GTE v1.5 | `gte` | gte-base-en-v1.5: the vector of each token differs by at most 0.0002, with values up to 14 |
+  | Qwen3-Embedding | `qwen3` | Qwen3-Embedding-0.6B: the similarities on its page to all four digits, and the same direction to three digits as a 16-bit ONNX file |
+  | EmbeddingGemma | `gemma3_text` | no weights, because they are only for accounts that accept the terms of Google |
+
+- Language models of the families [above](#published-language-models) work too, if their files say how to make one vector per text (`modules.json`).
+- For the families from ELECTRA to Qwen3, the tokens of 324 texts in many scripts are the same as in the official library. Only names of special tokens such as `[CLS]` in a text are read as plain text.
+- DeBERTa needs a `tokenizer.json`, which many of its folders do not have. DeBERTa v1 and models with a convolution, such as deberta-v2-xlarge, do not work.
+- ELECTRA, ALBERT, T5 and DeBERTa as first published were not trained to compare texts. Use them as a start for classes, or take a version that was trained for it, such as paraphrase-albert-small-v2.
+- Some models want a word in front of each text that their files do not name, such as `query: ` for the E5 models or `search_query: ` for Nomic. Their page on Hugging Face says so. Grove does not add it.
+- Shorter vectors are cut, and get the length 1 again if the model gives them that. The page of Nomic also norms them before that, which Grove does not do.
+- Qwen3-Embedding-0.6B as `Int8` takes 600 MB, and needed 6.2 GB for a moment while loading. Its similarities then differed by up to 0.04 in a few examples.
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
 - The sample `similar` searches in ten sentences, or in the lines of your own file.
 
