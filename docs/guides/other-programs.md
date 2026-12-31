@@ -26,9 +26,12 @@ Module network = model.AsModule();                                   // for a ne
 
 - `Inputs` and `Outputs` tell the names and sizes. Whole numbers and yes or no are given as floats, as everywhere in Grove.
 - Its weights can be trained and the network saved again with `Onnx.Save`. Dropout does nothing, and batch norm keeps its averages.
-- Grove knows 114 operations. Files with others are refused, and the error names all of them. Loops, conditions, texts, sequences, quantized networks and the own operations of ONNX Runtime do not work, and neither do filters in three dimensions or with another stride for height than for width.
+- Grove knows 119 operations. Files with others are refused, and the error names all of them. Loops, conditions, texts, sequences and the own operations of ONNX Runtime do not work, and neither do filters in three dimensions or with another stride for height than for width.
+- Quantized networks with 8 bits work: those with `MatMulInteger` and `ConvInteger`, and those with pairs of `QuantizeLinear` and `DequantizeLinear`. Their weights stay in 8 bits in memory. Such a network can only be used, not trained or saved again. Files with one scale for each block, and those with 4 bits (`MatMulNBits`), are refused.
 - Large networks keep their weights in a second file, which must be in the same folder or below it.
 - Compared with ONNX Runtime: each operation on small inputs, and the published files of all-MiniLM-L6-v2 and all-mpnet-base-v2, which differ by less than 0.00001. GPT-2 and ModernBERT run too, but there only 16-bit files were at hand.
+- The 8-bit files of all-MiniLM-L6-v2 and DistilBERT are a quarter as large, also in memory. On a laptop processor with VNNI, all-MiniLM-L6-v2 took 7 to 18 ms for a sentence (11 to 15 with 32 bits) and 34 to 42 ms for 92 tokens (27 with 32 bits). DistilBERT took 11 to 24 ms (34 to 39) and 59 ms (73). ONNX Runtime was 3 to 7 times as fast with the same 8-bit files.
+- With 8 bits, about half of the 60 texts that were compared gave the same numbers as in ONNX Runtime. In the others, a value lay exactly between two steps and went the other way. Both are equally far from the network with 32 bits.
 - If there is a loader for a model, such as `TextEncoder`, use that. It brings the tokenizer along and can store the weights in fewer bits.
 
 ## Using networks in other programs

@@ -8,10 +8,22 @@ namespace Grove.IO;
 enum OnnxKind { Real, Whole, Truth }
 
 /// <summary>A fixed value in a file, with its numbers either as floats or as whole numbers.</summary>
-sealed record OnnxConstant(string Name, OnnxKind Kind, int[] Shape, float[]? Reals, long[]? Wholes);
+sealed record OnnxConstant(string Name, OnnxKind Kind, int[] Shape, float[]? Reals, long[]? Wholes) {
+    /// <summary>Number type of the format, such as 2 for 8 bits without a sign.</summary>
+    public int Type { get; init; }
+
+    /// <summary>Numbers of 8 bits as they are in the file. Then there are no <see cref="Wholes"/>, which would take eight times the memory.</summary>
+    public byte[]? Codes { get; init; }
+
+    /// <summary>The value for calculations. Only for whole numbers.</summary>
+    public OnnxValue ToValue() => Codes is not null ? new OnnxValue(Codes, Shape, Type is OnnxReader.SignedByte) : new OnnxValue(Wholes!, Shape, Kind) { Type = Type };
+}
 
 /// <summary>An input or output of a file. Sizes that can vary are null, and so is the shape if the file does not tell it.</summary>
-sealed record OnnxDescription(string Name, OnnxKind Kind, int?[]? Shape);
+sealed record OnnxDescription(string Name, OnnxKind Kind, int?[]? Shape) {
+    /// <summary>Number type of the format, or 0 if the file does not say.</summary>
+    public int Type { get; init; }
+}
 
 /// <summary>One step of a file.</summary>
 sealed record OnnxStep(string Kind, string Domain, string[] Inputs, string[] Outputs, IReadOnlyDictionary<string, object> Settings) {
@@ -32,6 +44,9 @@ sealed record OnnxStep(string Kind, string Domain, string[] Inputs, string[] Out
 /// <summary>Takes an ONNX file apart. It is a tree of messages in the format of Protocol Buffers: numbered fields, each a number or some bytes.</summary>
 sealed class OnnxReader {
     const int Varint = 0, EightBytes = 1, Bytes = 2, FourBytes = 5;
+
+    /// <summary>Number types of the format of whole numbers with 8 and 16 bits, and the usual one with 32.</summary>
+    public const int UnsignedByte = 2, SignedByte = 3, UnsignedShort = 4, SignedShort = 5, SignedInteger = 6;
 
     private readonly string folder;
 
@@ -206,7 +221,7 @@ sealed class OnnxReader {
         Field shape = type.Find(field => field.Number is 2);
         int element = (int) type.Find(field => field.Number is 1).Value;
         return new OnnxDescription(fields.Find(field => field.Number is 1).Text, element is 0 ? OnnxKind.Real : KindOf(element),
-                                   shape.Number is 0 ? null : [.. Fields(shape.Content).Select(size => Fields(size.Content).Find(part => part.Number is 1) is { Number: 1 } known ? (int?) known.Value : null)]);
+                                   shape.Number is 0 ? null : [.. Fields(shape.Content).Select(size => Fields(size.Content).Find(part => part.Number is 1) is { Number: 1 } known ? (int?) known.Value : null)]) { Type = element };
     }
 
     /// <summary>Kind of numbers for a number type of the format.</summary>
@@ -224,6 +239,7 @@ sealed class OnnxReader {
         ReadOnlyMemory<byte>? raw = fields.Find(field => field.Number is 9) is { Number: 9 } inside ? inside.Content : fields.Find(field => field.Number is 14).Value is 1 ? ReadSide(fields) : (ReadOnlyMemory<byte>?) null;
         float[]? reals = null;
         long[]? wholes = null;
+        byte[]? codes = null;
         if (raw is ReadOnlyMemory<byte> bytes) {
             ReadOnlySpan<byte> span = bytes.Span;
             switch (type) {
@@ -231,8 +247,8 @@ sealed class OnnxReader {
                 case 10: reals = Reals<Half>(span, value => (float) value); break;
                 case 11: reals = Reals<double>(span, value => (float) value); break;
                 case 16: reals = Reals<ushort>(span, value => BitConverter.Int32BitsToSingle(value << 16)); break;
-                case 2 or 9: wholes = Convert<byte, long>(span, value => value); break;
-                case 3: wholes = Convert<sbyte, long>(span, value => value); break;
+                case UnsignedByte or SignedByte: codes = span.ToArray(); break;
+                case 9: wholes = Convert<byte, long>(span, value => value); break;
                 case 4: wholes = Convert<ushort, long>(span, value => value); break;
                 case 5: wholes = Convert<short, long>(span, value => value); break;
                 case 6: wholes = Convert<int, long>(span, value => value); break;
@@ -245,10 +261,12 @@ sealed class OnnxReader {
                 11 => [.. fields.Where(field => field.Number is 10).SelectMany(field => field.Form is EightBytes ? [BitConverter.Int64BitsToDouble(field.Value)] : MemoryMarshal.Cast<byte, double>(field.Content.Span).ToArray()).Select(value => (float) value)],
                 10 => [.. Small().Select(value => (float) BitConverter.UInt16BitsToHalf((ushort) value))], _ => [.. Small().Select(value => BitConverter.Int32BitsToSingle((int) value << 16))]
             };
+        } else if (type is UnsignedByte or SignedByte) {
+            codes = [.. Small().Select(value => (byte) value)];
         } else {
             wholes = [.. type is 7 or 12 or 13 ? fields.Where(field => field.Number is 7 or 11).SelectMany(field => field.Numbers()) : Small()];
         }
-        return (reals?.Length ?? wholes!.Length) == count ? new OnnxConstant(name, kind, shape, reals, wholes) : throw new FormatException($"The value '{name}' has not as many numbers as its shape says.");
+        return (reals?.Length ?? wholes?.Length ?? codes!.Length) == count ? new OnnxConstant(name, kind, shape, reals, wholes) { Type = type, Codes = codes } : throw new FormatException($"The value '{name}' has not as many numbers as its shape says.");
 
         IEnumerable<long> Small() => fields.Where(field => field.Number is 5).SelectMany(field => field.Numbers());
         static float[] Reals<TNumber>(ReadOnlySpan<byte> bytes, Converter<TNumber, float> convert) where TNumber : struct => Convert<TNumber, float>(bytes, convert);

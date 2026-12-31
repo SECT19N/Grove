@@ -100,6 +100,115 @@ public sealed class OnnxLoadTests : IDisposable {
         Expect([-1, 1, 3, 5], [1, 2, 2], 17, "InstanceNormalization", [Real([1, 2, 2], 0, 9, 4, 8), Real([2], 1, 1), Real([2], 0, 4)], ("epsilon", 0f));
     }
 
+    static OnnxNumbers Bytes(int[] shape, params double[] numbers) => new(2, shape, numbers);
+
+    static OnnxNumbers Signed(int[] shape, params double[] numbers) => new(3, shape, numbers);
+
+    /// <summary>Numbers are divided by their scale and rounded, halves to the even number. What does not fit is cut off.</summary>
+    [Fact]
+    public void RoundsNumbers() {
+        OnnxNumbers halves = Real([10], 1, 3, 5, -1, -3, 0, 600, -600, 2.2, 251);
+        Expect([0, 2, 2, 0, 0, 0, 255, 0, 1, 126], [10], 13, "QuantizeLinear", [halves, Real([], 2)]);                                         // without a zero, there are no signs
+        Expect([10, 12, 12, 10, 8, 10, 255, 0, 11, 136], [10], 13, "QuantizeLinear", [halves, Real([], 2), Bytes([], 10)]);
+        Expect([-10, -8, -8, -10, -12, -10, 127, -128, -9, 116], [10], 13, "QuantizeLinear", [halves, Real([], 2), Signed([], -10)]);
+        Expect([0, 2, 2, 0, -2, 0, 127, -128, 1, 126], [10], 21, "QuantizeLinear", [halves, Real([], 2)], ("output_dtype", 3));
+        Expect([65535, 0, 7], [3], 21, "QuantizeLinear", [Real([3], 1e6, -1e6, 0), Real([], 2), new(4, [], [7])]);
+        Expect([32767, -32768, 7], [3], 21, "QuantizeLinear", [Real([3], 1e6, -1e6, 0), Real([], 2), new(5, [], [7])]);
+        OnnxNumbers table = Real([2, 3], 1, 2, 3, 4, 5, 6);
+        Expect([1, 3, 1, 4, 6, 2], [2, 3], 13, "QuantizeLinear", [table, Real([3], 1, 1, 4), Bytes([3], 0, 1, 0)]);                                // one scale for each column
+        Expect([1, 2, 3, 2, 2, 3], [2, 3], 13, "QuantizeLinear", [table, Real([2], 1, 2), Signed([2], 0, 0)], ("axis", -2));                         // and for each row. 2.5 becomes 2
+
+        Expect([-20, 490, 2], [3], 13, "DequantizeLinear", [Bytes([3], 0, 255, 11), Real([], 2), Bytes([], 10)]);
+        Expect([-256, 254, 22], [3], 13, "DequantizeLinear", [Signed([3], -128, 127, 11), Real([], 2)]);
+        Expect([-3, 0, 6, 1.5, 4, 10], [2, 3], 13, "DequantizeLinear", [Signed([2, 3], -2, 0, 3, 1, 2, 5), Real([3], 1.5, 2, 2), Signed([3], 0, 0, 0)], ("axis", 1));
+        Expect([200000, -1], [2], 13, "DequantizeLinear", [new(6, [2], [400000, -2]), Real([], 0.5)]);
+        Assert.Contains("block_size", Assert.Throws<NotSupportedException>(() => Load(Single(21, "DequantizeLinear", [Bytes([2], 1, 2), Real([1], 1)], false, 1, ("block_size", 2)))).Message);
+
+        // The range always holds zero: -1 to 4 becomes 0 to 255.
+        IReadOnlyDictionary<string, Tensor> parts = Load(Single(17, "DynamicQuantizeLinear", [Real([4], -1, 0, 1.5, 4)], false, 3)).Forward(new Dictionary<string, Tensor> { ["a"] = Tensor.FromArray([-1, 0, 1.5f, 4], 4) });
+        Check.Close([0, 51, 127, 255], parts["out0"], 0);                          // 1.5 / (5 / 255) is 76.5, which becomes 76
+        Check.Close([5 / 255f], parts["out1"], 1e-8);
+        Check.Close([51], parts["out2"], 0);
+        Check.Close([0, 0], Load(Single(17, "DynamicQuantizeLinear", [Real([2], 0, 0)], false, 3)).Forward(new Dictionary<string, Tensor> { ["a"] = Tensor.Zeros(2) })["out0"], 0);
+    }
+
+    /// <summary>Products and convolutions of whole numbers with 8 bits, with and without a sign, and with another number that stands for zero.</summary>
+    [Fact]
+    public void MultipliesRoundedNumbers() {
+        OnnxNumbers left = Bytes([2, 3], 1, 2, 3, 255, 0, 10), right = Signed([3, 2], 1, -1, 2, -128, 3, 127);
+        Expect([14, 124, 285, 1015], [2, 2], 17, "MatMulInteger", [left, right]);
+        // [0 1 2; 254 -1 9] times [0 0; 1 -127; 2 128]
+        Expect([5, 129, 17, 1279], [2, 2], 17, "MatMulInteger", [left, right, Bytes([], 1), Signed([2], 1, -1)]);
+        Expect([-7, 253], [1, 2], 17, "MatMulInteger", [Signed([1, 2], -1, 2), Bytes([2, 2], 7, 3, 0, 128)]);
+        Expect([1, 2, 2, 4], [2, 1, 2], 17, "MatMulInteger", [Bytes([2, 1, 1], 1, 2), Bytes([1, 1, 2], 1, 2)]);
+
+        OnnxNumbers row = Bytes([1, 1, 4], 1, 2, 3, 255);
+        Expect([-1, -1, -252], [1, 1, 3], 17, "ConvInteger", [row, Signed([1, 1, 2], 1, -1)]);
+        // Around the row stands 1, which is zero here.
+        Expect([0, 0, 1, 254, 0], [1, 1, 5], 17, "ConvInteger", [Bytes([1, 1, 4], 1, 1, 2, 255), Bytes([1, 1, 2], 1, 2), Bytes([], 1), Bytes([], 1)], ("pads", new[] { 1, 1 }), ("strides", new[] { 1 }));
+        // Two groups of one channel, each with its own filter and zero
+        Expect([9, 14, 3 * 22, 3 * 26], [1, 2, 1, 2], 17, "ConvInteger", [Bytes([1, 2, 2, 3], 1, 2, 3, 2, 4, 5, 5, 6, 7, 5, 6, 7), Signed([2, 1, 2, 2], 1, 1, 1, 1, 2, 2, 2, 2), Bytes([], 0), Signed([2], 0, -1)], ("group", 2));
+    }
+
+    /// <summary>The way with special instructions and the one without give exactly the same, also at the limits of the range.</summary>
+    [Fact]
+    public void BothWaysToMultiplyAgree() {
+        Random random = new(5);
+        foreach ((int rows, int inputs, int outputs) in new[] { (1, 1, 1), (3, 5, 17), (9, 64, 40), (6, 130, 33) }) {
+            foreach (bool isSigned in new[] { false, true }) {
+                foreach (bool outputsLast in new[] { false, true }) {
+                    foreach (bool isLarge in new[] { false, true }) {
+                        byte[] codes = Fill(2 * inputs * outputs, isLarge ? isSigned ? (byte) 128 : (byte) 255 : null), values = Fill(rows * inputs, isLarge ? (byte) 255 : null);
+                        // Several parts are only used by filters, which have the outputs first.
+                        (int[] shape, int groups) = outputsLast ? (new[] { 2 * inputs, outputs }, 1) : ([2 * outputs, inputs], 2);
+                        byte[] own = outputsLast ? [.. values, .. values] : values;
+                        OnnxWeights fast = new(codes, shape, isSigned, groups, outputsLast), slow = new(codes, shape, isSigned, groups, outputsLast, isFast: false);
+                        Assert.Equal(codes, fast.Unpack());
+                        Assert.Equal(codes, slow.Unpack());
+                        long[] zeros = [.. Enumerable.Range(0, outputs).Select(output => (long) (isSigned ? output - 3 : 200 + output % 50))];
+                        Assert.Equal(slow.Multiply(own, groups - 1, 131, zeros), fast.Multiply(own, groups - 1, 131, zeros));
+                        int[] first = slow.Multiply(own, 0, 131, zeros);
+                        int width = slow.Inputs;
+                        Assert.Equal(Enumerable.Range(0, width).Sum(i => (own[i] - 131) * ((isSigned ? (sbyte) codes[outputsLast ? i * outputs : i] : codes[outputsLast ? i * outputs : i]) - (int) zeros[0])), first[0]);
+                    }
+                }
+            }
+        }
+
+        byte[] Fill(int count, byte? value) {
+            byte[] bytes = new byte[count];
+            random.NextBytes(bytes);
+            if (value is byte all) {
+                Array.Fill(bytes, all);
+            }
+            return bytes;
+        }
+    }
+
+    /// <summary>A network whose weights have 8 bits: a table, a product and a shift, as other programs write them. It keeps them in 8 bits, and says that it cannot be trained or saved.</summary>
+    [Fact]
+    public void RunsRoundedNetworks() {
+        Tensor.Seed(4);
+        float[] table = [.. Enumerable.Range(0, 24).Select(i => (i * 37 % 256 - 100) * 0.02f)], weights = [.. Enumerable.Range(0, 24).Select(i => (i * 91 % 255 - 127) * 0.01f * (1 + i % 6))];
+        OnnxModel model = Load(Model(17, [
+            Step("Gather", ["table", "x"], ["rows"]), Step("DequantizeLinear", ["rows", "step", "zero"], ["a"]), Step("Mul", ["a", "own"], ["b"]), Step("DynamicQuantizeLinear", ["b"], ["codes", "scale", "shift"]),
+            Step("MatMulInteger", ["codes", "w", "shift", "none"], ["sums"]), Step("Cast", ["sums"], ["real"], ("to", 1)), Step("Mul", ["scale", "steps"], ["factor"]), Step("Mul", ["real", "factor"], ["scaled"]), Step("Add", ["scaled", "last"], ["y"])
+        ], [("x", new OnnxNumbers(7, [1, 3], []))], ["y"],
+            Constant("table", Bytes([6, 4], [.. Enumerable.Range(0, 24).Select(i => (double) (i * 37 % 256))])), Constant("step", Real([], 0.02)), Constant("zero", Bytes([], 100)), Constant("own", Real([4], 1, 1, 1, 1)),
+            Constant("w", Signed([4, 6], [.. Enumerable.Range(0, 24).Select(i => (double) (i * 91 % 255 - 127))])), Constant("none", Signed([6], 0, 0, 0, 0, 0, 0)), Constant("steps", Real([6], 0.01, 0.02, 0.03, 0.04, 0.05, 0.06)), Constant("last", Real([6], 1, 2, 3, 4, 5, 6))));
+        Module network = model.AsModule();
+        Tensor input = Tensor.FromArray([5, 0, 2], 1, 3), shift = Tensor.FromArray([1, 2, 3, 4, 5, 6], 6);
+        Tensor expected = Tensor.FromArray(table, 6, 4).IndexSelect(0, input.Reshape(-1)).MatMul(Tensor.FromArray(weights, 4, 6)) + shift;
+        // Each of the four inputs is wrong by at most half a step, which is 1/255 of the range from -2 to 3.1.
+        double most = 5.1 / 255 / 2 * Enumerable.Range(0, 6).Max(output => Enumerable.Range(0, 4).Sum(i => Math.Abs(weights[i * 6 + output])));
+        for (int time = 0; time < 2; time++) {
+            Check.Close(expected.ToArray(), network.Forward(input), most + 1e-4);
+        }
+        Assert.Equal(["last", "own", "steps"], model.NamedParameters().Select(entry => entry.Name).Order());
+        Assert.Contains("rounded numbers", Assert.Throws<NotSupportedException>(() => network.Forward(input).Sum().Backward()).Message);
+        Assert.Contains("cannot be saved", Assert.Throws<NotSupportedException>(() => Onnx.Save(Path.Combine(folder, "again.onnx"), network, input, wholeNumbers: true)).Message);
+    }
+
     /// <summary>Weights of a loaded network learn, and it can be saved and loaded again. Single numbers and averages are no weights.</summary>
     [Fact]
     public void LearnsAndSavesAgain() {
@@ -150,9 +259,9 @@ public sealed class OnnxLoadTests : IDisposable {
     public void RefusesWhatItCannotRead() {
         (string, OnnxNumbers)[] input = [("x", Real([1, 1, 4, 4], new double[16]))];
         string message = Assert.Throws<NotSupportedException>(() => Load(Model(17, [
-            Step("Loop", ["x"], ["a"], ("body", Array.Empty<byte>())), Step("QuantizeLinear", ["a"], ["b"]), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y"], ("kernel_shape", new[] { 2, 3 }))
+            Step("Loop", ["x"], ["a"], ("body", Array.Empty<byte>())), Step("MatMulNBits", ["a"], ["b"]), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y"], ("kernel_shape", new[] { 2, 3 }))
         ], input, ["y"]))).Message;
-        Assert.All(new[] { "Loop", "QuantizeLinear", "MaxPool with different kernel_shape" }, name => Assert.Contains(name, message));
+        Assert.All(new[] { "Loop", "MatMulNBits", "MaxPool with different kernel_shape" }, name => Assert.Contains(name, message));
         Assert.DoesNotContain("Relu", message);
         Assert.Contains("texts", Assert.Throws<NotSupportedException>(() => Load(Model(17, [], [("x", new OnnxNumbers(8, [1], []))], ["x"]))).Message);
         Assert.Contains("'w'", Assert.Throws<InvalidOperationException>(() => Load(Model(17, [Step("Add", ["x", "w"], ["y"])], input, ["y"])).AsModule().Forward(Tensor.Ones(1))).Message);
