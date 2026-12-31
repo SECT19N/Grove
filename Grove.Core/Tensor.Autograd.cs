@@ -109,6 +109,14 @@ public sealed partial class Tensor {
     /// <returns>The leaf.</returns>
     internal Tensor AsLeafOf(Parameter parameter) => new(storage, shape) { owner = parameter, RequiresGrad = parameter.IsTrainable };
 
+    /// <summary>Marks a result that was calculated outside of Grove's own operations. Asking for gradients through it, or writing it down, gives an error instead of wrong numbers.</summary>
+    /// <param name="result">The result.</param>
+    /// <param name="name">What was calculated.</param>
+    /// <param name="inputs">What it was calculated from.</param>
+    /// <returns>The result.</returns>
+    internal static Tensor WithoutGradient(Tensor result, string name, params Tensor[] inputs) => OperationTrace.Add(name, Record(result, Array.ConvertAll(inputs, input => new Edge(input,
+        _ => throw new NotSupportedException($"Gradients cannot pass through '{name}', because it calculates with rounded numbers.")))), inputs);
+
     /// <summary>Remembers how to get from the gradient of a result to the gradients of its inputs.</summary>
     private static Tensor Record(Tensor result, params Edge[] inputs) {
         if (Autograd.IsRecording) {

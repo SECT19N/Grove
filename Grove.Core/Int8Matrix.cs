@@ -15,7 +15,7 @@ sealed class Int8Matrix {
     const int Quad = 4;
 
     /// <summary>Above this many inputs a sum could leave the range of 32-bit integers.</summary>
-    const int MostInputs = int.MaxValue / (255 * 127);
+    const int MostInputs = int.MaxValue / (255 * 128);
 
     private readonly int[] shape;
     private readonly bool outputsLast;
@@ -125,6 +125,38 @@ sealed class Int8Matrix {
         }
     }
 
+    /// <summary>Sum of the codes of each output.</summary>
+    public ReadOnlySpan<int> Sums => sums;
+
+    /// <summary>Multiplies rows of whole numbers with the codes. Nothing is rounded.</summary>
+    /// <param name="input">Values shaped [rows, inputs].</param>
+    /// <param name="rows">Number of rows.</param>
+    /// <returns>Sums shaped [rows, outputs].</returns>
+    public int[] MultiplyWhole(byte[] input, int rows) {
+        int[] output = new int[checked(rows * Outputs)];
+        int width = quads * Quad, blocks = (Outputs + BlockOutputs - 1) / BlockOutputs;
+        Kernels.Split((rows + Quad - 1) / Quad, (long) rows * Inputs * Outputs / 16, (start, end) => {
+            byte[] padded = ArrayPool<byte>.Shared.Rent(Quad * width);
+            Array.Clear(padded);
+            Span<int> totals = stackalloc int[Quad * BlockOutputs];
+            for (int first = start * Quad; first < Math.Min(end * Quad, rows); first += Quad) {
+                int count = Math.Min(Quad, rows - first);
+                for (int row = 0; row < count; row++) {
+                    input.AsSpan((first + row) * Inputs, Inputs).CopyTo(padded.AsSpan(row * width));
+                }
+                for (int block = 0; block < blocks; block++) {
+                    AddBlock(ref MemoryMarshal.GetArrayDataReference(padded), width, count, block, totals);
+                    int length = Math.Min(BlockOutputs, Outputs - block * BlockOutputs);
+                    for (int row = 0; row < count; row++) {
+                        totals.Slice(row * BlockOutputs, length).CopyTo(output.AsSpan((first + row) * Outputs + block * BlockOutputs));
+                    }
+                }
+            }
+            ArrayPool<byte>.Shared.Return(padded);
+        });
+        return output;
+    }
+
     /// <summary>Slides the filters over images. Each image is rounded to 8 bits over its own range.</summary>
     /// <param name="images">Values shaped [batch, channels, height, width].</param>
     /// <param name="batch">Number of images.</param>
@@ -219,26 +251,32 @@ sealed class Int8Matrix {
     internal readonly record struct Range(float Scale, int Zero) {
         /// <summary>Finds the range of some numbers.</summary>
         public static Range Of(ReadOnlySpan<float> values) {
-            Vector256<float> low = Vector256<float>.Zero, high = Vector256<float>.Zero;
-            int i = 0;
-            for (; i <= values.Length - 8; i += 8) {
-                Vector256<float> own = Vector256.Create(values[i..]);
-                low = Vector256.Min(low, own);
-                high = Vector256.Max(high, own);
-            }
-            float smallest = 0, largest = 0;
-            for (int lane = 0; lane < 8; lane++) {
-                smallest = MathF.Min(smallest, low[lane]);
-                largest = MathF.Max(largest, high[lane]);
-            }
-            for (; i < values.Length; i++) {
-                smallest = MathF.Min(smallest, values[i]);
-                largest = MathF.Max(largest, values[i]);
-            }
+            (float smallest, float largest) = LimitsOf(values);
             // Infinite and undefined inputs make the scale undefined, and with it the result.
             float scale = (largest - smallest) / 255;
             return scale is 0 ? new Range(1, 0) : new Range(scale, float.IsFinite(scale) ? Math.Clamp((int) MathF.Round(-smallest / scale), 0, 255) : 0);
         }
+    }
+
+    /// <summary>The smallest and the largest of some numbers and zero.</summary>
+    internal static (float Smallest, float Largest) LimitsOf(ReadOnlySpan<float> values) {
+        Vector256<float> low = Vector256<float>.Zero, high = Vector256<float>.Zero;
+        int i = 0;
+        for (; i <= values.Length - 8; i += 8) {
+            Vector256<float> own = Vector256.Create(values[i..]);
+            low = Vector256.Min(low, own);
+            high = Vector256.Max(high, own);
+        }
+        float smallest = 0, largest = 0;
+        for (int lane = 0; lane < 8; lane++) {
+            smallest = MathF.Min(smallest, low[lane]);
+            largest = MathF.Max(largest, high[lane]);
+        }
+        for (; i < values.Length; i++) {
+            smallest = MathF.Min(smallest, values[i]);
+            largest = MathF.Max(largest, values[i]);
+        }
+        return (smallest, largest);
     }
 
     /// <summary>Rounds numbers to whole ones within a range.</summary>
@@ -263,14 +301,7 @@ sealed class Int8Matrix {
         Span<int> totals = stackalloc int[Quad * BlockOutputs];
         for (int block = firstBlock; block < lastBlock; block++) {
             int first = block * BlockOutputs;
-            ref sbyte weights = ref codes[block * quads * Quad * BlockOutputs];
-            if (count is Quad) {
-                AddFourRows(ref rows, width, ref weights, quads, totals);
-            } else {
-                for (int row = 0; row < count; row++) {
-                    AddRow(ref Unsafe.Add(ref rows, row * width), ref weights, quads, totals[(row * BlockOutputs)..]);
-                }
-            }
+            AddBlock(ref rows, width, count, block, totals);
             int length = Math.Min(BlockOutputs, Outputs - first);
             for (int row = 0; row < count; row++) {
                 (float scale, int zero) = ranges[row];
@@ -286,6 +317,18 @@ sealed class Int8Matrix {
                     target[i] = (own[i] - zero * sums[first + i]) * (scale * scales[first + i]);
                 }
             }
+        }
+    }
+
+    /// <summary>Adds up the products of up to four rows with one block of outputs.</summary>
+    private void AddBlock(ref byte rows, int width, int count, int block, Span<int> totals) {
+        ref sbyte weights = ref codes[block * quads * Quad * BlockOutputs];
+        if (count is Quad) {
+            AddFourRows(ref rows, width, ref weights, quads, totals);
+            return;
+        }
+        for (int row = 0; row < count; row++) {
+            AddRow(ref Unsafe.Add(ref rows, row * width), ref weights, quads, totals[(row * BlockOutputs)..]);
         }
     }
 
