@@ -228,6 +228,60 @@ public sealed class EncoderFamilyTests : IDisposable {
         double[][] Normed(double[][] rows, string name) => Formulas.RmsNorm(rows, tensors[name + ".weight"], 1e-3);
     }
 
+    /// <summary>DeBERTa adds how well contents fit distances and how well distances fit contents. The text is long enough for distances that share a group.</summary>
+    [Fact]
+    public void DebertaMatchesTheFormulas() {
+        Tensor.Seed(18);
+        const int Buckets = 8, Farthest = 12, Head = Size / Heads;
+        Add("deberta.embeddings.word_embeddings.weight", Vocabulary.Length, Size);
+        Norm("deberta.embeddings.LayerNorm");
+        Add("deberta.encoder.rel_embeddings.weight", 2 * Buckets, Size);
+        Norm("deberta.encoder.LayerNorm");
+        AddDense("pooler.dense", Size, Size);
+        AddDense("classifier", 3, Size);
+        string[] Names(int layer) => [.. NamesOf("roberta", layer).Select(name => name.Replace("roberta.", "deberta.").Replace(".query", ".query_proj").Replace(".key", ".key_proj").Replace(".value", ".value_proj"))];
+        for (int layer = 0; layer < Layers; layer++) {
+            foreach ((int i, string name) in Names(layer).Index()) {
+                if (i >= 6) {
+                    Norm(name);
+                } else {
+                    AddDense(name, i is 4 ? Hidden : Size, i is 5 ? Hidden : Size);
+                }
+            }
+        }
+        Dictionary<string, object> config = new() {
+            ["model_type"] = "deberta-v2", ["hidden_size"] = Size, ["num_attention_heads"] = Heads, ["num_hidden_layers"] = Layers, ["intermediate_size"] = Hidden, ["max_position_embeddings"] = Positions, ["vocab_size"] = Vocabulary.Length, ["layer_norm_eps"] = 1e-3,
+            ["hidden_act"] = "gelu", ["type_vocab_size"] = 0, ["pad_token_id"] = 1, ["relative_attention"] = true, ["position_buckets"] = Buckets, ["max_relative_positions"] = Farthest, ["norm_rel_ebd"] = "layer_norm", ["share_att_key"] = true,
+            ["pos_att_type"] = "p2c|c2p", ["position_biased_input"] = false
+        };
+        WriteFiles(config, Around);
+
+        double[][] table = Normed(Formulas.Rows(tensors["deberta.encoder.rel_embeddings.weight"], Enumerable.Range(0, 2 * Buckets)), "deberta.encoder.LayerNorm");
+        double[][] x = Normed(Formulas.Rows(tensors["deberta.embeddings.word_embeddings.weight"], SentenceTokens), "deberta.embeddings.LayerNorm");
+        double scale = 1 / Math.Sqrt(3 * Head);
+        for (int layer = 0; layer < Layers; layer++) {
+            string[] names = Names(layer);
+            double[][] queries = Dense(x, names[0]), keys = Dense(x, names[1]), farQueries = Dense(table, names[0]), farKeys = Dense(table, names[1]);
+            double Extra(int head, int query, int key) {
+                int group = Formulas.DebertaGroup(query - key, Buckets, Farthest);
+                return scale * Enumerable.Range(head * Head, Head).Sum(i => queries[query][i] * farKeys[group][i] + farQueries[group][i] * keys[key][i]);
+            }
+            x = Normed(Formulas.Add(x, Dense(Formulas.Attend(queries, keys, Dense(x, names[2]), Heads, Heads, (head, query, key) => Extra(head, query, key), scale: scale), names[3])), names[6]);
+            x = Normed(Formulas.Add(x, Dense(Formulas.Map(Dense(x, names[4]), Formulas.Gelu), names[5])), names[7]);
+        }
+        Compare(x);
+
+        config["pos_att_type"] = new[] { "p2c", "c2p" };
+        WriteFiles(config, Around);
+        Compare(x);
+        foreach ((string setting, object? value) in new (string, object?)[] { ("pos_att_type", "c2p"), ("share_att_key", false), ("position_biased_input", null), ("conv_kernel_size", 3), ("norm_rel_ebd", "none"), ("position_buckets", -1), ("relative_attention", false) }) {
+            WriteFiles(config.Where(entry => entry.Key != setting).Append(KeyValuePair.Create(setting, value!)).ToDictionary(), Around);
+            Assert.Contains(setting, Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+        }
+
+        double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], tensors[name + ".bias"], 1e-3);
+    }
+
     /// <summary>ModernBERT joins several weights in one, and most of its layers see only near tokens and turn them with another base.</summary>
     [Theory]
     [InlineData(false), InlineData(true)]

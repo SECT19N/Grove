@@ -50,6 +50,17 @@ internal static class Formulas {
     /// <summary>The normal distribution, added up in small steps.</summary>
     public static double Gelu(double value) => value * (0.5 + Enumerable.Range(0, 2000).Sum(step => Math.Exp(-Math.Pow(value * (step + 0.5) / 2000, 2) / 2)) * value / 2000 / Math.Sqrt(2 * Math.PI));
 
+    /// <summary>Group of a signed distance in DeBERTa: small ones have their own, and larger ones share one per step of the logarithm.</summary>
+    /// <param name="distance">Query minus key.</param>
+    /// <param name="buckets">position_buckets.</param>
+    /// <param name="farthest">max_relative_positions.</param>
+    /// <returns>Row in the table of distances.</returns>
+    public static int DebertaGroup(int distance, int buckets, int farthest) {
+        int half = buckets / 2, size = Math.Abs(distance);
+        double group = size <= half ? size : Math.Ceiling(Math.Log((double) size / half) / Math.Log((farthest - 1.0) / half) * (half - 1)) + half;
+        return Math.Min(2 * buckets - 1, Math.Max(0, (int) (Math.Sign(distance) * group) + buckets));
+    }
+
     /// <summary>Group of a distance in T5: half of them for each direction.</summary>
     public static int T5Group(int query, int key, int groups, int farthest) {
         int side = groups / 2, exact = side / 2, distance = Math.Abs(query - key);

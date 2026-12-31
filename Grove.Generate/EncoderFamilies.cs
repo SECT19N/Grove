@@ -29,7 +29,8 @@ internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
         DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
-        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5
+        ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5,
+        ["deberta-v2"] = Deberta
     };
 
     /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
@@ -145,6 +146,31 @@ internal static class EncoderFamilies {
             Around = (null, "</s>"),
             // Some files hold the table of tokens twice.
             Prepare = tensors => tensors.ContainsKey("shared.weight") ? tensors.Where(entry => entry.Key is not "encoder.embed_tokens.weight").ToDictionary() : tensors
+        };
+    }
+
+    /// <summary>BERT whose attention also compares contents with distances. This is version 3, and version 2 where it has the same parts.</summary>
+    static EncoderPlan Deberta(ModelSettings settings) {
+        EncoderPlan plan = Bert(settings);
+        JsonElement kinds = settings.Part("pos_att_type");
+        string[] compared = kinds.ValueKind is JsonValueKind.Array ? [.. kinds.EnumerateArray().Select(kind => kind.GetString() ?? "")] : settings.Text("pos_att_type")?.Split('|') ?? [];
+        settings.Refuse(!settings.IsTrue("relative_attention"), "attention without distances (relative_attention)");
+        settings.Refuse(!compared.Order(StringComparer.Ordinal).SequenceEqual(["c2p", "p2c"]), $"distances of the kind '{string.Join('|', compared)}' (pos_att_type)");
+        settings.Refuse(!settings.IsTrue("share_att_key"), "own weights for the distances (share_att_key)");
+        settings.Refuse(settings.Text("norm_rel_ebd") is not "layer_norm", "distances without a norm (norm_rel_ebd)");
+        settings.Refuse(settings.Flag("position_biased_input", true), "learned positions besides the distances (position_biased_input)");
+        settings.Refuse(settings.Whole("conv_kernel_size") is > 0, "a convolution after the first layer (conv_kernel_size)");
+        settings.Refuse(settings.Whole("position_buckets") is not > 0, "distances that are not in groups (position_buckets)");
+        settings.Refuse(settings.Has("attention_head_size") || SmallerTokens(settings) is not null, "other sizes for heads or tokens (attention_head_size, embedding_size)");
+        return plan with {
+            Options = plan.Options with {
+                Segments = settings.Whole("type_vocab_size") ?? 0, Positions = PositionKind.None, DistanceVectors = 2 * (settings.Whole("position_buckets") ?? 256),
+                FarthestDistance = settings.Whole("max_relative_positions") is int own and > 0 ? own : plan.Options.MaxLength
+            },
+            Rename = WeightMap.Rules([
+                ("^deberta\\.", ""), ("^(lm|mask)_predictions\\.", null), ("^encoder\\.rel_embeddings\\.weight$", "distanceVectors"), ("^encoder\\.LayerNorm\\.", "distanceNorm."), ("^distanceNorm\\.weight$", "distanceNorm.scale"), ("^distanceNorm\\.bias$", "distanceNorm.shift"),
+                ("\\.self\\.(query|key|value)_proj\\.", ".self.$1."), .. BertNames
+            ])
         };
     }
 
