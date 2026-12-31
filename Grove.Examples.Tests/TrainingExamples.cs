@@ -328,8 +328,13 @@ public class TrainingExamples : Example {
         Console.WriteLine($"{test.Error} against {test.SeasonalError} for repeating last week");
 
         Forecast next = Forecaster.Fit(sales, options).Predict(sales);  // Middle, Low and High for the next 7 days
+
+        // Things known in advance, here holidays: one row per day, also for the 7 days to predict
+        Tensor holidays = Tensor.FromArray([.. Enumerable.Range(0, 207).Select(day => day % 31 == 17 ? 1f : 0)], 207, 1);
+        Forecast better = Forecaster.Fit(sales, options, holidays).Predict(sales, holidays);
         #endregion
         Assert.Equal([7, 1], next.Middle.Shape);
+        Assert.Equal([7, 1], better.Middle.Shape);
     }
 
     [Fact]
