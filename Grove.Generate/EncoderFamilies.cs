@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Grove.Core;
 using Grove.IO;
 using Grove.Models;
 using Grove.Nn;
@@ -24,6 +25,14 @@ internal sealed record EncoderPlan(int VocabularySize, TransformerOptions Option
     public TokenEncoder CreateNetwork() => Decoder is null ? new Bert(VocabularySize, Options, PaddingId) : (Decoder with { Options = Options }).CreateNetwork(PaddingId);
 }
 
+/// <summary>What turns the vectors of all tokens into scores for a few classes: one vector per text, a dense layer, an activation, sometimes a norm, and a last dense layer.</summary>
+/// <param name="Dense">Name of the first dense layer in the file.</param>
+/// <param name="Activation">Function after it.</param>
+/// <param name="Output">Name of the last dense layer.</param>
+/// <param name="Pooling">How the vectors of all tokens become one.</param>
+/// <param name="Norm">Name of a layer norm before the last dense layer, or null for none.</param>
+internal sealed record HeadPlan(string Dense, Func<Tensor, Tensor> Activation, string Output, TextPooling Pooling = TextPooling.First, string? Norm = null);
+
 /// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list. Families of language models need no second description.</summary>
 internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
@@ -31,6 +40,24 @@ internal static class EncoderFamilies {
         DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
         ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert, ["electra"] = Electra, ["albert"] = Albert, ["t5"] = T5,
         ["deberta-v2"] = Deberta, ["nomic_bert"] = Nomic, ["gte"] = Gte
+    };
+
+    /// <summary>The same for the last layers of models that sort texts into classes or compare two texts. See <see cref="TextScorer"/>.</summary>
+    public static IReadOnlyDictionary<string, Func<ModelSettings, HeadPlan>> Heads { get; } = new Dictionary<string, Func<ModelSettings, HeadPlan>> {
+        ["bert"] = _ => new("bert.pooler.dense", values => values.Tanh(), "classifier"),
+        ["roberta"] = _ => new("classifier.dense", values => values.Tanh(), "classifier.out_proj"),
+        ["xlm-roberta"] = _ => new("classifier.dense", values => values.Tanh(), "classifier.out_proj"),
+        ["electra"] = _ => new("classifier.dense", Activations.Gelu, "classifier.out_proj"),
+        ["distilbert"] = _ => new("pre_classifier", Activations.Relu, "classifier"),
+        ["deberta-v2"] = settings => {
+            settings.Expect("pooler_hidden_act", "the activation in the last layers", "gelu");
+            return new("pooler.dense", Activations.Gelu, "classifier");
+        },
+        ["modernbert"] = settings => {
+            settings.Expect("classifier_activation", "the activation in the last layers", "gelu");
+            settings.Expect("classifier_pooling", "one vector per text with", "cls", "mean");
+            return new("head.dense", Activations.Gelu, "classifier", settings.Text("classifier_pooling") is "mean" ? TextPooling.Mean : TextPooling.First, "head.norm");
+        }
     };
 
     /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
@@ -76,7 +103,7 @@ internal static class EncoderFamilies {
             Features = settings.Number("dim"), Heads = settings.Number("n_heads"), Layers = settings.Number("n_layers"), HiddenSize = settings.Number("hidden_dim"), MaxLength = settings.Number("max_position_embeddings"),
             NormsLast = true, Dropout = settings.Real("dropout") ?? 0, NormEpsilon = 1e-12f, Segments = 0
         }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
-            ("^distilbert\\.", ""), ("^vocab_(transform|layer_norm|projector)\\.", null), ("^transformer\\.", "encoder."), ("\\.q_lin\\.", ".self.query."), ("\\.k_lin\\.", ".self.key."), ("\\.v_lin\\.", ".self.value."), ("\\.out_lin\\.", ".output.dense."),
+            ("^distilbert\\.", ""), ("^(vocab_(transform|layer_norm|projector)|pre_classifier)\\.", null), ("^transformer\\.", "encoder."), ("\\.q_lin\\.", ".self.query."), ("\\.k_lin\\.", ".self.key."), ("\\.v_lin\\.", ".self.value."), ("\\.out_lin\\.", ".output.dense."),
             ("\\.sa_layer_norm\\.", ".attention.output.LayerNorm."), ("\\.output_layer_norm\\.", ".output.LayerNorm."), ("\\.ffn\\.lin1\\.", ".intermediate.dense."), ("\\.ffn\\.lin2\\.", ".output.dense."), .. BertNames
         ]));
     }
@@ -96,7 +123,7 @@ internal static class EncoderFamilies {
             Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.LayerWithoutShift },
             LayerAttentions = [.. Enumerable.Range(0, layers).Select(layer => (kinds is null ? layer % wholeEvery is 0 : kinds[layer] is "full_attention") ? new LayerAttention() : near)]
         }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules(
-            ("^model\\.", ""), ("^(head|decoder)\\.", null), ("^embeddings\\.tok_embeddings\\.weight$", "tokens"), ("^embeddings\\.norm\\.weight$", "tokenNorm.scale"), ("^final_norm\\.weight$", "norm.scale"), ("^layers\\.", "layer"),
+            ("^model\\.", ""), ("^(head|decoder|classifier)\\.", null), ("^embeddings\\.tok_embeddings\\.weight$", "tokens"), ("^embeddings\\.norm\\.weight$", "tokenNorm.scale"), ("^final_norm\\.weight$", "norm.scale"), ("^layers\\.", "layer"),
             ("\\.attn_norm\\.weight$", ".attentionNorm.scale"), ("\\.mlp_norm\\.weight$", ".feedForwardNorm.scale"), ("\\.attn\\.Wo\\.weight$", ".attention.outputWeights"), ("\\.mlp\\.Wo\\.weight$", ".feedForward.outputWeights"))) {
             Prepare = tensors => WeightMap.Split(WeightMap.Split(tensors, "\\.attn\\.Wqkv\\.weight$", ".attention.queryWeights", ".attention.keyWeights", ".attention.valueWeights"), "\\.mlp\\.Wi\\.weight$", ".feedForward.inputWeights", ".feedForward.gateWeights")
         };

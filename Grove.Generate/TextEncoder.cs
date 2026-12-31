@@ -32,10 +32,7 @@ public sealed class TextEncoder {
     private readonly Func<Tensor, Tensor>[] steps;
 
     private TextEncoder(TokenEncoder network, JsonTokenizer tokenizer, EncoderPlan plan, TextPooling pooling, Func<Tensor, Tensor>[] steps, bool normalizes, int maxLength, IReadOnlyDictionary<string, string> prompts, string? usualPrompt) {
-        // Some files name only an end token, because the model has no start token.
-        bool isNamed = tokenizer.StartIds.Count + tokenizer.EndIds.Count > 0;
-        start = isNamed ? [.. tokenizer.StartIds] : plan.Around.Start is string first ? [tokenizer.SpecialId(first)] : [];
-        end = isNamed ? [.. tokenizer.EndIds] : plan.Around.End is string last ? [tokenizer.SpecialId(last)] : [];
+        (start, end) = Around(tokenizer, plan);
         padding = plan.PaddingId;
         this.steps = steps;
         this.usualPrompt = usualPrompt;
@@ -46,6 +43,11 @@ public sealed class TextEncoder {
         Normalizes = normalizes;
         MaxLength = maxLength;
     }
+
+    /// <summary>Tokens before and after each text. Some files name only an end token, because the model has no start token.</summary>
+    internal static (int[] Start, int[] End) Around(JsonTokenizer tokenizer, EncoderPlan plan)
+        => tokenizer.StartIds.Count + tokenizer.EndIds.Count > 0 ? ([.. tokenizer.StartIds], [.. tokenizer.EndIds])
+            : (plan.Around.Start is string first ? [tokenizer.SpecialId(first)] : [], plan.Around.End is string last ? [tokenizer.SpecialId(last)] : []);
 
     /// <summary>The network: a <see cref="Bert"/>, or a <see cref="Gpt"/> for models that were made from a language model.</summary>
     public TokenEncoder Network { get; }
@@ -76,14 +78,8 @@ public sealed class TextEncoder {
         EncoderPlan plan = settings.Choose(EncoderFamilies.All)(settings);
         settings.Refuse(plan.Decoder is not null && !File.Exists(Path.Combine(folder, "modules.json")), "to write texts. To use a language model for vectors, its files must tell how (modules.json)");
         settings.Check();
-        TokenEncoder network = plan.CreateNetwork();
+        TokenEncoder network = CreateNetwork(plan, LanguageModel.Tensors(folder), folder, type);
         int longest = plan.Options.MaxLength;
-        network.Build(Tensor.Arange(2).Reshape(1, 2));                    // two different tokens, because a text of nothing but padding has no meaning
-        if (type is not null) {
-            network.Quantize(name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens" ? type.Value : NumberType.Float32);
-        }
-        Dictionary<string, WeightSource> tensors = LanguageModel.Tensors(folder);
-        WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
         (TextPooling pooling, Func<Tensor, Tensor>[] steps, bool normalizes) = ReadSteps(folder);
         string sentences = Path.Combine(folder, "sentence_bert_config.json");
         if (File.Exists(sentences)) {
@@ -92,9 +88,20 @@ public sealed class TextEncoder {
                 longest = Math.Min(longest, length.GetInt32());
             }
         }
-        network.SetTraining(false);
         (Dictionary<string, string> prompts, string? usual) = ReadPrompts(folder);
         return new TextEncoder(network, JsonTokenizer.Load(Path.Combine(folder, "tokenizer.json")), plan, pooling, steps, normalizes, longest, prompts, usual);
+    }
+
+    /// <summary>Creates the network of a family and fills it with the published weights.</summary>
+    internal static TokenEncoder CreateNetwork(EncoderPlan plan, Dictionary<string, WeightSource> tensors, string folder, NumberType? type) {
+        TokenEncoder network = plan.CreateNetwork();
+        network.Build(Tensor.Arange(2).Reshape(1, 2));                    // two different tokens, because a text of nothing but padding has no meaning
+        if (type is not null) {
+            network.Quantize(name => name.EndsWith("Weights", StringComparison.Ordinal) || name.EndsWith(".weights", StringComparison.Ordinal) || name is "tokens" ? type.Value : NumberType.Float32);
+        }
+        WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
+        network.SetTraining(false);
+        return network;
     }
 
     /// <summary>Reads the instructions, and the name of the one that is used if nothing else is asked for.</summary>
@@ -168,13 +175,18 @@ public sealed class TextEncoder {
             "Identity" => values => values, "Tanh" => values => values.Tanh(), "ReLU" => Activations.Relu, "GELU" => Activations.Gelu,
             _ => throw new NotSupportedException($"{path} uses the activation '{activation}', which Grove cannot do.")
         };
-        Dictionary<string, WeightSource> tensors = LanguageModel.Tensors(folder);
-        if (!tensors.TryGetValue("linear.weight", out WeightSource? weights) || weights.Shape is not [_, _]) {
-            throw new InvalidDataException($"{folder} has no weights for its dense layer (linear.weight).");
+        Func<Tensor, Tensor> dense = CreateDense(LanguageModel.Tensors(folder), "linear", folder);
+        return vectors => function(dense(vectors));
+    }
+
+    /// <summary>A dense layer with published weights, with or without offsets.</summary>
+    internal static Func<Tensor, Tensor> CreateDense(Dictionary<string, WeightSource> tensors, string name, string folder) {
+        if (!tensors.TryGetValue(name + ".weight", out WeightSource? weights) || weights.Shape is not [_, _]) {
+            throw new InvalidDataException($"{folder} has no weights for a dense layer that the model needs ({name}.weight).");
         }
         Tensor turned = weights.Read().T;
-        Tensor? offset = tensors.TryGetValue("linear.bias", out WeightSource? bias) ? bias.Read() : null;
-        return vectors => function(offset is null ? vectors.MatMul(turned) : vectors.MatMul(turned) + offset);
+        Tensor? offset = tensors.TryGetValue(name + ".bias", out WeightSource? bias) ? bias.Read() : null;
+        return vectors => offset is null ? vectors.MatMul(turned) : vectors.MatMul(turned) + offset;
     }
 
     /// <summary>Turns a text into token ids, with the start and end tokens that the model expects.</summary>
@@ -211,7 +223,7 @@ public sealed class TextEncoder {
             foreach (int[] batch in order.Chunk(batchSize)) {
                 TokenBatch input = TextBatches.Pad([.. batch.Select(text => tokens[text])], padding);
                 // The mask is given, because some models fill up with the token that also ends a text.
-                Tensor pooled = steps.Aggregate(Pool(Network.Encode(input.Tokens, mask: input.Mask), input.Mask), (current, step) => step(current));
+                Tensor pooled = steps.Aggregate(Pool(Pooling, Network.Encode(input.Tokens, mask: input.Mask), input.Mask), (current, step) => step(current));
                 int count = pooled.Size(1);
                 if (size is int kept) {
                     if (kept < 1 || kept > count) {
@@ -245,7 +257,7 @@ public sealed class TextEncoder {
     static Tensor Unit(Tensor vectors) => vectors / (vectors.Square().Sum(-1, keepDim: true).Sqrt() + 1e-12f);
 
     /// <summary>Makes one vector per text from those of its tokens.</summary>
-    private Tensor Pool(Tensor hidden, Tensor mask) => Pooling switch {
+    internal static Tensor Pool(TextPooling pooling, Tensor hidden, Tensor mask) => pooling switch {
         TextPooling.First => hidden.Slice(1, 0, 1).Squeeze(1),
         TextPooling.Last => hidden.Gather(1, (mask.Sum(1) - 1f).Reshape(hidden.Size(0), 1, 1).Expand(hidden.Size(0), 1, hidden.Size(2))).Squeeze(1),
         TextPooling.Max => Tensor.Where(mask.Unsqueeze(-1), hidden, Tensor.Full(float.NegativeInfinity, 1)).Max(1),
