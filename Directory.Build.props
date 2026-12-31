@@ -1,0 +1,8 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Samples, benchmarks and tests also start on computers that only have a newer .NET. -->
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+</Project>

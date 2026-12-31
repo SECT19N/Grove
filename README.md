@@ -6,7 +6,7 @@ A machine learning library in plain C#, with no third-party packages. It covers 
 
 ## Try it
 
-You need the .NET 11 SDK. Grove is not on NuGet yet, so clone the repository and start a sample:
+You need the .NET 10 SDK or a newer one. Grove is not on NuGet yet, so clone the repository and start a sample:
 
 ```
 dotnet run -c Release --project Grove.Samples -- spirals
