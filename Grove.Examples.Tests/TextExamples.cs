@@ -152,6 +152,22 @@ public class TextExamples : Example {
         #endregion
     }
 
+    static void Sorting() {
+        #region TextScorer
+        string[] found = ["The trains are late again because of the snow.", "He broke his leg while skiing."];  // for example the best finds of a TextEncoder
+        TextScorer scorer = TextScorer.Load("ms-marco-MiniLM-L6-v2");
+        float[] scores = scorer.Score("public transport in winter", found);  // higher for the first
+        #endregion
+    }
+
+    static void Following() {
+        #region TextScorerClasses
+        TextScorer scorer = TextScorer.Load("nli-deberta-v3-small");  // does the second text follow from the first?
+        float[] chances = scorer.Classify(["A man is eating pizza."], ["A man eats something."]).ToArray();
+        string best = scorer.Labels[chances.IndexOf(chances.Max())];  // entailment
+        #endregion
+    }
+
     static void Listening() {
         #region SpeechToText
         SpeechToText model = SpeechToText.Load("whisper-tiny");
