@@ -4,6 +4,20 @@ using System.Runtime.CompilerServices;
 
 namespace Grove.Core;
 
+/// <summary>A number for the height and one for the width.</summary>
+/// <param name="Height">Number for the height.</param>
+/// <param name="Width">Number for the width.</param>
+readonly record struct PerSide(int Height, int Width) {
+    /// <summary>The same number for both.</summary>
+    public static implicit operator PerSide(int both) => new(both, both);
+
+    /// <summary>A number for each.</summary>
+    public static implicit operator PerSide((int Height, int Width) sides) => new(sides.Height, sides.Width);
+
+    /// <summary>Whether both are the same.</summary>
+    public bool IsEven => Height == Width;
+}
+
 /// <summary>Sizes of a two-dimensional sliding window computation.</summary>
 /// <param name="Channels">Input channels.</param>
 /// <param name="Height">Input height.</param>
@@ -20,7 +34,10 @@ namespace Grove.Core;
 /// <param name="Spacing">Distance between input elements. Above 1 there are zeros in between, as in a transposed convolution.</param>
 /// <param name="Groups">Number of channel groups that do not see each other.</param>
 readonly record struct WindowShape(int Channels, int Height, int Width, int Filters, int OutputHeight, int OutputWidth, int KernelHeight, int KernelWidth,
-                                   int Top, int Left, int Stride, int Dilation, int Spacing, int Groups) {
+                                   int Top, int Left, PerSide Stride, PerSide Dilation, PerSide Spacing, int Groups) {
+    /// <summary>Whether the window moves alike in both directions.</summary>
+    public bool IsEven => Stride.IsEven && Dilation.IsEven && Spacing.IsEven;
+
     /// <summary>Weights per filter.</summary>
     public int Terms => Channels / Groups * KernelHeight * KernelWidth;
 
@@ -75,7 +92,7 @@ static class ConvolutionKernels {
         return Forward(gradient, mirrored, batch, shape with {
             Channels = shape.Filters, Height = shape.OutputHeight, Width = shape.OutputWidth,
             Filters = shape.Channels, OutputHeight = shape.Height, OutputWidth = shape.Width,
-            Top = shape.Dilation * (shape.KernelHeight - 1) - shape.Top, Left = shape.Dilation * (shape.KernelWidth - 1) - shape.Left,
+            Top = shape.Dilation.Height * (shape.KernelHeight - 1) - shape.Top, Left = shape.Dilation.Width * (shape.KernelWidth - 1) - shape.Left,
             Stride = 1, Spacing = shape.Stride
         });
     }
@@ -112,20 +129,20 @@ static class ConvolutionKernels {
     /// <param name="shape">Sizes of the windows. Channels and filters are not used.</param>
     /// <returns>The largest values, and where in the input each one was.</returns>
     public static (float[] Values, int[] Positions) MaxPool(float[] images, int planes, WindowShape shape) {
-        int planeSize = shape.Height * shape.Width, outputSize = shape.OutputHeight * shape.OutputWidth;
+        int planeSize = shape.Height * shape.Width, outputSize = shape.OutputHeight * shape.OutputWidth, down = shape.Dilation.Height, right = shape.Dilation.Width;
         float[] values = new float[checked(planes * outputSize)];
         int[] positions = new int[values.Length];
         Kernels.Split(planes, (long) values.Length * shape.KernelHeight * shape.KernelWidth, (start, end) => {
             for (int plane = start; plane < end; plane++) {
                 for (int y = 0; y < shape.OutputHeight; y++) {
-                    int top = y * shape.Stride - shape.Top, firstRow = Math.Max(top, 0), lastRow = Math.Min(top + shape.KernelHeight, shape.Height);
+                    int top = y * shape.Stride.Height - shape.Top, firstRow = Inside(top, down), lastRow = Math.Min(top + down * (shape.KernelHeight - 1) + 1, shape.Height);
                     for (int x = 0; x < shape.OutputWidth; x++) {
-                        int left = x * shape.Stride - shape.Left, firstColumn = Math.Max(left, 0), lastColumn = Math.Min(left + shape.KernelWidth, shape.Width);
+                        int left = x * shape.Stride.Width - shape.Left, firstColumn = Inside(left, right), lastColumn = Math.Min(left + right * (shape.KernelWidth - 1) + 1, shape.Width);
                         float best = float.NegativeInfinity;
                         int bestPosition = plane * planeSize + Math.Min(firstRow, shape.Height - 1) * shape.Width + Math.Min(firstColumn, shape.Width - 1);
-                        for (int row = firstRow; row < lastRow; row++) {
+                        for (int row = firstRow; row < lastRow; row += down) {
                             int rowStart = plane * planeSize + row * shape.Width;
-                            for (int position = rowStart + firstColumn; position < rowStart + lastColumn; position++) {
+                            for (int position = rowStart + firstColumn; position < rowStart + lastColumn; position += right) {
                                 float value = images[position];
                                 if (value > best || float.IsNaN(value)) {
                                     best = value;
@@ -140,6 +157,9 @@ static class ConvolutionKernels {
             }
         });
         return (values, positions);
+
+        // First place of a window that is not in front of the image.
+        static int Inside(int start, int step) => start >= 0 ? start : start + (step - 1 - start) / step * step;
     }
 
     /// <summary>A few neighbouring filters of one group.</summary>
@@ -236,15 +256,15 @@ static class ConvolutionKernels {
         public Layout(WindowShape shape) {
             this.shape = shape;
             OutputLength = (shape.OutputWidth + VectorSize - 1) / VectorSize * VectorSize;
-            partLength = OutputLength + shape.Dilation * (shape.KernelWidth - 1) / shape.Stride;
-            rowLength = shape.Stride * partLength;
-            rowCount = (shape.OutputHeight - 1) * shape.Stride + shape.Dilation * (shape.KernelHeight - 1) + 1;
+            partLength = OutputLength + shape.Dilation.Width * (shape.KernelWidth - 1) / shape.Stride.Width;
+            rowLength = shape.Stride.Width * partLength;
+            rowCount = (shape.OutputHeight - 1) * shape.Stride.Height + shape.Dilation.Height * (shape.KernelHeight - 1) + 1;
             planeSize = rowLength * rowCount + 16;                      // the gap keeps planes from competing for the same cache lines
             Size = shape.Channels * planeSize;
             Offsets = new int[shape.Channels * shape.KernelHeight * shape.KernelWidth];
             for (int term = 0; term < Offsets.Length; term++) {
-                int column = term % shape.KernelWidth * shape.Dilation, row = term / shape.KernelWidth % shape.KernelHeight * shape.Dilation, channel = term / (shape.KernelWidth * shape.KernelHeight);
-                Offsets[term] = channel * planeSize + row * rowLength + column % shape.Stride * partLength + column / shape.Stride;
+                int column = term % shape.KernelWidth * shape.Dilation.Width, row = term / shape.KernelWidth % shape.KernelHeight * shape.Dilation.Height, channel = term / (shape.KernelWidth * shape.KernelHeight);
+                Offsets[term] = channel * planeSize + row * rowLength + column % shape.Stride.Width * partLength + column / shape.Stride.Width;
             }
         }
 
@@ -255,7 +275,7 @@ static class ConvolutionKernels {
         public int Size { get; }
 
         /// <summary>Distance between two output rows.</summary>
-        public int RowStep => shape.Stride * rowLength;
+        public int RowStep => shape.Stride.Height * rowLength;
 
         /// <summary>Start of the values of each weight, over all channels.</summary>
         public int[] Offsets { get; }
@@ -269,7 +289,7 @@ static class ConvolutionKernels {
             int start = image * shape.Channels * shape.Height * shape.Width;
             for (int channel = 0; channel < shape.Channels; channel++) {
                 for (int y = 0; y < shape.Height; y++) {
-                    int row = shape.Top + y * shape.Spacing;
+                    int row = shape.Top + y * shape.Spacing.Height;
                     if (row >= 0 && row < rowCount) {
                         FillRow(images.AsSpan(start + (channel * shape.Height + y) * shape.Width, shape.Width), rows.AsSpan(channel * planeSize + row * rowLength, rowLength));
                     }
@@ -278,25 +298,26 @@ static class ConvolutionKernels {
         }
 
         private void FillRow(ReadOnlySpan<float> source, Span<float> target) {
-            if (shape.Stride is 1) {
-                int first = Math.Max(0, CeilingDivide(-shape.Left, shape.Spacing)), last = Math.Min(shape.Width, CeilingDivide(rowLength - shape.Left, shape.Spacing));
-                if (shape.Spacing is 1) {
+            int stride = shape.Stride.Width, spacing = shape.Spacing.Width;
+            if (stride is 1) {
+                int first = Math.Max(0, CeilingDivide(-shape.Left, spacing)), last = Math.Min(shape.Width, CeilingDivide(rowLength - shape.Left, spacing));
+                if (spacing is 1) {
                     if (last > first) {
                         source[first..last].CopyTo(target[(shape.Left + first)..]);
                     }
                     return;
                 }
                 for (int x = first; x < last; x++) {
-                    target[shape.Left + x * shape.Spacing] = source[x];
+                    target[shape.Left + x * spacing] = source[x];
                 }
                 return;
             }
-            for (int part = 0; part < shape.Stride; part++) {
+            for (int part = 0; part < stride; part++) {
                 // Position i of this part is column part + i * stride of the padded row.
                 Span<float> own = target.Slice(part * partLength, partLength);
-                int shift = part - shape.Left, first = Math.Max(0, CeilingDivide(-shift, shape.Stride)), last = Math.Min(partLength, CeilingDivide(shape.Width - shift, shape.Stride));
+                int shift = part - shape.Left, first = Math.Max(0, CeilingDivide(-shift, stride)), last = Math.Min(partLength, CeilingDivide(shape.Width - shift, stride));
                 for (int i = first; i < last; i++) {
-                    own[i] = source[i * shape.Stride + shift];
+                    own[i] = source[i * stride + shift];
                 }
             }
         }

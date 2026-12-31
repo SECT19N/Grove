@@ -253,6 +253,16 @@ public class CoreExamples : Example {
     }
 
     [Fact]
+    public void UnevenConvolution() {
+        #region UnevenConvolution
+        // A line of text: the height shrinks to half, but the width stays, so that no letter is lost.
+        Tensor line = Tensor.Rand(1, 3, 48, 320), filters = Tensor.Randn(16, 3, 3, 3);
+        Tensor smaller = Tensor.Convolve(line, filters, stride: (2, 1), padding: (1, 1), dilation: (1, 1));  // [1, 16, 24, 320]
+        #endregion
+        Assert.Equal([1, 16, 24, 320], smaller.Shape);
+    }
+
+    [Fact]
     public void GraphicsChip() {
         #region Device
         Module model = Networks.Cnn(10);

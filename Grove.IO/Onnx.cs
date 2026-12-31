@@ -55,6 +55,9 @@ public static class Onnx {
         if (model.Parameters().Any(parameter => parameter.Packed is not null)) {
             throw new NotSupportedException("The network has weights in a small number type. Call Quantize(NumberType.Float32) first.");
         }
+        if (All(model).Any(module => module is OnnxModel { HasInnerNetworks: true })) {
+            throw new NotSupportedException("The network came from a file with conditions or loops. Only the way that the example takes could be saved, which would be wrong for other inputs.");
+        }
         List<(Module Module, bool Mode)> modes = [.. All(model).Select(module => (module, module.IsTraining))];
         model.SetTraining(false);
         try {
@@ -276,15 +279,16 @@ public static class Onnx {
                 case "MultiplyRows":
                     return Node("MatMul", [Input(0), names.ContainsKey(operation.Inputs[1]) ? Node("Transpose", [Input(1)], ("perm", new[] { 1, 0 })) : Turned(operation.Inputs[1], twin.Inputs[1])]);
                 case "Conv" or "ConvTranspose":
-                    return Node(operation.Name, [Input(0), Input(1)], ("strides", PerSide(numbers[0], isFlat, 1)), ("pads", PerSide(numbers[1], isFlat, 2)), ("dilations", PerSide(numbers[2], isFlat, 1)), ("group", numbers[3]));
+                    return Node(operation.Name, [Input(0), Input(1)], ("strides", PerSide(0, 1)), ("pads", PerSide(2, 2)), ("dilations", PerSide(4, 1)), ("group", numbers[6]));
                 case "MaxPool":
-                    return Node("MaxPool", [Input(0)], ("kernel_shape", PerSide(numbers[0], isFlat, 1)), ("strides", PerSide(numbers[1], isFlat, 1)), ("pads", PerSide(numbers[2], isFlat, 2)));
+                    return Node("MaxPool", [Input(0)], ("kernel_shape", PerSide(0, 1)), ("strides", PerSide(2, 1)), ("pads", PerSide(4, 2)), ("dilations", PerSide(6, 1)));
                 default:
                     throw new NotSupportedException($"the operation '{operation.Name}' is not supported.");
             }
-        }
 
-        static int[] PerSide(int value, bool isFlat, int times) => [.. Enumerable.Repeat(value, (isFlat ? 1 : 2) * times)];
+            // The numbers for height and width, or only that for the width.
+            int[] PerSide(int place, int times) => [.. Enumerable.Repeat(isFlat ? new[] { numbers[place + 1] } : [numbers[place], numbers[place + 1]], times).SelectMany(sides => sides)];
+        }
 
         /// <summary>Name of a value: a result of an earlier step, or a fixed tensor.</summary>
         private string NameOf(Tensor tensor, Tensor twin, string user) {

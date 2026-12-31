@@ -167,7 +167,7 @@ public class DeviceTests {
     public void MaxPoolingMatchesTheCpu() {
         for (int round = 0; round < 30; round++) {
             WindowShape shape = RandomWindow();
-            if (shape.Dilation is not 1 || shape.Top >= shape.KernelHeight || shape.Left >= shape.KernelWidth) {
+            if (shape.Dilation != 1 || shape.Top >= shape.KernelHeight || shape.Left >= shape.KernelWidth) {
                 continue;
             }
             int planes = random.Next(1, 12);

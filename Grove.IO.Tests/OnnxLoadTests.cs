@@ -238,6 +238,146 @@ public sealed class OnnxLoadTests : IDisposable {
         }
     }
 
+    /// <summary>Windows that differ between height and width, and windows in three dimensions.</summary>
+    [Fact]
+    public void UnevenAndDeepWindows() {
+        OnnxNumbers image = Real([1, 1, 4, 3], 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), pair = Real([1, 1, 2, 1], 1, 1), cube = Real([1, 1, 2, 2, 2], 1, 2, 3, 4, 5, 6, 7, 8);
+        Expect([5, 7, 9, 17, 19, 21], [1, 1, 2, 3], 17, "Conv", [image, pair], ("strides", new[] { 2, 1 }));
+        Expect([8, 12, 14, 18], [1, 1, 2, 2], 17, "Conv", [image, pair], ("strides", new[] { 1, 2 }), ("dilations", new[] { 2, 1 }));
+        Expect([1, 0, 2, 1, 0, 2, 3, 0, 4, 3, 0, 4], [1, 1, 4, 3], 17, "ConvTranspose", [Real([1, 1, 2, 2], 1, 2, 3, 4), pair], ("strides", new[] { 2, 2 }));
+        Expect([5, 6, 11, 12], [1, 1, 2, 2], 17, "MaxPool", [image], ("kernel_shape", new[] { 2, 2 }), ("strides", new[] { 2, 1 }));
+        Expect([9, 12], [1, 1, 2, 1], 17, "MaxPool", [image], ("kernel_shape", new[] { 2, 2 }), ("dilations", new[] { 2, 2 }));
+        Expect([3, 4.5, 9, 10.5], [1, 1, 2, 2], 17, "AveragePool", [image], ("kernel_shape", new[] { 2, 2 }), ("strides", new[] { 2, 2 }), ("ceil_mode", 1));
+        Expect([36], [1, 1, 1, 1, 1], 17, "Conv", [cube, Real([1, 1, 2, 2, 2], 1, 1, 1, 1, 1, 1, 1, 1)]);
+        Expect([6, 8], [1, 1, 1, 2, 1], 17, "MaxPool", [cube], ("kernel_shape", new[] { 2, 1, 2 }));
+        Expect([4.5], [1, 1, 1, 1, 1], 17, "AveragePool", [cube], ("kernel_shape", new[] { 2, 2, 2 }));
+        Expect([1, 1, 2, 2], [1, 1, 4, 1, 1], 17, "ConvTranspose", [Real([1, 1, 2, 1, 1], 1, 2), Real([1, 1, 2, 1, 1], 1, 1)], ("strides", new[] { 2, 1, 1 }));
+        // Three dimensions with 8 bits do not work.
+        Assert.Contains("three-dimensional", Assert.Throws<NotSupportedException>(() => Load(Single(17, "ConvInteger", [new(2, [1, 1, 1, 1, 1], [1]), new(2, [1, 1, 1, 1, 1], [1])], false, 1, ("kernel_shape", new[] { 1, 1, 1 })))).Message);
+    }
+
+    static readonly OnnxNumbers Yes = new(9, [], [1]), No = new(9, [], [0]);
+
+    static OnnxNumbers Count(double number) => new(7, [], [number]);
+
+    /// <summary>Only the chosen network runs. Both see the values outside, may have weights with the same name, and can be trained.</summary>
+    [Fact]
+    public void Conditions() {
+        byte[] Branch(string kind, double weight) => Graph([Step(kind, ["doubled", "w"], ["own"])], [], ["own"], Constant("w", Real([2], weight, weight)));
+        byte[] file = Model(17, [
+            Step("Add", ["x", "x"], ["doubled"]), Step("ReduceSum", ["x"], ["sum"], ("keepdims", 0)), Step("Greater", ["sum", "zero"], ["isLarge"]),
+            Step("If", ["isLarge"], ["chosen"], ("then_branch", Branch("Mul", 10)), ("else_branch", Branch("Add", 100))), Step("Identity", ["chosen"], ["y"])
+        ], [("x", Real([2], 0, 0))], ["y"], Constant("zero", Real([], 0)));
+        OnnxModel model = Load(file);
+        Module network = model.AsModule();
+        Check.Close([20, 40], network.Forward(Tensor.FromArray([1, 2], 2)));
+        Check.Close([98, 96], network.Forward(Tensor.FromArray([-1, -2], 2)));
+        Assert.Equal(["chosen.else_branch.w", "chosen.then_branch.w"], model.NamedParameters().Select(weight => weight.Name).Order());
+
+        network.Forward(Tensor.FromArray([1, 2], 2)).Sum().Backward();
+        Dictionary<string, Parameter> weights = model.NamedParameters().ToDictionary(weight => weight.Name, weight => weight.Value);
+        Check.Close([2, 4], weights["chosen.then_branch.w"].Grad);
+        Assert.Null(weights["chosen.else_branch.w"].Grad);
+        Assert.Contains("conditions or loops", Assert.Throws<NotSupportedException>(() => Onnx.Save(Path.Combine(folder, "again.onnx"), network, Tensor.Ones(2))).Message);
+    }
+
+    /// <summary>A value is kept as long as a network further inside needs it.</summary>
+    [Fact]
+    public void ConditionsInsideOthers() {
+        byte[] deep = Graph([Step("Add", ["early", "x"], ["deepest"])], [], ["deepest"]), other = Graph([], [], ["x"]);
+        byte[] middle = Graph([Step("If", ["yes"], ["inner"], ("then_branch", deep), ("else_branch", other))], [], ["inner"]);
+        OnnxModel model = Load(Model(17, [
+            Step("Mul", ["x", "x"], ["early"]), Step("Neg", ["early"], ["unused"]), Step("If", ["yes"], ["y"], ("then_branch", middle), ("else_branch", other))
+        ], [("x", Real([2], 0, 0))], ["y"], Constant("yes", Yes)));
+        Check.Close([6, 12], model.AsModule().Forward(Tensor.FromArray([2, 3], 2)));
+    }
+
+    /// <summary>x is doubled in each round. The loop ends after a number of rounds, or when its own condition says so, and collects every round.</summary>
+    [Theory]
+    [InlineData(3, true, 1000, 3), InlineData(null, true, 20, 5), InlineData(3, false, 1000, 0), InlineData(0, true, 1000, 0)]
+    public void Loops(int? rounds, bool starts, double largest, int expected) {
+        // The number of the round has no dimension, and Concat needs one.
+        byte[] body = Graph([
+            Step("Add", ["state", "state"], ["next"]), Step("Less", ["next", "largest"], ["isSmall"]), Step("Squeeze", ["isSmall"], ["goesOn"]), Step("Unsqueeze", ["round", "first"], ["flat"]),
+            Step("Cast", ["flat"], ["number"], ("to", 1)), Step("Concat", ["next", "number"], ["row"], ("axis", 0))
+        ], [("round", Count(0)), ("before", Yes), ("state", Real([1], 0))], ["goesOn", "next", "row"]);
+        OnnxModel model = Load(Model(17, [
+            Step("Loop", [rounds is null ? "" : "rounds", "starts", "x"], ["y", "all"], ("body", body))
+        ], [("x", Real([1], 0))], ["y", "all"], Constant("rounds", Count(rounds ?? 0)), Constant("starts", starts ? Yes : No), Constant("largest", Real([1], largest)), Constant("first", Whole(0))));
+        IReadOnlyDictionary<string, Tensor> outputs = model.Forward(new Dictionary<string, Tensor> { ["x"] = Tensor.Ones(1) });
+        Check.Close([MathF.Pow(2, expected)], outputs["y"]);
+        Assert.Equal(expected, outputs["all"].Size(0));
+        Check.Close([.. Enumerable.Range(0, expected).SelectMany(round => new[] { MathF.Pow(2, round + 1), round })], outputs["all"].Reshape(-1));
+    }
+
+    /// <summary>Gradients go back through every round.</summary>
+    [Fact]
+    public void LoopsCanBeTrained() {
+        byte[] body = Graph([Step("Mul", ["state", "w"], ["next"]), Step("Identity", ["before"], ["goesOn"])], [("round", Count(0)), ("before", Yes), ("state", Real([2], 0, 0))], ["goesOn", "next"]);
+        OnnxModel model = Load(Model(17, [Step("Loop", ["rounds", "", "x"], ["y"], ("body", body))], [("x", Real([2], 0, 0))], ["y"], Constant("rounds", Count(3)), Constant("w", Real([2], 2, 3))));
+        Tensor output = model.AsModule().Forward(Tensor.Ones(2));
+        Check.Close([8, 27], output);
+        output.Sum().Backward();
+        Check.Close([12, 27], model.Parameters().Single().Grad);              // the slope of w³ is 3w²
+    }
+
+    /// <summary>A loop without an end stops with an error that names the way out.</summary>
+    [Fact]
+    public void EndlessLoopsStop() {
+        byte[] body = Graph([Step("Identity", ["before"], ["goesOn"]), Step("Add", ["state", "state"], ["next"])], [("round", Count(0)), ("before", Yes), ("state", Real([1], 0))], ["goesOn", "next"]);
+        OnnxModel Endless(string rounds) => Load(Model(17, [Step("Loop", [rounds, "", "x"], ["y"], ("body", body))], [("x", Real([1], 0))], ["y"], Constant("rounds", Count(20))));
+        OnnxModel endless = Endless(""), counted = Endless("rounds");
+        Assert.Contains("LoopLimit", Assert.Throws<InvalidOperationException>(() => endless.AsModule().Forward(Tensor.Zeros(1))).Message);
+        counted.LoopLimit = 19;
+        Assert.Contains("19 rounds", Assert.Throws<InvalidOperationException>(() => counted.AsModule().Forward(Tensor.Zeros(1))).Message);
+        counted.LoopLimit = 20;
+        Check.Close([1 << 20], counted.AsModule().Forward(Tensor.Ones(1)));
+    }
+
+    /// <summary>Running sums over the columns of a table, forwards and backwards, collected as columns or as rows.</summary>
+    [Fact]
+    public void Scans() {
+        byte[] body = Graph([Step("Add", ["sum", "part"], ["next"]), Step("Identity", ["next"], ["copy"])], [("sum", Real([2], 0, 0)), ("part", Real([2], 0, 0))], ["next", "copy"]);
+        double[][] expected = [[1, 3, 6, 4, 9, 15], [1, 4, 3, 9, 6, 15], [3, 5, 6, 6, 11, 15], [6, 5, 3, 15, 11, 6]];
+        (string, object)[][] settings = [[("scan_output_axes", new[] { 1 })], [], [("scan_input_directions", new[] { 1 }), ("scan_output_axes", new[] { -1 })],
+            [("scan_input_directions", new[] { 1 }), ("scan_output_directions", new[] { 1 }), ("scan_output_axes", new[] { 1 })]];
+        foreach ((double[] numbers, (string, object)[] own) in expected.Zip(settings)) {
+            OnnxModel model = Load(Model(17, [Step("Scan", ["start", "x"], ["last", "all"], [("body", body), ("num_scan_inputs", 1), ("scan_input_axes", new[] { 1 }), .. own])], [("x", Real([2, 3], new double[6]))], ["last", "all"], Constant("start", Real([2], 0, 0))));
+            IReadOnlyDictionary<string, Tensor> outputs = model.Forward(new Dictionary<string, Tensor> { ["x"] = Tensor.FromArray([1, 2, 3, 4, 5, 6], 2, 3) });
+            Check.Close([6, 15], outputs["last"]);
+            Check.Close(Array.ConvertAll(numbers, number => (float) number), outputs["all"]);
+        }
+    }
+
+    /// <summary>What Grove cannot do is also named if it is inside a condition.</summary>
+    [Fact]
+    public void RefusesStepsInsideOthers() {
+        byte[] strange = Graph([Step("MatMulNBits", ["x"], ["a"])], [], ["a"]);
+        string message = Assert.Throws<NotSupportedException>(() => Load(Model(17, [Step("If", ["x"], ["y"], ("then_branch", strange), ("else_branch", strange))], [("x", Real([1], 0))], ["y"]))).Message;
+        Assert.Contains("MatMulNBits", message);
+        Assert.Contains("If with no network", Assert.Throws<NotSupportedException>(() => Load(Model(17, [Step("If", ["x"], ["y"])], [("x", Real([1], 0))], ["y"]))).Message);
+    }
+
+    /// <summary>Uneven windows are saved with a number for each side.</summary>
+    [Fact]
+    public void UnevenWindowsComeBack() {
+        Tensor.Seed(6);
+        Tensor image = Tensor.Randn(2, 2, 9, 11);
+        Uneven network = new();
+        Tensor expected = network.Forward(image);
+        Onnx.Save(FilePath, network, image);
+        Check.Close(expected.ToArray(), Onnx.Load(FilePath).AsModule().Forward(image), 1e-5);
+    }
+
+    private sealed class Uneven : Module {
+        private readonly Parameter filters, spread;
+
+        public Uneven() => (filters, spread) = (AddParameter("filters", Tensor.Randn(4, 2, 3, 2)), AddParameter("spread", Tensor.Randn(4, 3, 2, 3)));
+
+        protected override Tensor Run(Tensor input)
+            => Tensor.ConvolveTransposed(Tensor.SlidingMax(Tensor.Convolve(input, filters.Value, (2, 1), (1, 0), (1, 2)), (1, 3), (1, 2), (0, 1), (2, 1)), spread.Value, (1, 3), (0, 1), (2, 1));
+    }
+
     /// <summary>Large networks keep their weights in a second file. A file must not be able to read others on the computer.</summary>
     [Fact]
     public void WeightsInASecondFile() {
@@ -259,9 +399,9 @@ public sealed class OnnxLoadTests : IDisposable {
     public void RefusesWhatItCannotRead() {
         (string, OnnxNumbers)[] input = [("x", Real([1, 1, 4, 4], new double[16]))];
         string message = Assert.Throws<NotSupportedException>(() => Load(Model(17, [
-            Step("Loop", ["x"], ["a"], ("body", Array.Empty<byte>())), Step("MatMulNBits", ["a"], ["b"]), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y"], ("kernel_shape", new[] { 2, 3 }))
+            Step("Loop", ["x"], ["a"]), Step("MatMulNBits", ["a"], ["b"]), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y", "places"], ("storage_order", 1), ("kernel_shape", new[] { 2, 3 }))
         ], input, ["y"]))).Message;
-        Assert.All(new[] { "Loop", "MatMulNBits", "MaxPool with different kernel_shape" }, name => Assert.Contains(name, message));
+        Assert.All(new[] { "Loop", "MatMulNBits", "MaxPool with the places" }, name => Assert.Contains(name, message));
         Assert.DoesNotContain("Relu", message);
         Assert.Contains("texts", Assert.Throws<NotSupportedException>(() => Load(Model(17, [], [("x", new OnnxNumbers(8, [1], []))], ["x"]))).Message);
         Assert.Contains("'w'", Assert.Throws<InvalidOperationException>(() => Load(Model(17, [Step("Add", ["x", "w"], ["y"])], input, ["y"])).AsModule().Forward(Tensor.Ones(1))).Message);
