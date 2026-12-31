@@ -114,6 +114,45 @@ public class TransformerModelTests {
         Assert.True(loss < 0.1, $"loss {loss}");
     }
 
+    /// <summary>The less common parts learn too: from some tokens, a network guesses the hidden one, which is always the one before.</summary>
+    [Fact]
+    public void LessCommonPartsLearn() {
+        TransformerOptions[] kinds = [
+            Small with { TokenSize = 12, Positions = PositionKind.None, DistanceVectors = 16, NormsLast = true, Dropout = 0 },
+            Small with { Positions = PositionKind.Rotary, Gated = true, Dropout = 0, Details = new LayerDetails { Norm = NormKind.Layer, FeedForwardBias = true } },
+            Small with { Positions = PositionKind.None, DistanceGroups = 8, HeadSize = 5, Dropout = 0, Activation = FeedForwardActivation.Relu, Details = new LayerDetails { Norm = NormKind.Rms, FeedForwardBias = false } }
+        ];
+        foreach (TransformerOptions options in kinds) {
+            Tensor.Seed(4);
+            Random random = new(4);
+            Bert model = new(12, options);
+            float loss = Train(model, new AdamW(0.004f), 250, () => {
+                Tensor input = RandomIds(random, 2, 12, 32, 6);
+                Tensor hidden = Tensor.Cat(1, input.Slice(1, 0, 3), Tensor.Ones(32, 1), input.Slice(1, 4, 6));
+                return Losses.MaskedCrossEntropy(model.Forward(hidden).Slice(1, 3, 4).Squeeze(1), input.Slice(1, 2, 3).Squeeze(1));
+            });
+            Assert.True(loss < 0.3, $"loss {loss} with {options}");
+            Assert.All(model.NamedParameters(), entry => Assert.True(entry.Value.Grad is not null, entry.Name));
+        }
+    }
+
+    /// <summary>The vectors of a language model do not depend on padding, on either side of the text. With both directions, later tokens matter.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void GptMakesVectors(bool isBoth) {
+        Tensor.Seed(5);
+        Gpt model = new(20, Small with { BothDirections = isBoth, Dropout = 0 }, modern: true, paddingId: 0);
+        float[] alone = model.Encode(Check.Of([5, 6, 7], 1, 3)).ToArray();
+        Check.Close(alone, model.Encode(Check.Of([5, 6, 7, 0, 0], 1, 5)).Slice(1, 0, 3));
+        Check.Close(alone, model.Encode(Check.Of([5, 6, 7, 9, 9], 1, 5), mask: Check.Of([1, 1, 1, 0, 0], 1, 5)).Slice(1, 0, 3));
+        Check.Close(alone, model.Encode(Check.Of([0, 0, 5, 6, 7], 1, 5)).Slice(1, 2, 5), 1e-4);
+        Assert.Equal(!isBoth, alone[..16].Zip(model.Encode(Check.Of([5, 6, 8], 1, 3)).ToArray(), (a, b) => Math.Abs(a - b)).Max() < 1e-6);
+        Assert.Throws<ArgumentException>(() => model.Encode(Check.Of([5], 1, 1), segments: Check.Of([0], 1, 1)));
+        if (isBoth) {
+            Assert.Throws<ArgumentException>(() => model.Forward(Check.Of([5], 1, 1), []));
+        }
+    }
+
     /// <summary>A vision transformer learns which half of the image is bright.</summary>
     [Fact]
     public void VisionTransformerLearns() {
