@@ -5,15 +5,15 @@ namespace Grove.Data;
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="LogMel" /></example>
 public static class AudioFile {
     /// <summary>Endings of the files that can be read.</summary>
-    internal static readonly string[] Extensions = [".wav", ".flac"];
+    internal static readonly string[] Extensions = [".wav", ".flac", ".mp3"];
 
-    /// <summary>Reads a WAV or FLAC file.</summary>
+    /// <summary>Reads a WAV, FLAC or MP3 file.</summary>
     /// <param name="path">File to read.</param>
     /// <returns>One array per channel, and the samples per second.</returns>
     public static (float[][] Channels, int SampleRate) Read(string path) {
         byte[] file = File.ReadAllBytes(path);
         try {
-            return FlacDecoder.IsFlac(file) ? FlacDecoder.Decode(file) : WavFile.Decode(file);
+            return FlacDecoder.IsFlac(file) ? FlacDecoder.Decode(file) : !WavFile.IsWav(file) && Mp3Decoder.IsMp3(file) ? Mp3Decoder.Decode(file) : WavFile.Decode(file);
         } catch (ArgumentOutOfRangeException error) {
             throw new InvalidDataException($"{path} is damaged.", error);
         } catch (InvalidDataException error) {
@@ -21,7 +21,7 @@ public static class AudioFile {
         }
     }
 
-    /// <summary>Reads a WAV or FLAC file and averages its channels.</summary>
+    /// <summary>Reads a WAV, FLAC or MP3 file and averages its channels.</summary>
     /// <param name="path">File to read.</param>
     /// <returns>The samples, and how many there are per second.</returns>
     public static (float[] Samples, int SampleRate) ReadMono(string path) {

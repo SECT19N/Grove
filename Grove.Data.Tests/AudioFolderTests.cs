@@ -61,7 +61,7 @@ public sealed class AudioFolderTests : IDisposable {
         Write("low/a.wav", Tone(300, 8000, 8000), 8000);
         Write("high/b.wav", Tone(2000, 16000, 16000), 16000);
         Write("high/deep/c.wav", Tone(2000, 1000, 8000), 8000);
-        File.WriteAllText(folder.File("low/d.mp3"), "x");
+        File.WriteAllText(folder.File("low/d.ogg"), "x");
         File.WriteAllBytes(folder.File("low/e.flac"), Bytes(Weighted));
         AudioFolder sounds = new(folder.File(""), 8000, seconds: 0.5);
         Assert.Equal(["high", "low"], sounds.Classes);

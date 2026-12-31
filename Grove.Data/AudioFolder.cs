@@ -2,14 +2,14 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Sounds as WAV or FLAC files, sorted into folders by class. The input of each sample is the sound itself, [samples], with one channel and one rate for all files.</summary>
+/// <summary>Sounds as WAV, FLAC or MP3 files, sorted into folders by class. The input of each sample is the sound itself, [samples], with one channel and one rate for all files.</summary>
 /// <remarks>
 /// <para>Use it if every sound belongs to one class. To write down speech, use <c>SpeechToText</c> or train a <c>SpeechReader</c>.</para>
 /// <para>Turn the sounds into pictures of their pitches in the loader: new Compose(new SoundAugment(16000), new LogMel(16000), new HideBands()).OnInput(). More in the <see href="https://sect19n.github.io/Grove/guides/sound.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="AudioFolder" /></example>
 public sealed class AudioFolder : IDataset<Sample>, IVersioned {
-    static readonly string[] OtherFormats = [".mp3", ".ogg", ".m4a", ".aac", ".wma", ".opus", ".aif", ".aiff"];
+    static readonly string[] OtherFormats = [".ogg", ".m4a", ".aac", ".wma", ".opus", ".aif", ".aiff"];
 
     private readonly (string Path, int Class)[] files;
     private readonly string folder;
@@ -27,7 +27,7 @@ public sealed class AudioFolder : IDataset<Sample>, IVersioned {
         this.folder = folder;
         this.sampleRate = sampleRate;
         length = seconds is null ? null : Math.Max(1, (int) (seconds.Value * sampleRate));
-        (files, Classes, Skipped) = ClassFiles.Find(folder, AudioFile.Extensions, OtherFormats, "WAV or FLAC files", classOf, classes);
+        (files, Classes, Skipped) = ClassFiles.Find(folder, AudioFile.Extensions, OtherFormats, "WAV, FLAC or MP3 files", classOf, classes);
     }
 
     /// <summary>Class names. A target of 2 means the third name.</summary>

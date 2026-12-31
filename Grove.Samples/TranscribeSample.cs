@@ -9,10 +9,10 @@ namespace Grove.Samples;
 /// <summary>Writes down what is said in a recording.</summary>
 static class TranscribeSample {
     /// <summary>Prints the text of one file.</summary>
-    /// <param name="arguments">A WAV or FLAC file, and the language, such as "en". Without a language, the model finds it out.</param>
+    /// <param name="arguments">A WAV, FLAC or MP3 file, and the language, such as "en". Without a language, the model finds it out.</param>
     public static void Run(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name a WAV or FLAC file with speech.");
+            throw new ArgumentException("Name a WAV, FLAC or MP3 file with speech.");
         }
         (float[] samples, int rate) = AudioFile.ReadMono(arguments[0]);
         SpeechToText model = SpeechToText.Load(WhisperTiny());

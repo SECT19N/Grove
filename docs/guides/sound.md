@@ -2,7 +2,7 @@
 
 ## Sounds and speech
 
-One folder of WAV or FLAC files per class is enough. `AudioFile.ReadMono` reads a single one. All sounds are brought to one rate and length, and become pictures of their pitches over time:
+One folder of WAV, FLAC or MP3 files per class is enough. `AudioFile.ReadMono` reads a single one. All sounds are brought to one rate and length, and become pictures of their pitches over time:
 
 ```csharp
 AudioFolder sounds = new("sounds", sampleRate: 16000, seconds: 2);
@@ -14,6 +14,8 @@ Sequential model = Networks.AudioCnn(sounds.Classes.Length);
 model.Fit(new DataLoader(parts[0], 32, shuffle: true, transform: augment.OnInput(), workers: 4), new CrossEntropyLoss(), 15,
     new DataLoader(parts[1], 64, transform: picture.OnInput()));
 ```
+
+MP3 files can have any sample rate and bit rate. 5 minutes of sound at 44,100 samples per second take less than a second to read on an i5-1135G7. Damaged places become silence or are skipped. Files that change between mono and stereo are refused, and so are the older Layers I and II. Grove writes only WAV (`WavFile.Write`).
 
 If several people or places are in the recordings, keep all sounds of some of them for validation. Otherwise the result looks better than it is.
 
@@ -42,7 +44,7 @@ Five voices are too few to learn from for all others, which is why the results d
 
 ```csharp
 SpeechToText model = SpeechToText.Load("whisper-tiny");
-(float[] samples, int rate) = AudioFile.ReadMono("interview.flac");           // or WAV
+(float[] samples, int rate) = AudioFile.ReadMono("interview.flac");           // or WAV or MP3
 string text = model.Transcribe(samples, rate, language: "en");               // leave out the language to detect it
 ```
 

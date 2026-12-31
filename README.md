@@ -68,7 +68,7 @@ Tensor scores = loaded.Predict(images);
 ## Limits
 
 - Made for one computer: its processor and integrated graphics. NVIDIA cards are not used in a special way, so very large networks will be slow.
-- Images: JPEG, PNG and BMP. Sound: WAV and FLAC. Video is not read.
+- Images: JPEG, PNG and BMP. Sound: WAV, FLAC and MP3. Video is not read.
 - Training uses 32-bit floats. Token and class ids are stored as floats too, which is exact up to 16.7 million.
 
 ## Tests and benchmarks
