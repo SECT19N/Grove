@@ -34,7 +34,8 @@ public static class Autograd {
 /// <param name="Parent">The input.</param>
 /// <param name="Compute">Turns the gradient of the result into the gradient of the input.</param>
 /// <param name="Accumulate">Adds straight into the gradient of the input. Cheaper when few elements were used.</param>
-readonly record struct Edge(Tensor Parent, Func<Tensor, Tensor>? Compute, Action<Tensor, float[]>? Accumulate = null);
+/// <param name="Name">The operation, for reports. Only needed with <paramref name="Accumulate"/>, because the other function consists of operations with names.</param>
+readonly record struct Edge(Tensor Parent, Func<Tensor, Tensor>? Compute, Action<Tensor, float[]>? Accumulate = null, string Name = "");
 
 /// <summary>A gradient that is still being added up.</summary>
 sealed class PartialGradient {
@@ -55,7 +56,10 @@ sealed class PartialGradient {
         gradient = gradient.Viewed(shape);
         if (total is null && shared is null) {
             shared = gradient;            // not copied until a second contribution arrives
-        } else if (shared is not null && Tensor.AddOnDevice(shared, gradient) is Tensor sum) {
+            return;
+        }
+        using OperationStep? step = OperationMeter.Step("Add", Kernels.Count(shape));
+        if (shared is not null && Tensor.AddOnDevice(shared, gradient) is Tensor sum) {
             shared = sum;
         } else {
             Kernels.AddInto(Writable(), gradient.Data);

@@ -148,6 +148,7 @@ public sealed partial class Tensor {
         }
         // Gathering row numbers of the flat tensor tells where each value belongs.
         Tensor positions = Arange(data.Length).Reshape(shape).Gather(dim, index);
+        using OperationStep? step = OperationMeter.Step("ScatterAdd", storage.Length);
         float[] output = [.. data];
         for (int i = 0; i < source.data.Length; i++) {
             output[(int) positions.data[i]] += source.data[i];
@@ -171,6 +172,7 @@ public sealed partial class Tensor {
     /// <param name="dim">Dimension to work along. Negative values count from the end.</param>
     /// <returns>Each element is the sum of all elements up to it.</returns>
     public Tensor CumSum(int dim) {
+        using OperationStep? step = OperationMeter.Step("CumSum", storage.Length);
         dim = Resolve(dim);
         (int outer, int size, int inner) = Around(dim);
         float[] output = [.. data];
@@ -187,6 +189,7 @@ public sealed partial class Tensor {
     /// <param name="keepDim">Keep the reduced dimension with size 1.</param>
     /// <returns>The products along the dimension.</returns>
     public Tensor Prod(int dim, bool keepDim = false) {
+        using OperationStep? step = OperationMeter.Step("ReduceProd", storage.Length);
         dim = Resolve(dim);
         (int outer, int size, int inner) = Around(dim);
         float[] data = this.data;
@@ -280,6 +283,7 @@ public sealed partial class Tensor {
     public static Tensor Atan2(Tensor y, Tensor x) {
         int[] result = Broadcasting.Shape(y.shape, x.shape);
         float[] vertical = y.StretchTo(result).data, horizontal = x.StretchTo(result).data;
+        using OperationStep? step = OperationMeter.Step("Atan2", vertical.Length);
         float[] angles = new float[vertical.Length];
         for (int i = 0; i < angles.Length; i++) {
             angles[i] = MathF.Atan2(vertical[i], horizontal[i]);

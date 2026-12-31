@@ -265,4 +265,19 @@ public class CoreExamples : Example {
         #endregion
         Assert.Equal([4, 10], model.Predict(photos).Shape);
     }
+
+    [Fact]
+    public void WhereTheTimeGoes() {
+        #region OperationReport
+        Module model = Networks.Cnn(10);
+        Tensor photos = Tensor.Rand(4, 3, 64, 64);
+        model.Predict(photos);                      // the first run also prepares things
+
+        OperationReport report = OperationReport.Of(() => model.Predict(photos));
+        Console.WriteLine(report);                  // a table with runs and milliseconds
+        string slowest = report.Operations[0].Name; // such as "Conv"
+        #endregion
+        Assert.Contains(slowest, report.ToString());
+        Assert.Equal(report.Operations.Max(row => row.ProcessorTime), report.Operations[0].ProcessorTime);
+    }
 }

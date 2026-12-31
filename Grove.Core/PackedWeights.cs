@@ -213,6 +213,7 @@ public sealed class PackedWeights {
     /// <returns>A tensor with the shape of the weight.</returns>
     public Tensor Unpack() {
         float[] values = new float[Kernels.Count(shape)];
+        using OperationStep? step = OperationMeter.Step("Unpack", values.Length);
         int length = RowLength;
         Kernels.Split(Rows, values.Length, (start, end) => {
             for (int row = start; row < end; row++) {

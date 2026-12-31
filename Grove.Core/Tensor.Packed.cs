@@ -12,6 +12,7 @@ public sealed partial class Tensor {
         }
         int rows = input.storage.Length / Math.Max(1, inputs);
         int[] result = [.. input.shape[..^1], outputs];
+        using OperationStep? step = OperationMeter.Step("MultiplyRows", Math.Max(input.storage.Length, weights.storage.Length));
         return OperationTrace.Add("MultiplyRows", Record(MultiplyRowsOnDevice(input, weights, rows, result) ?? new Tensor(Kernels.MatMulTransposed(input.data, weights.data, rows, inputs, outputs), result),
             new Edge(input, gradient => gradient.MatMul(weights)),
             new Edge(weights, gradient => ProductOfTurned(gradient.Reshape(-1, outputs), true, input.Reshape(-1, inputs), false))), input, weights);
@@ -26,6 +27,7 @@ public sealed partial class Tensor {
         if (input.Rank is 0 || input.Size(-1) != inputs) {
             throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
         }
+        using OperationStep? step = OperationMeter.Step("MultiplyPacked", Math.Max(input.storage.Length, (long) inputs * outputs));
         float[]? output = weights.Multiply(input.data, input.data.Length / Math.Max(1, inputs));
         if (output is null) {
             using IDisposable pause = Autograd.NoGrad();
@@ -50,6 +52,7 @@ public sealed partial class Tensor {
         }
         WindowShape window = new(shape[1], input.Size(2), input.Size(3), shape[0], OutputLength(input.Size(2), shape[2], stride, padding, dilation),
                                  OutputLength(input.Size(3), shape[3], stride, padding, dilation), shape[2], shape[3], padding, padding, stride, dilation, 1, 1);
+        using OperationStep? step = OperationMeter.Step("ConvPacked", input.storage.Length);
         return new Tensor(matrix.Convolve(input.data, input.Size(0), window, weights.Scales), [input.Size(0), shape[0], window.OutputHeight, window.OutputWidth]);
     }
 }

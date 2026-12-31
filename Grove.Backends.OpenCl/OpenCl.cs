@@ -23,7 +23,7 @@ public sealed unsafe class OpenCl : Device {
 
     private readonly nint context;
     private readonly nint device;
-    private readonly nint queue;
+    private readonly nint plainQueue;
     private readonly bool hasSubgroups;
     private readonly long largestBuffer;
     private readonly string source;
@@ -31,6 +31,9 @@ public sealed unsafe class OpenCl : Device {
     private readonly Dictionary<(string, string), nint> kernels = [];
     private readonly ConcurrentDictionary<long, ConcurrentBag<nint>> free = new();
     private readonly Lock gate = new();
+    private readonly Queue<(nint Event, string Kernel, OperationCosts Costs, OperationMeter Meter)> measured = new();
+    private nint queue;
+    private int reports;
     private long inUse;
     private long collectAt = 1L << 30;
 
@@ -40,7 +43,7 @@ public sealed unsafe class OpenCl : Device {
         nint own = device;
         context = Native.clCreateContext(null, 1, &own, 0, 0, &error);
         Check(error, "create a context");
-        queue = Native.clCreateCommandQueue(context, device, 0, &error);
+        queue = plainQueue = Native.clCreateCommandQueue(context, device, 0, &error);
         Check(error, "create a queue");
         Name = Text(device, DeviceNameInfo);
         string extensions = Text(device, ExtensionsInfo);
@@ -69,6 +72,67 @@ public sealed unsafe class OpenCl : Device {
     public void Finish() {
         lock (gate) {
             Check(Native.clFinish(queue), "finish");
+        }
+    }
+
+    // Reports
+
+    /// <summary>Lets the driver measure each kernel. That needs a queue of its own, so that nothing is slower without a report.</summary>
+    internal override void Join(OperationMeter meter) {
+        if (meter.Has(this)) {
+            return;
+        }
+        lock (gate) {
+            if (reports is 0) {
+                const ulong MeasureTime = 2;
+                int error;
+                nint own = Native.clCreateCommandQueue(context, device, MeasureTime, &error);
+                Check(error, "create a queue that measures time");
+                if (Native.clFinish(queue) is int problem and not 0) {
+                    _ = Native.clReleaseCommandQueue(own);
+                    Check(problem, "finish");
+                }
+                queue = own;
+            }
+            reports++;
+        }
+        meter.Add(this, Leave);
+    }
+
+    /// <summary>Waits for the work of a report and goes back to the queue that does not measure.</summary>
+    private void Leave() {
+        using OperationStep? step = OperationMeter.StepFor(DeviceWork.Wait);
+        lock (gate) {
+            int error = Native.clFinish(queue);
+            try {
+                CollectTimes();
+            } finally {
+                if (--reports is 0) {
+                    _ = Native.clReleaseCommandQueue(queue);
+                    queue = plainQueue;
+                }
+            }
+            Check(error, "finish");
+        }
+    }
+
+    /// <summary>Takes the times of all kernels that are done. They finish in the order in which they were started.</summary>
+    private void CollectTimes() {
+        const uint Status = 0x11D3, Start = 0x1282, End = 0x1283;
+        while (measured.TryPeek(out (nint Event, string Kernel, OperationCosts Costs, OperationMeter Meter) next)) {
+            int status = 0;
+            Check(Native.clGetEventInfo(next.Event, Status, 4, &status, null), "tell whether a kernel is done");
+            if (status > 0) {
+                return;                                          // still waiting or running. Below 0 it failed
+            }
+            measured.Dequeue();
+            ulong start = 0, end = 0;
+            if (status is 0) {
+                Check(Native.clGetEventProfilingInfo(next.Event, Start, 8, &start, null), "measure a kernel");
+                Check(Native.clGetEventProfilingInfo(next.Event, End, 8, &end, null), "measure a kernel");
+                next.Meter.AddKernel(next.Kernel, next.Costs, TimeSpan.FromMicroseconds((end - start) / 1000.0));
+            }
+            _ = Native.clReleaseEvent(next.Event);
         }
     }
 
@@ -126,6 +190,7 @@ public sealed unsafe class OpenCl : Device {
     }
 
     private Block Rent(long numbers) {
+        using OperationStep? starting = OperationMeter.StepFor(DeviceWork.Start);
         long size = Math.Max(4096, 4 * numbers + 64);                    // sub-groups read up to 16 numbers at once
         long step = Math.Max(4096, 1L << (60 - (int) long.LeadingZeroCount(size)));
         size = (size + step - 1) / step * step;                          // few different sizes, so blocks can be used again
@@ -181,9 +246,18 @@ public sealed unsafe class OpenCl : Device {
             return;
         }
         const ulong ForReading = 1, ForWriting = 4;
+        OperationMeter? meter = OperationMeter.Current;
         lock (gate) {
             int error;
             nuint bytes = 4 * (nuint) values.Length;
+            if (meter is not null) {
+                // The copy would wait for all earlier work anyway. Waiting before it only separates the two times.
+                using OperationStep? waiting = OperationMeter.StepFor(DeviceWork.Wait);
+                Check(Native.clFinish(queue), "finish");
+                OperationCosts costs = meter.CurrentCosts();
+                (write ? ref costs.BytesToDevice : ref costs.BytesFromDevice) += (long) bytes;
+            }
+            using OperationStep? copying = OperationMeter.StepFor(DeviceWork.Copy);
             void* mapped = Native.clEnqueueMapBuffer(queue, block.Handle, 1, write ? ForWriting : ForReading, 0, bytes, 0, null, null, &error);
             Check(error, "copy numbers");
             nint address = (nint) mapped;
@@ -209,6 +283,7 @@ public sealed unsafe class OpenCl : Device {
             return kernel;
         }
         int error;
+        using OperationStep? step = OperationMeter.StepFor(DeviceWork.Compile);
         if (!programs.TryGetValue(options, out nint program)) {
             byte[] text = Encoding.UTF8.GetBytes(source);
             fixed (byte* start = text) {
@@ -245,6 +320,11 @@ public sealed unsafe class OpenCl : Device {
 
     /// <summary>Starts a kernel. The numbers of the size are work items, fastest first.</summary>
     private void Run(string name, string options, (long, long, long) size, bool grouped, params ReadOnlySpan<object> arguments) {
+        OperationMeter? meter = OperationMeter.Current;
+        using OperationStep? step = OperationMeter.StepFor(DeviceWork.Start);
+        if (meter is not null) {
+            Join(meter);
+        }
         lock (gate) {
             nint kernel = Kernel(name, options);
             for (int i = 0; i < arguments.Length; i++) {
@@ -267,8 +347,13 @@ public sealed unsafe class OpenCl : Device {
                 Check(error, $"pass values to {name}");
             }
             nuint* global = stackalloc nuint[] { (nuint) size.Item1, (nuint) size.Item2, (nuint) size.Item3 }, local = stackalloc nuint[] { 16, 1, 1 };
-            Check(Native.clEnqueueNDRangeKernel(queue, kernel, 3, null, global, grouped ? local : null, 0, null, null), $"run {name}");
+            nint done = 0;
+            Check(Native.clEnqueueNDRangeKernel(queue, kernel, 3, null, global, grouped ? local : null, 0, null, meter is null ? null : &done), $"run {name}");
             _ = Native.clFlush(queue);
+            if (meter is not null) {
+                measured.Enqueue((done, name, meter.CurrentCosts(), meter));
+                CollectTimes();                                  // a long training would pile them up otherwise
+            }
         }
         foreach (object argument in arguments) {
             GC.KeepAlive(argument);                              // the driver keeps the memory until the kernel is done, and later kernels run after it
@@ -518,6 +603,10 @@ static unsafe class Native {
     [DllImport(Library)] public static extern int clEnqueueUnmapMemObject(nint queue, nint buffer, void* mapped, uint count, nint* waitFor, nint* done);
     [DllImport(Library)] public static extern int clSetKernelArg(nint kernel, uint index, nuint size, void* value);
     [DllImport(Library)] public static extern int clEnqueueNDRangeKernel(nint queue, nint kernel, uint dimensions, nuint* offset, nuint* global, nuint* local, uint count, nint* waitFor, nint* done);
+    [DllImport(Library)] public static extern int clReleaseCommandQueue(nint queue);
+    [DllImport(Library)] public static extern int clGetEventInfo(nint done, uint what, nuint size, void* value, nuint* used);
+    [DllImport(Library)] public static extern int clGetEventProfilingInfo(nint done, uint what, nuint size, void* value, nuint* used);
+    [DllImport(Library)] public static extern int clReleaseEvent(nint done);
     [DllImport(Library)] public static extern int clFinish(nint queue);
     [DllImport(Library)] public static extern int clFlush(nint queue);
     [DllImport(Library)] public static extern int clReleaseMemObject(nint buffer);

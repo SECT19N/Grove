@@ -26,6 +26,9 @@ public abstract class Device {
         return selection;
     }
 
+    /// <summary>Measures the work of this device for a report from now on. Earlier work is finished first.</summary>
+    internal abstract void Join(OperationMeter meter);
+
     /// <summary>Copies numbers to the device.</summary>
     internal abstract DeviceArray Upload(float[] values);
 

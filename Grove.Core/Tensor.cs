@@ -181,7 +181,10 @@ public sealed partial class Tensor {
 
     /// <summary>Absolute value of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Abs() => OperationTrace.Add("Abs", Record(new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign()), this);
+    public Tensor Abs() {
+        using OperationStep? step = OperationMeter.Step("Abs", storage.Length);
+        return OperationTrace.Add("Abs", Record(new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign()), this);
+    }
 
     /// <summary>Each element raised to a power.</summary>
     /// <param name="p">The exponent.</param>
@@ -235,52 +238,52 @@ public sealed partial class Tensor {
     /// <summary>1 where this is greater than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Gt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(this, other), this, other);
+    public Tensor Gt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>("Greater", this, other), this, other);
 
     /// <summary>1 where this is greater than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Gt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(this, Scalar(other)), this, Scalar(other));
+    public Tensor Gt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>("Greater", this, Scalar(other)), this, Scalar(other));
 
     /// <summary>1 where this is greater than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Ge(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(this, other), this, other);
+    public Tensor Ge(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>("GreaterOrEqual", this, other), this, other);
 
     /// <summary>1 where this is greater than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Ge(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(this, Scalar(other)), this, Scalar(other));
+    public Tensor Ge(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>("GreaterOrEqual", this, Scalar(other)), this, Scalar(other));
 
     /// <summary>1 where this is less than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Lt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(other, this), other, this);
+    public Tensor Lt(Tensor other) => OperationTrace.Add("Greater", Combine<GreaterOperation>("Greater", other, this), other, this);
 
     /// <summary>1 where this is less than other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Lt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>(Scalar(other), this), Scalar(other), this);
+    public Tensor Lt(float other) => OperationTrace.Add("Greater", Combine<GreaterOperation>("Greater", Scalar(other), this), Scalar(other), this);
 
     /// <summary>1 where this is less than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Le(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(other, this), other, this);
+    public Tensor Le(Tensor other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>("GreaterOrEqual", other, this), other, this);
 
     /// <summary>1 where this is less than or equal to other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Le(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>(Scalar(other), this), Scalar(other), this);
+    public Tensor Le(float other) => OperationTrace.Add("GreaterOrEqual", Combine<GreaterOrEqualOperation>("GreaterOrEqual", Scalar(other), this), Scalar(other), this);
 
     /// <summary>1 where this equals other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Eq(Tensor other) => OperationTrace.Add("Equal", Combine<EqualOperation>(this, other), this, other);
+    public Tensor Eq(Tensor other) => OperationTrace.Add("Equal", Combine<EqualOperation>("Equal", this, other), this, other);
 
     /// <summary>1 where this equals other, else 0.</summary>
     /// <param name="other">Value or tensor to compare with.</param>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor Eq(float other) => OperationTrace.Add("Equal", Combine<EqualOperation>(this, Scalar(other)), this, Scalar(other));
+    public Tensor Eq(float other) => OperationTrace.Add("Equal", Combine<EqualOperation>("Equal", this, Scalar(other)), this, Scalar(other));
 
     /// <summary>Picks each element from one of two tensors.</summary>
     /// <example><code source="Grove.Examples.Tests/CoreExamples.cs" region="Tensor.Where" /></example>
