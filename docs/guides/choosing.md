@@ -20,6 +20,7 @@ Start from what you have and what you want to know. Every name links to its page
 | Short sounds (WAV, FLAC or MP3) | one class per sound | <xref:Grove.Models.Networks> (`AudioCnn`) with <xref:Grove.Data.LogMel> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | Recordings of speech (WAV, FLAC or MP3) | the text | <xref:Grove.Generate.SpeechToText> | | <xref:Grove.Metrics.SpeechMetrics> |
 | Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> | | |
+| A question and a few texts | the best order of the texts | <xref:Grove.Generate.TextScorer> | | |
 | A network from another program | to run or train it | <xref:Grove.IO.Onnx> (`Load`) | | |
 | Texts | one class per text | <xref:Grove.Models.TextClassifier> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | A question | an answer in words | <xref:Grove.Generate.LanguageModel> | | |
