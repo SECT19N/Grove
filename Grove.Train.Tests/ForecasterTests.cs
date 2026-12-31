@@ -1,4 +1,5 @@
 using Grove.Data;
+using Grove.IO;
 
 namespace Grove.Train.Tests;
 
@@ -57,6 +58,93 @@ public class ForecasterTests {
         } finally {
             File.Delete(path);
         }
+    }
+
+    /// <summary>Sales with a weekly pattern, and holidays at irregular distances on which 30 more are sold.</summary>
+    static (Tensor Sales, Tensor Holidays) Shop(int length) {
+        Random random = new(5);
+        float[] holidays = new float[length];
+        for (int day = 4; day < length; day += random.Next(9, 24)) {
+            holidays[day] = 1;
+        }
+        Tensor known = Tensor.FromArray(holidays, length);
+        return (Series(length, slope: 0) + 30f * known, known);
+    }
+
+    /// <summary>With the holidays, the days themselves and those a week later, when the repeated week is wrong, are predicted much better.</summary>
+    [Fact]
+    public void KnownHolidaysHelp() {
+        (Tensor sales, Tensor holidays) = Shop(500);
+        float[] real = sales.ToArray(), special = holidays.ToArray();
+        (double Holiday, double WeekLater) Errors(Tensor? known) {
+            Tensor.Seed(1);
+            BacktestResult result = Forecaster.Backtest(sales, Weekly, rounds: 10, known);
+            (int Day, double Error)[] days = [.. result.Forecasts.SelectMany(entry => entry.Forecast.Middle.ToArray().Select((value, step) => (entry.Start + step, (double) Math.Abs(value - real[entry.Start + step]))))];
+            return (days.Where(entry => special[entry.Day] is 1).Average(entry => entry.Error), days.Where(entry => special[entry.Day - 7] is 1).Average(entry => entry.Error));
+        }
+        (double Holiday, double WeekLater) without = Errors(null), with = Errors(holidays);
+        Assert.True(with.Holiday < 0.4 * without.Holiday, $"holidays: {with.Holiday} with and {without.Holiday} without the table");
+        Assert.True(with.WeekLater < 0.7 * without.WeekLater, $"a week later: {with.WeekLater} with and {without.WeekLater} without the table");
+    }
+
+    /// <summary>A round sees what is known about its own days, but nothing about later ones.</summary>
+    [Fact]
+    public void BacktestDoesNotSeeLaterKnownValues() {
+        ForecastOptions quick = Weekly with { Epochs = 2 };
+        (Tensor sales, Tensor holidays) = Shop(120);
+        float[] changedSales = sales.ToArray(), changedKnown = holidays.ToArray();
+        for (int day = 113; day < 120; day++) {
+            changedSales[day] = 1000;
+            changedKnown[day] = 5;
+        }
+        Forecast[] Rounds(Tensor series, Tensor known) {
+            Tensor.Seed(1);
+            return [.. Forecaster.Backtest(series, quick, rounds: 2, known).Forecasts.Select(entry => entry.Forecast)];
+        }
+        Forecast[] first = Rounds(sales, holidays), second = Rounds(Tensor.FromArray(changedSales, 120), Tensor.FromArray(changedKnown, 120));
+        Assert.Equal(first[0].Middle.ToArray(), second[0].Middle.ToArray());
+        Assert.NotEqual(first[1].Middle.ToArray(), second[1].Middle.ToArray());
+    }
+
+    /// <summary>Several columns on both sides, one of which never changes. Rows that are not needed make no difference, and a file keeps everything.</summary>
+    [Fact]
+    public void KnownColumnsAndFiles() {
+        (Tensor all, Tensor holidays) = Shop(160);
+        Tensor sales = all.Slice(0, 0, 150), both = Tensor.Stack(1, sales, 500f - sales), known = Tensor.Stack(1, holidays, Tensor.Full(3, 160), 1000f + 50f * holidays);
+        ForecastOptions quick = Weekly with { Epochs = 3 };
+        Tensor.Seed(1);
+        Forecaster model = Forecaster.Fit(both, quick, known);
+        Tensor.Seed(1);
+        Forecaster exact = Forecaster.Fit(both, quick, known.Slice(0, 0, 150));
+        float[] expected = model.Predict(both, known).High.ToArray();
+        Assert.All(expected, value => Assert.True(float.IsFinite(value)));
+        Assert.Equal(expected, exact.Predict(both, known.Slice(0, 0, 157)).High.ToArray());
+        string path = Path.GetTempFileName();
+        try {
+            model.Save(path);
+            Assert.Equal(expected, Forecaster.Load(path).Predict(both, known).High.ToArray());
+            Forecaster.Fit(both, quick).Save(path);
+            Assert.DoesNotContain("known", ModelFile.Open(path).Notes["forecaster"]);           // the same file as before there were such tables
+            Assert.Equal([7, 2], Forecaster.Load(path).Predict(both).Middle.Shape);
+        } finally {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Tables that do not fit the series or the model give a clear error.</summary>
+    [Fact]
+    public void BadKnownValuesThrow() {
+        ForecastOptions quick = Weekly with { Epochs = 1 };
+        Tensor sales = Series(100), known = Tensor.Zeros(107);
+        Forecaster with = Forecaster.Fit(sales, quick, known), without = Forecaster.Fit(sales, quick);
+        Assert.Contains("at least 100", Assert.Throws<ArgumentException>(() => Forecaster.Fit(sales, quick, Tensor.Zeros(99))).Message);
+        Assert.Contains("at least 100", Assert.Throws<ArgumentException>(() => Forecaster.Backtest(sales, quick, 2, Tensor.Zeros(99))).Message);
+        Assert.Contains("at least 107", Assert.Throws<ArgumentException>(() => with.Predict(sales, Tensor.Zeros(106))).Message);
+        Assert.Contains("missing", Assert.Throws<ArgumentException>(() => Forecaster.Fit(sales, quick, Tensor.Full(float.NaN, 100))).Message);
+        Assert.Contains("shaped", Assert.Throws<ArgumentException>(() => Forecaster.Fit(sales, quick, Tensor.Zeros(100, 1, 1))).Message);
+        Assert.Contains("1 columns", Assert.Throws<ArgumentException>(() => with.Predict(sales, Tensor.Zeros(107, 2))).Message);
+        Assert.Contains("trained with", Assert.Throws<ArgumentException>(() => with.Predict(sales)).Message);
+        Assert.Contains("trained without", Assert.Throws<ArgumentException>(() => without.Predict(sales, known)).Message);
     }
 
     /// <summary>Unusable series and settings give a clear error.</summary>

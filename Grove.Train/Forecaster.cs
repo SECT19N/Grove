@@ -52,7 +52,7 @@ public sealed record BacktestResult(double Error, double SeasonalError, double I
 }
 
 /// <summary>Continues series of numbers, such as sales per day. A small network learns how the next values differ from the last season.</summary>
-/// <remarks>Use it for sales, visitors, temperatures and the like. Always run the backtest first: if repeating the last season is as good, do that. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
+/// <remarks>Use it for sales, visitors, temperatures and the like. Always run the backtest first: if repeating the last season is as good, do that. Holidays, prices and other things that are known in advance go into a second table. More in the <see href="https://sect19n.github.io/Grove/guides/tables.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Forecaster" /></example>
 public sealed class Forecaster {
     const string Note = "forecaster";
@@ -60,24 +60,28 @@ public sealed class Forecaster {
     private readonly Module network;
     private readonly ForecastOptions options;
     private readonly float[] scales;
+    private readonly ColumnScaler? knownScaler;
 
-    private Forecaster(Module network, ForecastOptions options, float[] scales) {
+    private Forecaster(Module network, ForecastOptions options, float[] scales, ColumnScaler? knownScaler) {
         this.network = network;
         this.options = options;
         this.scales = scales;
+        this.knownScaler = knownScaler;
     }
 
     /// <summary>Trains a network on a series.</summary>
     /// <param name="series">Values at equal distances in time, oldest first, [time] or [time, columns]. Columns are predicted together and can help each other.</param>
     /// <param name="options">Settings. Set at least the steps and the season.</param>
+    /// <param name="known">Things that are known in advance, such as holidays (0 or 1) or prices, [time] or [time, columns], or null. The first row belongs to the first value of the series, and rows after its end are ignored. Only give what is really known before the day comes: planned prices, but not the measured weather.</param>
     /// <returns>The trained model.</returns>
-    public static Forecaster Fit(Tensor series, ForecastOptions options) {
+    public static Forecaster Fit(Tensor series, ForecastOptions options, Tensor? known = null) {
         Check(options);
         series = Prepare(series);
         int past = options.Past, columns = series.Size(1);
         if (series.Size(0) < past + options.Steps + 1) {
             throw new ArgumentException($"The series has {series.Size(0)} values, but {past} past values and {options.Steps} steps need at least {past + options.Steps + 1}.", nameof(series));
         }
+        known = known is null ? null : PrepareKnown(known, series.Size(0));
         float[] values = series.ToArray(), scales = new float[columns];
         for (int column = 0; column < columns; column++) {
             double total = 0;
@@ -90,33 +94,51 @@ public sealed class Forecaster {
         // The outputs also see the inputs directly, so simple relations need no hidden layer.
         Sequential network = new(new Concatenate(new Identity(), new Sequential(new Dense(options.HiddenSize, Activations.Gelu), new Dropout(0.1f))), new Dense(3 * options.Steps * columns));
         TensorDataset windows = Tables.Windows(series, past, options.Steps);
-        Forecaster model = new(network, options, scales);
+        Forecaster model = new(network, options, scales, known is null ? null : ColumnScaler.Standard(known));
+        Tensor inputs = model.Inputs(windows.Inputs);
+        if (known is not null) {
+            TensorDataset knownWindows = Tables.Windows(known, past, options.Steps);
+            inputs = model.WithKnown(inputs, Tensor.Cat(1, knownWindows.Inputs, knownWindows.Targets));
+        }
         Tensor targets = (windows.Targets - model.LastSeason(windows.Inputs)) / model.Scale;
-        network.Fit(new TensorDataset(model.Inputs(windows.Inputs), targets.Reshape(targets.Size(0), -1)), new RangeLoss(options.Range), options.Epochs, optimizer: new AdamW(0.002f), quiet: true);
+        network.Fit(new TensorDataset(inputs, targets.Reshape(targets.Size(0), -1)), new RangeLoss(options.Range), options.Epochs, optimizer: new AdamW(0.002f), quiet: true);
         return model;
     }
 
     /// <summary>Predicts the values that follow.</summary>
     /// <param name="history">The latest values, shaped like the training series. Only the last ones are used.</param>
+    /// <param name="known">The things known in advance, if the model was trained with them. The first row belongs to the first value of the history, and the table reaches at least <c>Steps</c> rows further. Rows after that are ignored.</param>
     /// <returns>The forecast.</returns>
-    public Forecast Predict(Tensor history) {
+    public Forecast Predict(Tensor history, Tensor? known = null) {
         history = Prepare(history);
         int past = options.Past, time = history.Size(0), columns = scales.Length;
         if (history.Size(1) != columns || time < past) {
             throw new ArgumentException($"The model needs at least {past} past values of {columns} columns, but got [{string.Join(", ", history.Shape)}].", nameof(history));
         }
         Tensor window = history.Slice(0, time - past, time).Unsqueeze(0);
-        Tensor output = network.Predict(Inputs(window)).Reshape(3, options.Steps, columns) * Scale + LastSeason(window);
+        Tensor inputs = Inputs(window);
+        if (knownScaler is null != known is null) {
+            throw new ArgumentException(known is null ? "The model was trained with things known in advance. Give them for the history and the steps to predict." : "The model was trained without things known in advance, so it cannot use them.", nameof(known));
+        }
+        if (known is not null) {
+            known = PrepareKnown(known, time + options.Steps);
+            if (known.Size(1) != knownScaler!.Offset.Size(0)) {
+                throw new ArgumentException($"The model was trained with {knownScaler.Offset.Size(0)} columns known in advance, but got {known.Size(1)}.", nameof(known));
+            }
+            inputs = WithKnown(inputs, known.Slice(0, time - past, time + options.Steps).Unsqueeze(0));
+        }
+        Tensor output = network.Predict(inputs).Reshape(3, options.Steps, columns) * Scale + LastSeason(window);
         Tensor middle = output.Slice(0, 0, 1).Squeeze(0);
         return new Forecast(middle, output.Slice(0, 1, 2).Squeeze(0).Minimum(middle), output.Slice(0, 2, 3).Squeeze(0).Maximum(middle));
     }
 
-    /// <summary>Tests how good forecasts would have been: trains on the start of the series, predicts what follows, and repeats this later in time. Nothing from the future is ever used.</summary>
+    /// <summary>Tests how good forecasts would have been: trains on the start of the series, predicts what follows, and repeats this later in time. Nothing from the future is ever used, except what <paramref name="known"/> says about the predicted steps.</summary>
     /// <param name="series">Values shaped [time] or [time, columns].</param>
     /// <param name="options">Settings.</param>
     /// <param name="rounds">Number of trainings. The tested parts follow each other and end with the series.</param>
+    /// <param name="known">Things that are known in advance, such as holidays (0 or 1) or prices, [time] or [time, columns], or null. The first row belongs to the first value of the series. With values that were only measured later, such as the weather, the errors look far too good.</param>
     /// <returns>The errors, next to those of repeating the last season.</returns>
-    public static BacktestResult Backtest(Tensor series, ForecastOptions options, int rounds = 5) {
+    public static BacktestResult Backtest(Tensor series, ForecastOptions options, int rounds = 5, Tensor? known = null) {
         Check(options);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rounds);
         series = Prepare(series);
@@ -124,13 +146,14 @@ public sealed class Forecaster {
         if (first < options.Past + steps + 1) {
             throw new ArgumentException($"The series is too short for {rounds} rounds of {steps} steps.", nameof(series));
         }
+        known = known is null ? null : PrepareKnown(known, series.Size(0));
         double error = 0, seasonal = 0, inside = 0;
         List<(int, Forecast)> forecasts = [];
         for (int start = first; start < series.Size(0); start += steps) {
-            Tensor known = series.Slice(0, 0, start), real = series.Slice(0, start, start + steps);
-            Forecaster model = Fit(known, options);
-            Forecast forecast = model.Predict(known);
-            Tensor simple = model.LastSeason(known.Slice(0, start - options.Past, start).Unsqueeze(0)).Squeeze(0);
+            Tensor before = series.Slice(0, 0, start), real = series.Slice(0, start, start + steps);
+            Forecaster model = Fit(before, options, known);
+            Forecast forecast = model.Predict(before, known);
+            Tensor simple = model.LastSeason(before.Slice(0, start - options.Past, start).Unsqueeze(0)).Squeeze(0);
             error += (forecast.Middle - real).Abs().Mean().Item() / rounds;
             seasonal += (simple - real).Abs().Mean().Item() / rounds;
             inside += (real.Ge(forecast.Low) * forecast.High.Ge(real)).Mean().Item() / rounds;
@@ -141,11 +164,18 @@ public sealed class Forecaster {
 
     /// <summary>Writes the model to a file.</summary>
     /// <param name="path">File to create or replace.</param>
-    public void Save(string path) => ModelFile.Save(path, network, new Dictionary<string, string> {
-        [Note] = new JsonObject {
-            ["steps"] = options.Steps, ["season"] = options.Season, ["past"] = options.Past, ["range"] = options.Range, ["scales"] = new JsonArray([.. scales.Select(scale => JsonValue.Create(scale))])
-        }.ToJsonString()
-    });
+    public void Save(string path) {
+        JsonObject note = new() {
+            ["steps"] = options.Steps, ["season"] = options.Season, ["past"] = options.Past, ["range"] = options.Range, ["scales"] = Numbers(scales)
+        };
+        if (knownScaler is not null) {
+            note["knownOffsets"] = Numbers(knownScaler.Offset.ToArray());
+            note["knownScales"] = Numbers(knownScaler.Scale.ToArray());
+        }
+        ModelFile.Save(path, network, new Dictionary<string, string> { [Note] = note.ToJsonString() });
+
+        static JsonArray Numbers(float[] values) => new([.. values.Select(value => JsonValue.Create(value))]);
+    }
 
     /// <summary>Reads a file written by <see cref="Save"/>.</summary>
     /// <param name="path">File to read.</param>
@@ -157,9 +187,15 @@ public sealed class Forecaster {
         }
         using JsonDocument json = JsonDocument.Parse(text);
         JsonElement root = json.RootElement;
+        float[] Numbers(string name) => [.. root.GetProperty(name).EnumerateArray().Select(value => value.GetSingle())];
+        ColumnScaler? knownScaler = null;                        // files without things known in advance have no such entries
+        if (root.TryGetProperty("knownOffsets", out _)) {
+            float[] offsets = Numbers("knownOffsets"), knownScales = Numbers("knownScales");
+            knownScaler = new ColumnScaler(Tensor.FromArray(offsets, offsets.Length), Tensor.FromArray(knownScales, knownScales.Length));
+        }
         return new Forecaster(saved.Model, new ForecastOptions {
             Steps = root.GetProperty("steps").GetInt32(), Season = root.GetProperty("season").GetInt32(), InputLength = root.GetProperty("past").GetInt32(), Range = root.GetProperty("range").GetSingle()
-        }, [.. root.GetProperty("scales").EnumerateArray().Select(scale => scale.GetSingle())]);
+        }, Numbers("scales"), knownScaler);
     }
 
     private Tensor Scale => Tensor.FromArray(scales, scales.Length);
@@ -169,6 +205,9 @@ public sealed class Forecaster {
         Tensor level = windows.Slice(1, options.Past - options.Season, options.Past).Mean(1, keepDim: true);
         return ((windows - level) / Scale).Reshape(windows.Size(0), -1);
     }
+
+    /// <summary>Adds what is known about the past and the steps to predict. The past part shows whether the last season was a usual one. Windows are [count, past + steps, columns].</summary>
+    private Tensor WithKnown(Tensor inputs, Tensor windows) => Tensor.Cat(1, inputs, knownScaler!.Apply(windows).Reshape(windows.Size(0), -1));
 
     /// <summary>The last season, repeated as often as needed. Windows are [count, past, columns].</summary>
     private Tensor LastSeason(Tensor windows)
@@ -190,6 +229,21 @@ public sealed class Forecaster {
             throw new ArgumentException("The series has missing or infinite values. Fill the gaps first.", nameof(series));
         }
         return series.Rank switch { 1 => series.Unsqueeze(1), 2 => series, _ => throw new ArgumentException("A series is shaped [time] or [time, columns].", nameof(series)) };
+    }
+
+    /// <summary>Checks the things known in advance and leaves out the rows that are not needed.</summary>
+    private static Tensor PrepareKnown(Tensor known, int rows) {
+        if (known.Rank is not (1 or 2)) {
+            throw new ArgumentException("Things known in advance are shaped [time] or [time, columns].", nameof(known));
+        }
+        if (known.Size(0) < rows) {
+            throw new ArgumentException($"The table of things known in advance has {known.Size(0)} rows, but needs at least {rows}.", nameof(known));
+        }
+        known = known.Slice(0, 0, rows);
+        if (known.ToArray().Any(value => !float.IsFinite(value))) {
+            throw new ArgumentException("The table of things known in advance has missing or infinite values. Fill the gaps first.", nameof(known));
+        }
+        return known.Rank is 1 ? known.Unsqueeze(1) : known;
     }
 
     /// <summary>The outputs hold the middle, the low end and the high end one after another.</summary>

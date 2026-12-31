@@ -38,8 +38,36 @@ Forecast next = Forecaster.Fit(sales, options).Predict(sales);                  
 
 - **Always look at the backtest first.** It trains on the start of the series only, predicts what follows, and repeats this later in time. It also shows the error of simply repeating the last season. If the model is not clearly better, use that instead.
 - 80 % of the real values should lie between `Low` and `High`. The backtest shows how many really do.
-- Several columns are predicted together. Holidays, prices and other things that are known in advance cannot be given. Fill gaps before.
+- Several columns are predicted together. Fill gaps before.
 - In the sample `forecast`, with made-up sales, the mean error is 6.3 instead of 7.3 for repeating the last week, and 75 % of the values lie in the range.
+
+### Things known in advance
+
+Holidays, prices, planned advertising or opening hours of the coming days go into a second table:
+
+```csharp
+Tensor known = CsvTable.Load("calendar.csv").ToTensor("holiday", "price");                        // starts on the same day as the sales and reaches 14 days further
+Console.WriteLine(Forecaster.Backtest(sales, options, known: known));
+
+Forecast next = Forecaster.Fit(sales, options, known).Predict(sales, known);
+```
+
+- The first rows of both tables must belong to the same day. Training needs a row for every day of the series, and `Predict` also one for every day to predict. Further rows are ignored.
+- **Only give what is really known before the day comes.** The measured weather of tomorrow is not. With it, the backtest looks far too good, and the real forecasts are worse.
+- The model has to see enough examples. A kind of day that never occurred in the past cannot be learned.
+
+The sample `bikes` predicts the rented bikes in Washington, D.C., 14 days ahead, for casual and registered riders. It tests the last 182 days of 2012. The mean errors in riders per day:
+
+| | All days | 6 holidays |
+|---|---|---|
+| Repeating the last week | 615 | 1483 |
+| Nothing known in advance | 583 | 1510 |
+| Weekends known | 583 | 1444 |
+| Weekends and holidays known | 537 | 1158 |
+
+Six holidays are few, so take the last column as a rough number. With the start of the training data moved by one to five weeks, the errors on holidays were between 1139 and 1184 with the holidays, and between 1515 and 1568 with nothing known. On the 5 days that come a week after a holiday, the table did not help: 347 instead of 342.
+
+The data is [Bike Sharing](https://doi.org/10.24432/C5W894) by Hadi Fanaee-T, UCI Machine Learning Repository, 2013, licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It also holds the weather, which the sample leaves out because it was measured on the day itself.
 
 ## Unusual rows and groups
 
