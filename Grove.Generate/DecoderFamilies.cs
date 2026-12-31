@@ -18,7 +18,8 @@ internal sealed record DecoderPlan(int VocabularySize, TransformerOptions Option
     public Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? Prepare { get; init; }
 
     /// <summary>Creates the network, still without the published weights.</summary>
-    public Gpt CreateNetwork() => new(VocabularySize, Options, IsModern, KeyValueHeads);
+    /// <param name="paddingId">Token that fills up short texts, or null. Only needed to make vectors.</param>
+    public Gpt CreateNetwork(int? paddingId = null) => new(VocabularySize, Options, IsModern, KeyValueHeads, paddingId);
 }
 
 /// <summary>The families of language models that <see cref="LanguageModel"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list.</summary>
@@ -48,14 +49,14 @@ internal static class DecoderFamilies {
     /// <summary>Four norms in each layer, gates with GELU, and most layers see only near tokens and turn them with another base.</summary>
     static DecoderPlan Gemma3(ModelSettings settings) {
         settings.Refuse(settings.Has("attn_logit_softcapping") || settings.Has("final_logit_softcapping"), "limited scores (attn_logit_softcapping, final_logit_softcapping)");
-        settings.Refuse(settings.IsTrue("use_bidirectional_attention"), "attention in both directions (use_bidirectional_attention)");
+        bool isBoth = settings.IsTrue("use_bidirectional_attention");           // EmbeddingGemma. The window then is for both sides together
         settings.Expect("hidden_activation", "the activation", "gelu_pytorch_tanh");
         DecoderPlan plan = Llama(settings, isTied: true, knowsLayerTypes: true);
         int layers = plan.Options.Layers, every = settings.Whole("sliding_window_pattern") ?? settings.Whole("_sliding_window_pattern") ?? 6;
         bool[] isNear = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() is not "full_attention")] : [.. Enumerable.Range(1, layers).Select(layer => layer % every is not 0)];
-        LayerAttention near = new(settings.Number("sliding_window"), settings.RotaryBaseOf("sliding_attention") ?? settings.Real("rope_local_base_freq") ?? 10000);
+        LayerAttention near = new(isBoth ? settings.Number("sliding_window") / 2 + 1 : settings.Number("sliding_window"), settings.RotaryBaseOf("sliding_attention") ?? settings.Real("rope_local_base_freq") ?? 10000);
         return WithNames(With(plan, options => options with {
-            QueryNorms = true, TokenFactor = MathF.Sqrt(options.Features), Activation = FeedForwardActivation.GeluTanh, LayerAttentions = [.. isNear.Select(own => own ? near : new LayerAttention())],
+            BothDirections = isBoth, QueryNorms = true, TokenFactor = MathF.Sqrt(options.Features), Activation = FeedForwardActivation.GeluTanh, LayerAttentions = [.. isNear.Select(own => own ? near : new LayerAttention())],
             RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("rope_theta") ?? 1_000_000,
             Details = new LayerDetails { Placement = NormPlacement.Around, AttentionScale = 1 / MathF.Sqrt(settings.Real("query_pre_attn_scalar") ?? 256) }
         }), ("\\.post_attention_layernorm\\.weight$", ".attentionOutputNorm.scale"), ("\\.pre_feedforward_layernorm\\.weight$", ".feedForwardNorm.scale"), ("\\.post_feedforward_layernorm\\.weight$", ".feedForwardOutputNorm.scale")) with {

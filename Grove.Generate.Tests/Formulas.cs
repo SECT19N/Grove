@@ -54,7 +54,8 @@ internal static class Formulas {
     /// <param name="sees">Number to add to the score of (head, query, key), or null if the query does not see the key.</param>
     /// <param name="rotaryBase">Base of the rotary positions, or null for none. The two halves of a head are the real and the imaginary parts.</param>
     /// <param name="scale">Number to multiply the scores with, or null for 1 / sqrt(head size).</param>
-    public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null) {
+    /// <param name="stretch">How much slower the rotary positions turn.</param>
+    public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null, double stretch = 1) {
         int size = queries[0].Length / heads, half = size / 2;
         double[][] joined = [.. queries.Select(_ => new double[heads * size])];
         for (int head = 0; head < heads; head++) {
@@ -68,8 +69,8 @@ internal static class Formulas {
         }
         return joined;
 
-        double Score(int head, int shared, int query, int key) => Enumerable.Range(0, half).Sum(pair => (Turned(queries[query], head, pair, query) * Complex.Conjugate(Turned(keys[key], shared, pair, key))).Real);
+        double Score(int head, int shared, int query, int key) => rotaryBase is null ? Enumerable.Range(0, size).Sum(i => queries[query][head * size + i] * keys[key][shared * size + i]) : Enumerable.Range(0, half).Sum(pair => (Turned(queries[query], head, pair, query) * Complex.Conjugate(Turned(keys[key], shared, pair, key))).Real);
         Complex Turned(double[] row, int head, int pair, int time)
-            => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time * Math.Pow(own, -2.0 * pair / size) : 0);
+            => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time / stretch * Math.Pow(own, -2.0 * pair / size) : 0);
     }
 }

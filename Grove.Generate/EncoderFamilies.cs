@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Grove.IO;
 using Grove.Models;
 using Grove.Nn;
@@ -14,15 +15,33 @@ internal sealed record EncoderPlan(int VocabularySize, TransformerOptions Option
     public Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? Prepare { get; init; }
 
     /// <summary>Tokens around a text, if the tokenizer file does not name them.</summary>
-    public (string Start, string End) Around { get; init; } = ("[CLS]", "[SEP]");
+    public (string? Start, string? End) Around { get; init; } = ("[CLS]", "[SEP]");
+
+    /// <summary>Description as a language model, if the encoder was made from one. Null builds a <see cref="Bert"/>.</summary>
+    public DecoderPlan? Decoder { get; init; }
+
+    /// <summary>Creates the network, still without the published weights.</summary>
+    public TokenEncoder CreateNetwork() => Decoder is null ? new Bert(VocabularySize, Options, PaddingId) : (Decoder with { Options = Options }).CreateNetwork(PaddingId);
 }
 
-/// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list.</summary>
+/// <summary>The families of text encoders that <see cref="TextEncoder"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list. Families of language models need no second description.</summary>
 internal static class EncoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
-    public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>> {
+    public static IReadOnlyDictionary<string, Func<ModelSettings, EncoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, EncoderPlan>>(
+        DecoderFamilies.All.Select(family => KeyValuePair.Create(family.Key, (ModelSettings settings) => FromDecoder(family.Value(settings), settings)))) {
         ["bert"] = Bert, ["roberta"] = Roberta, ["xlm-roberta"] = Roberta, ["mpnet"] = Mpnet, ["distilbert"] = DistilBert, ["modernbert"] = ModernBert
     };
+
+    /// <summary>A language model that gives its vectors instead of scores for the next token, so it needs no table for writing.</summary>
+    static EncoderPlan FromDecoder(DecoderPlan plan, ModelSettings settings)
+        => new(plan.VocabularySize, plan.Options with { SeparateOutput = false }, settings.Whole("pad_token_id") ?? settings.Whole("eos_token_id") ?? 0, name => plan.Rename(name) is string own and not "output" ? own : null) {
+            Decoder = plan, Around = (null, null),
+            Prepare = tensors => {
+                // Without the part that writes, the names lose their first word.
+                Dictionary<string, WeightSource> named = tensors.ContainsKey("embed_tokens.weight") ? tensors.ToDictionary(entry => "model." + entry.Key, entry => entry.Value) : tensors;
+                return plan.Prepare?.Invoke(named) ?? named;
+            }
+        };
 
     static EncoderPlan Bert(ModelSettings settings) {
         settings.Expect("position_embedding_type", "positions of the kind", "absolute");
@@ -94,7 +113,7 @@ internal static class EncoderFamilies {
 
     /// <summary>The names of BERT, which many later families kept.</summary>
     static readonly (string Pattern, string? Replacement)[] BertNames = [
-        ("^(pooler|cls)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
+        ("^(pooler|cls|classifier)\\.", null), ("position_ids$", null), ("LayerNorm\\.(weight|gamma)$", "LayerNorm.scale"), ("LayerNorm\\.(bias|beta)$", "LayerNorm.shift"),
         ("^embeddings\\.word_embeddings\\.weight$", "tokens"), ("^embeddings\\.token_type_embeddings\\.weight$", "segments"), ("^embeddings\\.position_embeddings\\.weight$", "positions.table"), ("^embeddings\\.LayerNorm", "norm"),
         ("^encoder\\.layer\\.", "layer"), ("\\.attention\\.output\\.LayerNorm", ".attentionNorm"), ("\\.output\\.LayerNorm", ".feedForwardNorm"),
         ("\\.attention\\.self\\.(query|key|value)\\.", ".attention.$1_"), ("\\.attention\\.output\\.dense\\.", ".attention.output_"), ("_weight$", "Weights"), ("_bias$", "Bias"),
