@@ -1,6 +1,5 @@
 using Grove.Core;
 using Grove.Nn;
-using Buffer = Grove.Core.Buffer;
 
 namespace Grove.IO;
 
@@ -17,57 +16,34 @@ public sealed record OnnxSlot(string Name, IReadOnlyList<int?> Shape, bool IsWho
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="OnnxLoad" /></example>
 public sealed class OnnxModel : MultiModule {
-    private readonly List<(OnnxStep Step, OnnxOperation Run)> steps = [];
-    private readonly Dictionary<string, OnnxValue> fixedValues = [];
-    private readonly Dictionary<string, Parameter> weights = [];
-    private readonly Dictionary<string, Buffer> averages = [];
-    private readonly Dictionary<string, (OnnxKind Kind, int Type)> inputKinds;
+    private readonly OnnxNetwork network;
     private readonly string[] outputNames;
-    private readonly string[][] finished;
 
     internal OnnxModel(OnnxReader file, string source) {
-        if (file.Inputs.Count is 0) {
+        OnnxGraph graph = file.Graph;
+        if (graph.Inputs.Count is 0) {
             throw new NotSupportedException($"{source} has no inputs, so it always gives the same.");
         }
         List<string> problems = [];
-        foreach (OnnxStep step in file.Steps) {
-            string name = step.Domain is "" ? step.Kind : $"{step.Domain}.{step.Kind}";
-            try {
-                steps.Add((step, OnnxOperations.Find(step, file.OperationSet) ?? throw new NotSupportedException(name)));
-            } catch (NotSupportedException error) {
-                problems.Add(error.Message == name ? name : $"{name} with {error.Message}");
-            }
-        }
+        HashSet<string> averages = [.. graph.AllSteps.Where(step => step.Kind is "BatchNormalization").SelectMany(step => step.Inputs[3..5])];
+        HashSet<string> scales = [.. graph.AllSteps.Where(step => step.Kind is "QuantizeLinear" or "DequantizeLinear").Select(step => step.Inputs[1])];
+        network = new OnnxNetwork(graph, new OnnxBuilder(file.OperationSet, problems, averages, scales, (name, value) => AddParameter(name, value), AddBuffer));
         if (problems.Count > 0) {
             throw new NotSupportedException($"{source} has steps that Grove cannot do yet: {string.Join(", ", problems.Distinct().Order(StringComparer.Ordinal))}.");
         }
-        // The averages of batch norm are not learned by gradients.
-        HashSet<string> averageNames = [.. file.Steps.Where(step => step.Kind is "BatchNormalization").SelectMany(step => step.Inputs[3..5])];
-        // Neither are the steps between rounded numbers.
-        HashSet<string> scaleNames = [.. file.Steps.Where(step => step.Kind is "QuantizeLinear" or "DequantizeLinear").Select(step => step.Inputs[1])];
-        foreach (OnnxConstant constant in file.Constants) {
-            if (constant.Reals is not float[] reals) {
-                fixedValues[constant.Name] = constant.ToValue();
-            } else if (averageNames.Contains(constant.Name)) {
-                averages[constant.Name] = AddBuffer(constant.Name, Tensor.FromArray(reals, constant.Shape));
-            } else if (reals.Length > 1 && !scaleNames.Contains(constant.Name)) {
-                weights[constant.Name] = AddParameter(constant.Name, Tensor.FromArray(reals, constant.Shape));
-            } else {
-                fixedValues[constant.Name] = new OnnxValue(Tensor.FromArray(reals, constant.Shape));         // single numbers belong to the calculation, such as the 0.5 in GELU
-            }
-        }
-        foreach (OnnxValue value in fixedValues.Values) {
-            value.IsFixed = true;
-        }
-        Inputs = [.. file.Inputs.Select(Describe)];
-        Outputs = [.. file.Outputs.Select(Describe)];
-        inputKinds = file.Inputs.ToDictionary(input => input.Name, input => (input.Kind, input.Type));
-        outputNames = [.. file.Outputs.Select(output => output.Name)];
-        finished = FindFinished();
+        Inputs = [.. graph.Inputs.Select(Describe)];
+        Outputs = [.. graph.Outputs.Select(Describe)];
+        outputNames = [.. graph.Outputs.Select(output => output.Name)];
         SetTraining(false);
 
         static OnnxSlot Describe(OnnxDescription slot) => new(slot.Name, slot.Shape ?? [], slot.Kind is not OnnxKind.Real);
     }
+
+    /// <summary>Largest number of rounds of a loop in the network. A loop that is not finished by then ends with an error, so that a wrong file or input cannot keep the program busy forever.</summary>
+    public int LoopLimit { get; set; } = 10_000;
+
+    /// <summary>Whether the network has conditions or loops, so that its steps depend on the input.</summary>
+    internal bool HasInnerNetworks => network.HasInner;
 
     /// <summary>What the network needs.</summary>
     public IReadOnlyList<OnnxSlot> Inputs { get; }
@@ -81,44 +57,13 @@ public sealed class OnnxModel : MultiModule {
     public Module AsModule(string? output = null) => Inputs.Count is 1 ? new OnnxSingle(this, Inputs[0].Name, output is null ? outputNames[0] : outputNames.Contains(output) ? output : throw new ArgumentException($"There is no output '{output}'. There is: {string.Join(", ", outputNames)}.", nameof(output)))
         : throw new InvalidOperationException($"The network has {Inputs.Count} inputs, so it needs a dictionary: {string.Join(", ", Inputs.Select(input => input.Name))}.");
 
-    /// <summary>For each step, the values that no later step needs, so that large networks do not keep everything in memory.</summary>
-    private string[][] FindFinished() {
-        HashSet<string> needed = [.. outputNames];
-        string[][] result = new string[steps.Count][];
-        for (int i = steps.Count - 1; i >= 0; i--) {
-            result[i] = [.. steps[i].Step.Inputs.Concat(steps[i].Step.Outputs).Where(name => name.Length > 0 && needed.Add(name))];
-        }
-        return result;
-    }
-
     /// <inheritdoc/>
     protected override IReadOnlyDictionary<string, Tensor> Run(IReadOnlyDictionary<string, Tensor> inputs) {
-        if (inputs.Keys.FirstOrDefault(name => !inputKinds.ContainsKey(name)) is string unknown) {
-            throw new ArgumentException($"The network has no input '{unknown}'. It has: {string.Join(", ", inputKinds.Keys)}.", nameof(inputs));
+        if (inputs.Keys.FirstOrDefault(name => Inputs.All(input => input.Name != name)) is string unknown) {
+            throw new ArgumentException($"The network has no input '{unknown}'. It has: {string.Join(", ", Inputs.Select(input => input.Name))}.", nameof(inputs));
         }
-        Dictionary<string, OnnxValue> values = new(fixedValues);
-        foreach ((string name, (OnnxKind kind, int type)) in inputKinds) {
-            values[name] = new OnnxValue(inputs.TryGetValue(name, out Tensor? input) ? input : throw new ArgumentException($"The input '{name}' is missing.", nameof(inputs)), kind) { Type = type };
-        }
-        foreach ((string name, Parameter weight) in weights) {
-            values[name] = new OnnxValue(weight.Value);
-        }
-        foreach ((string name, Buffer average) in averages) {
-            values[name] = new OnnxValue(average.Value);
-        }
-        foreach ((int i, (OnnxStep step, OnnxOperation run)) in steps.Index()) {
-            OnnxValue[] results;
-            try {
-                results = run([.. step.Inputs.Select(name => name.Length is 0 ? null : values.TryGetValue(name, out OnnxValue? value) ? value : throw new InvalidDataException($"nothing gives the value '{name}'"))]);
-            } catch (Exception error) when (error is ArgumentException or InvalidOperationException or NotSupportedException or InvalidDataException or IndexOutOfRangeException or OverflowException) {
-                throw new InvalidOperationException($"The step {step.Kind} that gives '{step.Outputs.FirstOrDefault()}' does not work with these inputs: {error.Message}", error);
-            }
-            foreach ((string name, OnnxValue result) in step.Outputs.Zip(results)) {
-                values[name] = result;
-            }
-            Array.ForEach(finished[i], name => values.Remove(name));
-        }
-        return outputNames.ToDictionary(name => name, name => values.TryGetValue(name, out OnnxValue? value) ? value.Tensor : throw new InvalidDataException($"No step gives the output '{name}'."));
+        OnnxValue[] given = [.. network.Inputs.Select(slot => new OnnxValue(inputs.TryGetValue(slot.Name, out Tensor? input) ? input : throw new ArgumentException($"The input '{slot.Name}' is missing.", nameof(inputs)), slot.Kind) { Type = slot.Type })];
+        return outputNames.Zip(network.Run(given, null, LoopLimit)).ToDictionary(output => output.First, output => output.Second.Tensor);
     }
 }
 

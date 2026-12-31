@@ -55,6 +55,9 @@ public static class Onnx {
         if (model.Parameters().Any(parameter => parameter.Packed is not null)) {
             throw new NotSupportedException("The network has weights in a small number type. Call Quantize(NumberType.Float32) first.");
         }
+        if (All(model).Any(module => module is OnnxModel { HasInnerNetworks: true })) {
+            throw new NotSupportedException("The network came from a file with conditions or loops. Only the way that the example takes could be saved, which would be wrong for other inputs.");
+        }
         List<(Module Module, bool Mode)> modes = [.. All(model).Select(module => (module, module.IsTraining))];
         model.SetTraining(false);
         try {

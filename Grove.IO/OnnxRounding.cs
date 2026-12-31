@@ -265,19 +265,25 @@ static class OnnxRounding {
 
     /// <summary>Convolution of 8-bit numbers. Each window becomes a row of a matrix product.</summary>
     public static OnnxOperation Convolve(OnnxStep step) {
-        int stride = OnnxOperations.Alike(step, "strides"), dilation = OnnxOperations.Alike(step, "dilations"), groups = step.Whole("group", 1);
-        OnnxOperations.CheckFlat(step);
+        int groups = step.Whole("group", 1);
+        if ((step.Wholes("kernel_shape") ?? step.Wholes("strides"))?.Length > 2) {
+            throw new NotSupportedException("three-dimensional filters");
+        }
         return inputs => {
             (OnnxValue images, OnnxValue filters) = (inputs[0]!.ToSmall(), inputs[1]!.ToSmall());
             using OperationStep? measured = OperationMeter.Step("ConvInteger", OnnxValue.Count(images.Shape));
             (byte[] pixels, int zero) = ToRows(images, inputs.ElementAtOrDefault(2));
             long[] zeros = inputs.ElementAtOrDefault(3)?.Numbers ?? [0];
+            if (images.Rank > 4) {
+                throw new NotSupportedException("three-dimensional filters with 8 bits.");
+            }
+            int[] stride = OnnxOperations.PerSide(step, "strides", images.Rank - 2), dilation = OnnxOperations.PerSide(step, "dilations", images.Rank - 2);
             (int Before, int After)[] sides = OnnxOperations.Sides(step, images.Shape[2..], filters.Shape[2..], stride, dilation);
             // Networks for sounds and texts have only a width.
             bool isLine = images.Rank is 3;
             (int height, int width, int kernelHeight, int kernelWidth) = isLine ? (1, images.Shape[2], 1, filters.Shape[2]) : (images.Shape[2], images.Shape[3], filters.Shape[2], filters.Shape[3]);
             (int top, int left) = isLine ? (0, sides[0].Before) : (sides[0].Before, sides[1].Before);
-            int[] sizes = [.. sides.Select((side, i) => (images.Shape[i + 2] + side.Before + side.After - dilation * (filters.Shape[i + 2] - 1) - 1) / stride + 1)];
+            int[] sizes = [.. sides.Select((side, i) => (images.Shape[i + 2] + side.Before + side.After - dilation[i] * (filters.Shape[i + 2] - 1) - 1) / stride[i] + 1)];
             int across = sizes[^1], positions = OnnxValue.Count(sizes), batch = images.Shape[0], channels = images.Shape[1] / groups;
             if (channels != filters.Shape[1] || images.Shape[1] % groups is not 0) {
                 throw new ArgumentException($"The filters need {filters.Shape[1] * groups} channels, and there are {images.Shape[1]}.");
@@ -299,12 +305,12 @@ static class OnnxRounding {
                 byte[] windows = new byte[checked(positions * weights.Inputs)];
                 Kernels.Split(positions, windows.Length, (start, end) => {
                     for (int position = start; position < end; position++) {
-                        int place = position * weights.Inputs, firstRow = position / across * stride - top, firstColumn = position % across * stride - left;
+                        int place = position * weights.Inputs, firstRow = position / across * stride[0] - top, firstColumn = position % across * stride[^1] - left;
                         for (int channel = 0; channel < channels; channel++) {
                             for (int i = 0; i < kernelHeight; i++) {
-                                int row = firstRow + i * dilation;
+                                int row = firstRow + i * dilation[0];
                                 for (int j = 0; j < kernelWidth; j++, place++) {
-                                    int column = firstColumn + j * dilation;
+                                    int column = firstColumn + j * dilation[^1];
                                     windows[place] = row < 0 || row >= height || column < 0 || column >= width ? (byte) zero : pixels[source + (channel * height + row) * width + column];
                                 }
                             }

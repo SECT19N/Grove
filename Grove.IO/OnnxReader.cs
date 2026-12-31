@@ -41,6 +41,20 @@ sealed record OnnxStep(string Kind, string Domain, string[] Inputs, string[] Out
     public bool Uses(int output) => output < Outputs.Length && Outputs[output].Length > 0;
 }
 
+/// <summary>A network in a file, or inside one of its steps.</summary>
+sealed class OnnxGraph {
+    public List<OnnxStep> Steps { get; } = [];
+
+    public List<OnnxConstant> Constants { get; } = [];
+
+    public List<OnnxDescription> Inputs { get; } = [];
+
+    public List<OnnxDescription> Outputs { get; } = [];
+
+    /// <summary>All steps, also those of the networks inside.</summary>
+    public IEnumerable<OnnxStep> AllSteps => Steps.SelectMany(step => step.Settings.Values.OfType<OnnxGraph>().SelectMany(inner => inner.AllSteps).Prepend(step));
+}
+
 /// <summary>Takes an ONNX file apart. It is a tree of messages in the format of Protocol Buffers: numbered fields, each a number or some bytes.</summary>
 sealed class OnnxReader {
     const int Varint = 0, EightBytes = 1, Bytes = 2, FourBytes = 5;
@@ -52,13 +66,8 @@ sealed class OnnxReader {
 
     private OnnxReader(string folder) => this.folder = folder;
 
-    public List<OnnxStep> Steps { get; } = [];
-
-    public List<OnnxConstant> Constants { get; } = [];
-
-    public List<OnnxDescription> Inputs { get; } = [];
-
-    public List<OnnxDescription> Outputs { get; } = [];
+    /// <summary>The network.</summary>
+    public OnnxGraph Graph { get; private set; } = new();
 
     /// <summary>Version of the operations. What some of them mean has changed over the years.</summary>
     public int OperationSet { get; private set; }
@@ -150,28 +159,34 @@ sealed class OnnxReader {
         if (graph is null || OperationSet is 0) {
             throw new FormatException("It has no network.");
         }
+        Graph = ReadGraph(graph.Value);
+    }
+
+    private OnnxGraph ReadGraph(ReadOnlyMemory<byte> content) {
         const int Step = 1, Constant = 5, Input = 11, Output = 12, Sparse = 15;
-        foreach (Field field in Fields(graph.Value)) {
+        OnnxGraph graph = new();
+        foreach (Field field in Fields(content)) {
             switch (field.Number) {
                 case Step:
-                    Steps.Add(ReadStep(field.Content));
+                    graph.Steps.Add(ReadStep(field.Content));
                     break;
                 case Constant:
-                    Constants.Add(ReadConstant(field.Content));
+                    graph.Constants.Add(ReadConstant(field.Content));
                     break;
                 case Input:
-                    Inputs.Add(ReadDescription(field.Content));
+                    graph.Inputs.Add(ReadDescription(field.Content));
                     break;
                 case Output:
-                    Outputs.Add(ReadDescription(field.Content));
+                    graph.Outputs.Add(ReadDescription(field.Content));
                     break;
                 case Sparse:
                     throw new NotSupportedException("The file holds weights that list only their non-zero numbers (sparse_initializer), which Grove cannot read.");
             }
         }
         // Old files also list their weights as inputs.
-        HashSet<string> stored = [.. Constants.Select(constant => constant.Name)];
-        Inputs.RemoveAll(input => stored.Contains(input.Name));
+        HashSet<string> stored = [.. graph.Constants.Select(constant => constant.Name)];
+        graph.Inputs.RemoveAll(input => stored.Contains(input.Name));
+        return graph;
     }
 
     private OnnxStep ReadStep(ReadOnlyMemory<byte> content) {
@@ -202,16 +217,16 @@ sealed class OnnxReader {
     }
 
     private (string Name, object Value) ReadSetting(ReadOnlyMemory<byte> content) {
-        const int Real = 1, Whole = 2, Text = 3, Constant = 4, Reals = 6, Wholes = 7;
+        const int Real = 1, Whole = 2, Text = 3, Constant = 4, Network = 5, Reals = 6, Wholes = 7;
         List<Field> fields = Fields(content);
         // Numbers that are 0 can be missing in the file, so the kind decides and not what is there. Very old files leave out the kind.
         int kind = (int) fields.Find(field => field.Number is 20).Value;
-        kind = kind is not 0 ? kind : fields.Select(field => field.Number switch { 2 => Real, 3 => Whole, 4 => Text, 5 => Constant, 7 => Reals, 8 => Wholes, _ => 0 }).Max();
+        kind = kind is not 0 ? kind : fields.Select(field => field.Number switch { 2 => Real, 3 => Whole, 4 => Text, 5 => Constant, 6 => Network, 7 => Reals, 8 => Wholes, _ => 0 }).Max();
         Field Of(int number) => fields.Find(field => field.Number == number);
         return (Of(1).Text, kind switch {
-            Real => BitConverter.Int32BitsToSingle((int) Of(2).Value), Whole => Of(3).Value, Text => Of(4).Content.ToArray(), Constant => ReadConstant(Of(5).Content),
+            Real => BitConverter.Int32BitsToSingle((int) Of(2).Value), Whole => Of(3).Value, Text => Of(4).Content.ToArray(), Constant => ReadConstant(Of(5).Content), Network => ReadGraph(Of(6).Content),
             Reals => fields.Where(field => field.Number is 7).SelectMany(field => field.Floats()).ToArray(), Wholes => fields.Where(field => field.Number is 8).SelectMany(field => field.Numbers()).ToArray(),
-            _ => new NotSupportedException()                         // a network inside a step, or a list of texts. The step that has it is refused by name.
+            _ => new NotSupportedException()                         // such as a list of texts. The step that has it is refused by name.
         });
     }
 

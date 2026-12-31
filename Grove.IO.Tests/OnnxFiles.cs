@@ -51,6 +51,12 @@ public static class OnnxFiles {
     /// <summary>An input or output. Without a shape, the type is left out too.</summary>
     static byte[] Slot(string name, int type, int[]? shape) => [.. Field(1, name), .. shape is null ? [] : Field(2, Field(1, [.. Field(1, type), .. Field(2, [.. shape.SelectMany(size => Field(1, Field(1, size)))])]))];
 
+    /// <summary>A network for a setting of a step, such as the body of a loop.</summary>
+    public static byte[] Graph(byte[][] steps, (string Name, OnnxNumbers Value)[] inputs, string[] outputs, params byte[][] stored) => [
+        .. steps.SelectMany(step => Field(1, step)), .. Field(2, "inner"), .. stored.SelectMany(constant => Field(5, constant)),
+        .. inputs.SelectMany(input => Field(11, Slot(input.Name, input.Value.Type, input.Value.Shape))), .. outputs.SelectMany(output => Field(12, Slot(output, 0, null)))
+    ];
+
     /// <summary>A whole file.</summary>
     public static byte[] Model(int version, byte[][] steps, (string Name, OnnxNumbers Value)[] inputs, string[] outputs, params byte[][] stored) => [
         .. Field(1, 8), .. Field(8, Field(2, version)), .. Field(7, [

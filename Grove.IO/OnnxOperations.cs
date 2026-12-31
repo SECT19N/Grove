@@ -15,7 +15,7 @@ static class OnnxOperations {
     /// <param name="version">Version of the operations in the file.</param>
     /// <returns>The calculation, or null if the operation is not known.</returns>
     public static OnnxOperation? Find(OnnxStep step, int version)
-        => step.Domain is "" && All.TryGetValue(step.Kind, out Func<OnnxStep, int, OnnxOperation>? create) ? step.Settings.Values.Any(value => value is NotSupportedException) ? throw new NotSupportedException("a network inside a setting") : create(step, version) : null;
+        => step.Domain is "" && All.TryGetValue(step.Kind, out Func<OnnxStep, int, OnnxOperation>? create) ? step.Settings.Values.Any(value => value is NotSupportedException) ? throw new NotSupportedException("a setting that Grove cannot read") : create(step, version) : null;
 
     static readonly Dictionary<string, Func<OnnxStep, int, OnnxOperation>> All = new() {
         // Number by number, with one input
@@ -70,7 +70,7 @@ static class OnnxOperations {
             Queue<int> rest = new(inputs[0]!.Shape);
             return [inputs[0]!.Reshape([.. Enumerable.Range(0, count).Select(dim => axes.Contains(dim) ? 1 : rest.Dequeue())])];
         },
-        ["Transpose"] = (step, _) => inputs => [Turn(inputs[0]!, step.Wholes("perm") ?? [.. Enumerable.Range(0, inputs[0]!.Rank).Reverse()])],
+        ["Transpose"] = (step, _) => Transpose(step),
         ["Expand"] = (_, _) => inputs => [inputs[0]!.Expand(inputs[1]!.Sizes)],
         ["Tile"] = (_, _) => inputs => [inputs[1]!.Sizes.Index().Aggregate(inputs[0]!, (value, repeat) => repeat.Item is 1 ? value : value.Pick(repeat.Index, [.. Enumerable.Range(0, repeat.Item).SelectMany(_ => Enumerable.Range(0, value.Shape[repeat.Index]))]))],
         ["Concat"] = (step, _) => inputs => [Join([.. inputs.Select(input => input!)], step.Whole("axis", 0))],
@@ -324,7 +324,7 @@ static class OnnxOperations {
         return new OnnxValue(result, shape, value.Kind);
     }
 
-    static OnnxValue Join(OnnxValue[] parts, int axis) {
+    public static OnnxValue Join(OnnxValue[] parts, int axis) {
         axis = Dim(axis, parts[0].Rank);
         int[] shape = [.. parts[0].Shape];
         shape[axis] = parts.Sum(part => part.Shape[axis]);
@@ -444,15 +444,31 @@ static class OnnxOperations {
         return [new OnnxValue(version < 13 && axis < value.Rank - 1 ? function(value.Reshape(OnnxValue.Count(value.Shape[..axis]), -1), 1).Reshape(value.Shape) : function(value, axis))];
     };
 
-    /// <summary>One number for all sides, because Grove's filters move alike in both directions.</summary>
-    public static int Alike(OnnxStep step, string setting) => step.Wholes(setting) is not int[] all ? 1 : all.Distinct().Count() is 1 ? all[0] : throw new NotSupportedException($"different {setting} for height and width");
+    /// <summary>Swaps dimensions. Rounded weights of the file are the same each time, so they are turned only once.</summary>
+    static OnnxOperation Transpose(OnnxStep step) {
+        OnnxValue? stored = null;
+        return inputs => {
+            if (stored is not null) {
+                return [stored];
+            }
+            OnnxValue value = inputs[0]!, turned = Turn(value, step.Wholes("perm") ?? [.. Enumerable.Range(0, value.Rank).Reverse()]);
+            if (value is { IsFixed: true, IsSmall: true }) {
+                turned.IsFixed = true;
+                stored = turned;
+            }
+            return [turned];
+        };
+    }
+
+    /// <summary>One number for each side, usually 1.</summary>
+    public static int[] PerSide(OnnxStep step, string setting, int count) => step.Wholes(setting) ?? [.. Enumerable.Repeat(1, count)];
 
     /// <summary>What to add before and after each side.</summary>
-    public static (int Before, int After)[] Sides(OnnxStep step, int[] sizes, int[] kernel, int stride, int dilation, bool roundsUp = false) {
+    public static (int Before, int After)[] Sides(OnnxStep step, int[] sizes, int[] kernel, int[] strides, int[] dilations, bool roundsUp = false) {
         string auto = step.Text("auto_pad", "NOTSET");
         int[] pads = step.Wholes("pads") ?? new int[2 * sizes.Length];
         return [.. sizes.Select((size, side) => {
-            int window = dilation * (kernel[side] - 1) + 1;
+            int stride = strides[side], window = dilations[side] * (kernel[side] - 1) + 1;
             if (auto is "SAME_UPPER" or "SAME_LOWER") {
                 int all = Math.Max(0, ((size + stride - 1) / stride - 1) * stride + window - size), less = all / 2;
                 return auto is "SAME_UPPER" ? (less, all - less) : (all - less, less);
@@ -470,34 +486,27 @@ static class OnnxOperations {
     static Tensor PadSides(Tensor value, (int Before, int After)[] sides, float fill = 0) => sides.Index().Aggregate(value, (own, side) => side.Item is (0, 0) ? own : own.Pad(side.Index + 2, side.Item.Before, side.Item.After, PadMode.Constant, fill));
 
     static OnnxOperation Convolve(OnnxStep step) {
-        int stride = Alike(step, "strides"), dilation = Alike(step, "dilations"), groups = step.Whole("group", 1);
-        CheckFlat(step);
+        int groups = step.Whole("group", 1);
         return inputs => {
             (Tensor value, Tensor filters) = (inputs[0]!.Tensor, inputs[1]!.Tensor);
+            int[] stride = PerSide(step, "strides", value.Rank - 2), dilation = PerSide(step, "dilations", value.Rank - 2);
             (int Before, int After)[] sides = Sides(step, value.Shape[2..], filters.Shape[2..], stride, dilation);
-            bool isAlike = sides.Distinct().Count() is 1 && sides[0].Before == sides[0].After;
-            Tensor result = Tensor.Convolve(isAlike ? value : PadSides(value, sides), filters, stride, isAlike ? sides[0].Before : 0, dilation, groups);
+            bool isAlike = sides.All(side => side.Before == side.After);
+            Tensor result = Convolution.Conv(isAlike ? value : PadSides(value, sides), filters, null, stride, isAlike ? [.. sides.Select(side => side.Before)] : new int[sides.Length], dilation, groups);
             return [new OnnxValue(AddShift(result, inputs))];
         };
-    }
-
-    public static void CheckFlat(OnnxStep step) {
-        if ((step.Wholes("kernel_shape") ?? step.Wholes("strides"))?.Length > 2) {
-            throw new NotSupportedException("three-dimensional filters");
-        }
     }
 
     static Tensor AddShift(Tensor result, OnnxValue?[] inputs) => inputs.Length > 2 && inputs[2] is OnnxValue shift ? result + PerChannel(shift.Tensor, result.Rank) : result;
 
     static OnnxOperation ConvolveTransposed(OnnxStep step) {
-        int stride = Alike(step, "strides"), dilation = Alike(step, "dilations"), groups = step.Whole("group", 1);
-        CheckFlat(step);
+        int groups = step.Whole("group", 1);
         if (step.Has("output_shape") || step.Text("auto_pad", "NOTSET") is not ("NOTSET" or "VALID")) {
             throw new NotSupportedException("output_shape or auto_pad");
         }
         return inputs => {
-            Tensor result = Tensor.ConvolveTransposed(inputs[0]!.Tensor, inputs[1]!.Tensor, stride, 0, dilation, groups);
-            int count = result.Rank - 2;
+            int count = inputs[0]!.Rank - 2;
+            Tensor result = Convolution.ConvTranspose(inputs[0]!.Tensor, inputs[1]!.Tensor, null, PerSide(step, "strides", count), new int[count], PerSide(step, "dilations", count), groups);
             int[] pads = step.Wholes("pads") ?? new int[2 * count], more = step.Wholes("output_padding") ?? new int[count];
             for (int side = 0; side < count; side++) {
                 int end = result.Size(side + 2) - pads[side + count] + more[side];
@@ -509,35 +518,29 @@ static class OnnxOperations {
     }
 
     static OnnxOperation MaxPool(OnnxStep step) {
-        int size = Alike(step, "kernel_shape"), stride = Alike(step, "strides");
-        CheckFlat(step);
-        if (step.Uses(1) || Alike(step, "dilations") is not 1) {
-            throw new NotSupportedException("the places of the largest values, or dilations");
+        int[] size = step.Wholes("kernel_shape")!, stride = PerSide(step, "strides", size.Length), dilation = PerSide(step, "dilations", size.Length);
+        if (step.Uses(1)) {
+            throw new NotSupportedException("the places of the largest values");
         }
         return inputs => {
             Tensor value = inputs[0]!.Tensor;
-            (int, int)[] sides = Sides(step, value.Shape[2..], [.. Enumerable.Repeat(size, value.Rank - 2)], stride, 1, step.Whole("ceil_mode", 0) is 1);
-            return [new OnnxValue(Tensor.SlidingMax(PadSides(value, sides, float.NegativeInfinity), size, stride))];
+            (int, int)[] sides = Sides(step, value.Shape[2..], size, stride, dilation, step.Whole("ceil_mode", 0) is 1);
+            return [new OnnxValue(Convolution.MaxPool(PadSides(value, sides, float.NegativeInfinity), size, stride, new int[size.Length], dilation))];
         };
     }
 
     static OnnxOperation AveragePool(OnnxStep step) {
-        int stride = Alike(step, "strides");
-        int[] kernel = step.Wholes("kernel_shape")!;
-        CheckFlat(step);
-        if (Alike(step, "dilations") is not 1) {
-            throw new NotSupportedException("dilations");
-        }
+        int[] kernel = step.Wholes("kernel_shape")!, stride = PerSide(step, "strides", kernel.Length), dilation = PerSide(step, "dilations", kernel.Length), none = new int[kernel.Length];
         return inputs => {
             Tensor value = inputs[0]!.Tensor;
             int channels = value.Size(1);
-            (int, int)[] own = Sides(step, value.Shape[2..], kernel, stride, 1), sides = Sides(step, value.Shape[2..], kernel, stride, 1, step.Whole("ceil_mode", 0) is 1);
-            Tensor sum = Tensor.Convolve(PadSides(value, sides), Tensor.Ones([channels, 1, .. kernel]), stride, groups: channels);
+            (int, int)[] own = Sides(step, value.Shape[2..], kernel, stride, dilation), sides = Sides(step, value.Shape[2..], kernel, stride, dilation, step.Whole("ceil_mode", 0) is 1);
+            Tensor sum = Convolution.Conv(PadSides(value, sides), Tensor.Ones([channels, 1, .. kernel]), null, stride, none, dilation, channels);
             // Usually only real values count. With count_include_pad, the wanted border counts too, but never what was added for rounding up.
             Tensor counts = Tensor.Ones([1, 1, .. value.Shape[2..]]);
             bool countsBorder = step.Whole("count_include_pad", 0) is 1;
             counts = countsBorder ? PadSides(PadSides(counts, own, 1), [.. sides.Zip(own, (all, part) => (all.Item1 - part.Item1, all.Item2 - part.Item2))]) : PadSides(counts, sides);
-            return [new OnnxValue(sum / Tensor.Convolve(counts, Tensor.Ones([1, 1, .. kernel]), stride))];
+            return [new OnnxValue(sum / Convolution.Conv(counts, Tensor.Ones([1, 1, .. kernel]), null, stride, none, dilation))];
         };
     }
 
