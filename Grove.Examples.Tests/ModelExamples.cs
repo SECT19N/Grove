@@ -203,6 +203,25 @@ public class ModelExamples : Example {
     }
 
     [Fact]
+    public void DrawOnRequest() {
+        #region ClassConditioned
+        ClassConditioned network = new(new TimeConditioned(new UNet(1, filters: 8, depth: 2, groupNorm: true)), classCount: 10);
+        Diffusion process = new(network.Forward, steps: 200, cosine: true, velocity: true);
+
+        // One update of your own loop. The images go from -1 to 1.
+        Tensor images = Tensor.Rand(8, 1, 28, 28) * 2f - 1f, labels = Tensor.FromArray([3, 1, 4, 1, 5, 9, 2, 6], 8);
+        process.Loss(images, new Random(1), wish: labels).Backward();
+
+        Tensor sevens = process.Sample([2, 1, 28, 28], sampleSteps: 5, wish: Tensor.Full(7, 2), strength: 2);
+        // Draw only the lower half again. The upper half stays exactly the same.
+        Tensor lower = Tensor.Cat(2, Tensor.Zeros(1, 1, 14, 28), Tensor.Ones(1, 1, 14, 28));
+        Tensor changed = process.Redraw(images, change: 1, mask: lower, sampleSteps: 5, wish: labels);
+        #endregion
+        Assert.Equal([2, 1, 28, 28], sevens.Shape);
+        Assert.Equal(images.Slice(2, 0, 14).ToArray(), changed.Slice(2, 0, 14).ToArray());
+    }
+
+    [Fact]
     public void WithExperts() {
         #region LayerExperts
         // Every layer has 8 feed-forward blocks, and each token uses 2 of them.
