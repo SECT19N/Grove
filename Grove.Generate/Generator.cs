@@ -86,6 +86,7 @@ sealed class ModelReader {
     private readonly Gpt model;
     private readonly KvCache[]? caches;
     private readonly IReadOnlyList<InsertedVectors> inserted;
+    private readonly bool isPacked;
     private int start;                      // tokens before this no longer fit in the model
     private int read;                       // tokens before this are in the caches
     private bool isLong;                    // the caches belong to a text beyond the border of the model
@@ -97,6 +98,7 @@ sealed class ModelReader {
     public ModelReader(Gpt model, bool useCache = true, IReadOnlyList<InsertedVectors>? inserted = null) {
         this.model = model;
         this.inserted = inserted ?? [];
+        isPacked = model.Parameters().Any(parameter => parameter.Packed is not null);
         caches = useCache ? [.. Enumerable.Range(0, model.LayerCount).Select(_ => new KvCache())] : null;
     }
 
@@ -129,6 +131,9 @@ sealed class ModelReader {
         model.SetTraining(false);
         try {
             using IDisposable pause = Autograd.NoGrad();
+            // One token is too little work for a graphics chip: starting its kernels takes longer than calculating on the processor. Packed weights would have to be unpacked there.
+            bool isOneStep = ids.Length is 1 && caches is not null && !isPacked;
+            using IDisposable use = Device.Use(isOneStep ? null : Device.Current);
             float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches, count, Inserted(first)).ToArray();
             read = tokens.Count;
             return [.. Enumerable.Range(0, count).Select(row => logits[(row * model.VocabularySize)..((row + 1) * model.VocabularySize)])];
