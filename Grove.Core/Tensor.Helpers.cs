@@ -57,15 +57,15 @@ public sealed partial class Tensor {
     }
 
     /// <summary>Applies a function to every element and records its slope.</summary>
-    private Tensor Map(string name, Func<float, float> function, Func<Tensor, Tensor> backward) {
+    private Tensor Map(string name, PairOperation operation, Func<float, float> function, Func<Tensor, Tensor> backward) {
         using OperationStep? step = OperationMeter.Step(name, storage.Length);
-        return OperationTrace.Add(name, Record(new Tensor(Kernels.Map(data, function), shape), backward), this);
+        return OperationTrace.Add(name, Record(OnDevice(operation) ?? new Tensor(Kernels.Map(data, function), shape), backward), this);
     }
 
     /// <summary>Applies a function whose slope is zero everywhere.</summary>
-    private Tensor MapFlat(Func<float, float> function, string name = "") {
+    private Tensor MapFlat(PairOperation operation, Func<float, float> function, string name = "", float second = 0) {
         using OperationStep? step = OperationMeter.Step(name is "" ? "Map" : name, storage.Length);
-        return OperationTrace.Add(name, new Tensor(Kernels.Map(data, function), shape), this);
+        return OperationTrace.Add(name, OnDevice(operation, second) ?? new Tensor(Kernels.Map(data, function), shape), this);
     }
 
     private static Tensor Add(Tensor a, Tensor b) => OperationTrace.Add("Add", Record(Combine<AddOperation>("Add", a, b),
@@ -102,20 +102,20 @@ public sealed partial class Tensor {
 
     private Tensor LogOf() {
         using OperationStep? step = OperationMeter.Step("Log", storage.Length);
-        return OperationTrace.Add("Log", Record(new Tensor(Kernels.Unary<LogOperation>(data), shape), gradient => gradient / this), this);
+        return OperationTrace.Add("Log", Record(OnDevice(PairOperation.Logarithm) ?? new Tensor(Kernels.Unary<LogOperation>(data), shape), gradient => gradient / this), this);
     }
 
     // The slope of a root is infinite at 0. Using 0 there keeps norms of zero vectors trainable.
     private Tensor SqrtOf() {
         using OperationStep? step = OperationMeter.Step("Sqrt", storage.Length);
         Tensor result = OnDevice(PairOperation.Root) ?? new Tensor(Kernels.Unary<SqrtOperation>(data), shape);
-        return OperationTrace.Add("Sqrt", Record(result, gradient => gradient * result.MapFlat(root => root is 0 ? 0 : 0.5f / root)), this);
+        return OperationTrace.Add("Sqrt", Record(result, gradient => gradient * result.MapFlat(PairOperation.RootSlope, root => root is 0 ? 0 : 0.5f / root)), this);
     }
 
     private Tensor PowOf(float power) {
         using OperationStep? step = OperationMeter.Step("Pow", storage.Length);
-        return OperationTrace.Add("Pow", Record(new Tensor(Kernels.Map(data, value => MathF.Pow(value, power)), shape),
-            gradient => gradient * MapFlat(value => value is 0 && power < 1 ? 0 : power * MathF.Pow(value, power - 1))), this, Scalar(power));
+        return OperationTrace.Add("Pow", Record(OnDevice(PairOperation.Power, power) ?? new Tensor(Kernels.Map(data, value => MathF.Pow(value, power)), shape),
+            gradient => gradient * MapFlat(PairOperation.PowerSlope, value => value is 0 && power < 1 ? 0 : power * MathF.Pow(value, power - 1), second: power)), this, Scalar(power));
     }
 
     private Tensor TanhOf() {
@@ -154,17 +154,20 @@ public sealed partial class Tensor {
 
     private static Tensor Choose(Tensor condition, Tensor a, Tensor b) {
         int[] result = Broadcasting.Shape(condition.shape, Broadcasting.Shape(a.shape, b.shape));
-        float[] picks = condition.StretchTo(result).data, left = a.StretchTo(result).data, right = b.StretchTo(result).data;
-        using OperationStep? step = OperationMeter.Step("Where", picks.Length);
-        float[] output = new float[picks.Length];
-        Kernels.Split(output.Length, output.Length, (start, end) => {
-            for (int i = start; i < end; i++) {
-                output[i] = picks[i] is not 0 ? left[i] : right[i];
-            }
-        });
-        return OperationTrace.Add("Where", Record(new Tensor(output, result),
+        using OperationStep? step = OperationMeter.Step("Where", Kernels.Count(result));
+        return OperationTrace.Add("Where", Record(ChooseOnDevice(condition, a, b, result) ?? OnProcessor(),
             new Edge(a, gradient => Broadcasting.SumToShape(Choose(condition, gradient, Scalar(0)), a.shape)),
             new Edge(b, gradient => Broadcasting.SumToShape(Choose(condition, Scalar(0), gradient), b.shape))), [condition, a, b]);
+
+        Tensor OnProcessor() {
+            float[] picks = condition.StretchTo(result).data, left = a.StretchTo(result).data, right = b.StretchTo(result).data, output = new float[picks.Length];
+            Kernels.Split(output.Length, output.Length, (start, end) => {
+                for (int i = start; i < end; i++) {
+                    output[i] = picks[i] is not 0 ? left[i] : right[i];
+                }
+            });
+            return new Tensor(output, result);
+        }
     }
 
     /// <summary>Copies the tensor out to a larger broadcast shape without recording it.</summary>
@@ -187,17 +190,47 @@ public sealed partial class Tensor {
 
     private Tensor SumAll() {
         using OperationStep? step = OperationMeter.Step("SumAll", storage.Length);
-        return OperationTrace.Add("SumAll", Record(Scalar((float) Kernels.Sum(data)), gradient => Filled(gradient.data[0], shape)), this);
+        return OperationTrace.Add("SumAll", Record(On(storage.Length > 0 ? DeviceWith(this)?.SumMiddle(storage, 1, storage.Length, 1) : null, []) ?? Scalar((float) Kernels.Sum(data)), gradient => gradient.StretchTo(shape)), this);
     }
 
     /// <summary>Largest or smallest value along a dimension. The gradient goes to the element that was picked.</summary>
     private Tensor Extreme(int dim, bool keepDim, bool largest) {
         dim = Resolve(dim);
+        string name = largest ? "ReduceMax" : "ReduceMin";
+        if (Device.Current is not null && ExtremeOnDevice(dim, largest, name) is (Tensor values, _, DeviceArray positions)) {
+            (int outer, int size, int inner) = Around(dim);
+            return OperationTrace.Add(name, Record(new Tensor(values.storage, ReducedShape(dim, keepDim)), gradient => {
+                using OperationStep? step = OperationMeter.Step(name, storage.Length);
+                if (Device.Current is Device device) {
+                    return On(device.ExtremeGradient(gradient.storage, positions, outer, size, inner), shape)!;
+                }
+                // Without the device, the CPU puts each gradient back.
+                float[] places = positions.Read(outer * inner), own = gradient.data, total = new float[storage.Length];
+                for (int line = 0; line < places.Length; line++) {
+                    total[(line / inner * size + (int) places[line]) * inner + line % inner] = own[line];
+                }
+                return new Tensor(total, shape);
+            }), this, dim, keepDim ? 1 : 0);
+        }
         Tensor result = OperationTrace.Hidden(() => {
             Tensor picked = Gather(dim, ExtremeIndex(dim, true, largest));
             return keepDim ? picked : picked.Squeeze(dim);
         });
-        return OperationTrace.Add(largest ? "ReduceMax" : "ReduceMin", result, this, dim, keepDim ? 1 : 0);
+        return OperationTrace.Add(name, result, this, dim, keepDim ? 1 : 0);
+    }
+
+    /// <summary>Largest or smallest values of each line and where they were, both on the device, or null.</summary>
+    private (Tensor Values, Tensor Places, DeviceArray Positions)? ExtremeOnDevice(int dim, bool largest, string name) {
+        (int outer, int size, int inner) = Around(dim);
+        if (size is 0 || DeviceWith(this) is not Device device) {
+            return null;
+        }
+        using OperationStep? step = OperationMeter.Step(name, storage.Length);
+        if (device.Extreme(storage, outer, size, inner, largest) is not (DeviceArray values, DeviceArray positions)) {
+            return null;
+        }
+        int[] kept = ReducedShape(dim, false);
+        return (On(values, kept)!, On(positions, kept)!, positions);
     }
 
     private Tensor ExtremeIndex(int dim, bool keepDim, bool largest) {
@@ -206,7 +239,11 @@ public sealed partial class Tensor {
         if (size is 0) {
             throw new InvalidOperationException("An empty dimension has no largest or smallest element.");
         }
-        using OperationStep? step = OperationMeter.Step(largest ? "ArgMax" : "ArgMin", storage.Length);
+        string name = largest ? "ArgMax" : "ArgMin";
+        if (Device.Current is not null && ExtremeOnDevice(dim, largest, name) is (_, Tensor places, _)) {
+            return OperationTrace.Add(name, new Tensor(places.storage, ReducedShape(dim, keepDim)), this, dim, keepDim ? 1 : 0);
+        }
+        using OperationStep? step = OperationMeter.Step(name, storage.Length);
         float[] data = this.data;
         float[] indices = new float[outer * inner];
         Kernels.Split(outer, data.Length, (start, end) => {
@@ -225,7 +262,7 @@ public sealed partial class Tensor {
                 }
             }
         });
-        return OperationTrace.Add(largest ? "ArgMax" : "ArgMin", new Tensor(indices, ReducedShape(dim, keepDim)), this, dim, keepDim ? 1 : 0);
+        return OperationTrace.Add(name, new Tensor(indices, ReducedShape(dim, keepDim)), this, dim, keepDim ? 1 : 0);
     }
 
     /// <summary>Order that sorts each line along a dimension. Equal values keep their order.</summary>
@@ -290,7 +327,8 @@ public sealed partial class Tensor {
             inverse[order[position]] = position;
         }
         using OperationStep? step = OperationMeter.Step("Transpose", storage.Length);
-        return OperationTrace.Add("Transpose", Record(new Tensor(Kernels.Permute(data, shape, order), Array.ConvertAll(order, dim => shape[dim])),
+        int[] result = Array.ConvertAll(order, dim => shape[dim]);
+        return OperationTrace.Add("Transpose", Record(ReorderOnDevice(order, result) ?? new Tensor(Kernels.Permute(data, shape, order), result),
                       gradient => gradient.Permute(inverse)), this, order);
     }
 
@@ -321,7 +359,7 @@ public sealed partial class Tensor {
         }
         int run = (end - start) * inner;
         using OperationStep? step = OperationMeter.Step("Slice", outer * run);
-        if (outer * run < SmallestDeviceTensor || On(DeviceWith(this)?.CopyBlocks(storage, start * inner, size * inner, null, outer * run, 0, run, outer, run), ShapeWith(dim, end - start)) is not Tensor part) {
+        if (outer * run is 0 || On(DeviceWith(this)?.CopyBlocks(storage, start * inner, size * inner, null, outer * run, 0, run, outer, run), ShapeWith(dim, end - start)) is not Tensor part) {
             float[] output = new float[outer * run];
             for (int block = 0; block < outer; block++) {
                 data.AsSpan((block * size + start) * inner, run).CopyTo(output.AsSpan(block * run));
@@ -332,7 +370,7 @@ public sealed partial class Tensor {
             for (int block = 0; block < outer; block++) {
                 Kernels.AddInto(target.AsSpan((block * size + start) * inner, run), gradient.data.AsSpan(block * run, run));
             }
-        }, "Slice")), this, dim, start, end);
+        }, "Slice", (gradient, device, target) => device.AddBlocks(gradient.storage, target, start * inner, size * inner, outer, run))), this, dim, start, end);
     }
 
     private Tensor PickElements(int dim, Tensor index) {
@@ -347,7 +385,7 @@ public sealed partial class Tensor {
             }
         }
         using OperationStep? step = OperationMeter.Step("GatherElements", index.storage.Length);
-        float[] data = this.data, positions = index.data;
+        float[] positions = index.data;
         int[] sources = new int[positions.Length];
         Kernels.Split(sources.Length, sources.Length * 4L, (start, end) => {
             for (int i = start; i < end; i++) {
@@ -361,13 +399,16 @@ public sealed partial class Tensor {
                 sources[i] = offset;
             }
         });
-        float[] output = Array.ConvertAll(sources, source => data[source]);
-        return OperationTrace.Add("GatherElements", Record(new Tensor(output, indexShape), new Edge(this, null, (gradient, target) => {
+        // Even a few numbers are picked where they are. Otherwise all of them would be copied for that.
+        Tensor chosen = (sources.Length > 0 ? On(DeviceWith(this)?.Pick(storage, sources, 1, storage.Length, 1), indexShape) : null) ?? new Tensor(Pick(data, sources), indexShape);
+        return OperationTrace.Add("GatherElements", Record(chosen, new Edge(this, null, (gradient, target) => {
             float[] own = gradient.data;
             for (int i = 0; i < sources.Length; i++) {
                 target[sources[i]] += own[i];
             }
-        }, "GatherElements")), this, index, dim);
+        }, "GatherElements", (gradient, device, target) => device.AddPicked(gradient.storage, target, sources, 1, storage.Length, 1))), this, index, dim);
+
+        static float[] Pick(float[] data, int[] sources) => Array.ConvertAll(sources, source => data[source]);
     }
 
     private Tensor PickSlices(int dim, int[] index, Tensor? picked = null) {
@@ -375,23 +416,8 @@ public sealed partial class Tensor {
         (int outer, int size, int inner) = Around(dim);
         int count = index.Length;
         using OperationStep? step = OperationMeter.Step("Gather", (long) outer * count * inner);
-        float[] data = this.data;
-        float[] output = new float[checked(outer * count * inner)];
-        Kernels.Split(outer, output.Length, (start, end) => {
-            for (int block = start; block < end; block++) {
-                int from = block * size * inner, to = block * count * inner;
-                if (inner is 1) {
-                    for (int i = 0; i < count; i++) {
-                        output[to + i] = data[from + index[i]];
-                    }
-                } else {
-                    for (int i = 0; i < count; i++) {
-                        data.AsSpan(from + index[i] * inner, inner).CopyTo(output.AsSpan(to + i * inner));
-                    }
-                }
-            }
-        });
-        return OperationTrace.Add("Gather", Record(new Tensor(output, ShapeWith(dim, count)), new Edge(this, null, (gradient, target) => {
+        Tensor chosen = (outer * count * inner > 0 ? On(DeviceWith(this)?.Pick(storage, index, outer, size, inner), ShapeWith(dim, count)) : null) ?? new Tensor(OnProcessor(data), ShapeWith(dim, count));
+        return OperationTrace.Add("Gather", Record(chosen, new Edge(this, null, (gradient, target) => {
             float[] own = gradient.data;
             Kernels.Split(outer, own.Length, (start, end) => {
                 for (int block = start; block < end; block++) {
@@ -405,7 +431,26 @@ public sealed partial class Tensor {
                     }
                 }
             });
-        }, "Gather")), this, picked ?? new Tensor([.. index.Select(value => (float) value)], [index.Length]), dim);
+        }, "Gather", (gradient, device, target) => device.AddPicked(gradient.storage, target, index, outer, size, inner))), this, picked ?? new Tensor([.. index.Select(value => (float) value)], [index.Length]), dim);
+
+        float[] OnProcessor(float[] data) {
+            float[] output = new float[checked(outer * count * inner)];
+            Kernels.Split(outer, output.Length, (start, end) => {
+                for (int block = start; block < end; block++) {
+                    int from = block * size * inner, to = block * count * inner;
+                    if (inner is 1) {
+                        for (int i = 0; i < count; i++) {
+                            output[to + i] = data[from + index[i]];
+                        }
+                    } else {
+                        for (int i = 0; i < count; i++) {
+                            data.AsSpan(from + index[i] * inner, inner).CopyTo(output.AsSpan(to + i * inner));
+                        }
+                    }
+                }
+            });
+            return output;
+        }
     }
 
     private static int CheckedIndex(float value, int size) {
@@ -495,7 +540,7 @@ public sealed partial class Tensor {
         int[] batchShape = Broadcasting.Shape(shape[..^2], other.shape[..^2]);
         int[] result = [.. batchShape, rows, columns];
         using OperationStep? step = OperationMeter.Step("MatMul", Math.Max(storage.Length, other.storage.Length));
-        return OperationTrace.Add("MatMul", Record(MatMulOnDevice(this, other, rows, inner, columns, result)
+        return OperationTrace.Add("MatMul", Record(MatMulOnDevice(this, false, other, false, rows, inner, columns, result)
                 ?? new Tensor(Kernels.MatMul(data, MatrixOffsets(shape, batchShape), other.data, MatrixOffsets(other.shape, batchShape), rows, inner, columns), result),
             new Edge(this, gradient => Broadcasting.SumToShape(ProductOfTurned(gradient, false, other, true), shape)),
             new Edge(other, gradient => Broadcasting.SumToShape(ProductOfTurned(this, true, gradient, false), other.shape))), this, other);
@@ -503,13 +548,13 @@ public sealed partial class Tensor {
 
     /// <summary>Matrix product in which either side may be turned, without copying it and without recording it. Both need at least two dimensions.</summary>
     private static Tensor ProductOfTurned(Tensor a, bool turnA, Tensor b, bool turnB) {
-        if (Device.Current is not null) {
-            return (turnA ? a.T : a).MatMul(turnB ? b.T : b);
-        }
         using OperationStep? step = OperationMeter.Step("MatMul", Math.Max(a.storage.Length, b.storage.Length));
         int[] batchShape = Broadcasting.Shape(a.shape[..^2], b.shape[..^2]);
         (int rows, int inner) = turnA ? (a.shape[^1], a.shape[^2]) : (a.shape[^2], a.shape[^1]);
         int columns = turnB ? b.shape[^2] : b.shape[^1];
+        if (MatMulOnDevice(a, turnA, b, turnB, rows, inner, columns, [.. batchShape, rows, columns]) is Tensor onDevice) {
+            return onDevice;
+        }
         return new Tensor(MatrixKernels.Multiply(Views(a, turnA), Views(b, turnB), rows, inner, columns), [.. batchShape, rows, columns]);
 
         MatrixView[] Views(Tensor tensor, bool isTurned) => Array.ConvertAll(MatrixOffsets(tensor.shape, batchShape),

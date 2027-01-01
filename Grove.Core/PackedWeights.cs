@@ -46,6 +46,7 @@ public sealed class PackedWeights {
     private readonly byte[]? data;
     private readonly float[] scales;
     private readonly Int4Matrix? small;
+    private PackedCodes? forDevice;
 
     private PackedWeights(NumberType type, int[] shape, bool outputsLast, byte[]? data, float[] scales, Int8Matrix? matrix = null) {
         if (type is NumberType.Int4 or NumberType.Nf4 && shape.Length is 2 && Int4Matrix.CanMultiply(outputsLast ? shape[0] : shape[1])) {
@@ -86,6 +87,11 @@ public sealed class PackedWeights {
 
     /// <summary>The numbers ready for fast multiplication. Only for <see cref="NumberType.Int8"/>.</summary>
     internal Int8Matrix? Matrix { get; }
+
+    /// <summary>The numbers for a graphics chip, or null if it cannot multiply with them directly.</summary>
+    internal PackedCodes? ForDevice() => forDevice ??= shape.Length is not 2 ? null : Matrix is not null ? Matrix.ForDevice(scales)
+        : OutputsLast || Type is not (NumberType.Int4 or NumberType.Nf4) ? null
+        : (small ?? new Int4Matrix(data, scales, BlockOf(Type), CodesOf(Type), shape[0], shape[1], OutputsLast)).ForDevice(CodesOf(Type));
 
     private int Rows => shape[0];
 

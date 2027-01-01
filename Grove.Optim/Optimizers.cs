@@ -12,6 +12,10 @@ public static class Optimizers {
     /// <param name="nesterov">Use Nesterov momentum.</param>
     public static void SgdStep(Parameter parameter, ref Tensor? velocity, float learningRate, float momentum = 0, bool nesterov = false) {
         Tensor gradient = parameter.Grad;
+        if (momentum is not 0 && Tensor.UpdateOnDevice(nesterov ? UpdateKind.Nesterov : UpdateKind.Momentum, parameter.Value, gradient, velocity, learningRate, momentum) is (Tensor weights, Tensor state)) {
+            (parameter.Value, velocity) = (weights, state);
+            return;
+        }
         if (momentum is not 0) {
             velocity = velocity is null ? gradient : momentum * velocity + gradient;
             gradient = nesterov ? gradient + momentum * velocity : velocity;
@@ -25,6 +29,10 @@ public static class Optimizers {
     /// <param name="learningRate">Step size.</param>
     /// <param name="epsilon">Small number that avoids dividing by zero.</param>
     public static void AdagradStep(Parameter parameter, ref Tensor? squaredSum, float learningRate, float epsilon = 1e-10f) {
+        if (Tensor.UpdateOnDevice(UpdateKind.Adagrad, parameter.Value, parameter.Grad, squaredSum, learningRate, epsilon) is (Tensor weights, Tensor state)) {
+            (parameter.Value, squaredSum) = (weights, state);
+            return;
+        }
         squaredSum = (squaredSum ?? Tensor.Zeros(parameter.Value.Shape)) + parameter.Grad.Square();
         parameter.Value = parameter.Value - learningRate * parameter.Grad / (squaredSum.Sqrt() + epsilon);
     }
@@ -37,6 +45,10 @@ public static class Optimizers {
     /// <param name="epsilon">Small number that avoids dividing by zero.</param>
     public static void RmspropStep(Parameter parameter, ref Tensor? squaredAverage, float learningRate,
                                    float decay = 0.99f, float epsilon = 1e-8f) {
+        if (Tensor.UpdateOnDevice(UpdateKind.RmsProp, parameter.Value, parameter.Grad, squaredAverage, learningRate, decay, epsilon) is (Tensor weights, Tensor state)) {
+            (parameter.Value, squaredAverage) = (weights, state);
+            return;
+        }
         squaredAverage = decay * (squaredAverage ?? Tensor.Zeros(parameter.Value.Shape)) + (1 - decay) * parameter.Grad.Square();
         parameter.Value = parameter.Value - learningRate * parameter.Grad / (squaredAverage.Sqrt() + epsilon);
     }
@@ -71,6 +83,10 @@ public static class Optimizers {
     /// <param name="weightDecay">How strongly weights are pulled toward zero. 0 turns it off.</param>
     public static void LionStep(Parameter parameter, ref Tensor? momentum, float learningRate,
                                 float beta1 = 0.9f, float beta2 = 0.99f, float weightDecay = 0) {
+        if (Tensor.UpdateOnDevice(UpdateKind.Lion, parameter.Value, parameter.Grad, momentum, learningRate, beta1, beta2, weightDecay) is (Tensor weights, Tensor state)) {
+            (parameter.Value, momentum) = (weights, state);
+            return;
+        }
         momentum ??= Tensor.Zeros(parameter.Value.Shape);
         Tensor direction = beta1 * momentum + (1 - beta1) * parameter.Grad;
         parameter.Value = parameter.Value - learningRate * (direction.Sign() + weightDecay * parameter.Value);

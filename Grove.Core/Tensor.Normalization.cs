@@ -22,7 +22,8 @@ public sealed partial class Tensor {
             return onDevice;
         }
         int run = input.data.Length / (batch * channels), count = batch * run;
-        float[] values = input.data, output = new float[values.Length], means = new float[channels], variances = new float[channels], inverse = new float[channels];
+        // All numbers are read before the work is split. A copy from a device on another thread would be missing in a report.
+        float[] values = input.data, scales = scale.data, shifts = shift.data, output = new float[values.Length], means = new float[channels], variances = new float[channels], inverse = new float[channels];
         ForEachChannel(channel => {
             double sum = 0, squares = 0;
             for (int row = 0; row < batch; row++) {
@@ -35,7 +36,7 @@ public sealed partial class Tensor {
             means[channel] = mean;
             variances[channel] = (float) (squares / count);
             inverse[channel] = 1 / MathF.Sqrt(variances[channel] + epsilon);
-            float factor = scale.data[channel] * inverse[channel], offset = shift.data[channel];
+            float factor = scales[channel] * inverse[channel], offset = shifts[channel];
             for (int row = 0; row < batch; row++) {
                 int start = (row * channels + channel) * run;
                 Rescale(values.AsSpan(start, run), mean, factor, offset, output.AsSpan(start, run));
@@ -47,18 +48,18 @@ public sealed partial class Tensor {
             new Edge(input, gradient => {
                 (float[] sums, float[] products) = Statistics(gradient);
                 using OperationStep? step = OperationMeter.Step("BatchNormalization", values.Length);
-                float[] changes = new float[values.Length];
+                float[] wanted = gradient.data, changes = new float[values.Length];
                 ForEachChannel(channel => {
-                    float factor = scale.data[channel] * inverse[channel], average = sums[channel] / count, slope = products[channel] / count * inverse[channel];
+                    float factor = scales[channel] * inverse[channel], average = sums[channel] / count, slope = products[channel] / count * inverse[channel];
                     Vector<float> factors = new(factor), averages = new(average), slopes = new(slope), channelMean = new(means[channel]);
                     for (int row = 0; row < batch; row++) {
                         int position = (row * channels + channel) * run, end = position + run;
                         for (; position <= end - Vector<float>.Count; position += Vector<float>.Count) {
-                            Vector<float> change = new Vector<float>(gradient.data, position) - averages - (new Vector<float>(values, position) - channelMean) * slopes;
+                            Vector<float> change = new Vector<float>(wanted, position) - averages - (new Vector<float>(values, position) - channelMean) * slopes;
                             (change * factors).CopyTo(changes, position);
                         }
                         for (; position < end; position++) {
-                            changes[position] = (gradient.data[position] - average - (values[position] - means[channel]) * slope) * factor;
+                            changes[position] = (wanted[position] - average - (values[position] - means[channel]) * slope) * factor;
                         }
                     }
                 });
@@ -79,13 +80,13 @@ public sealed partial class Tensor {
                 return (known.Sums, known.Products);
             }
             using OperationStep? step = OperationMeter.Step("BatchNormalization", values.Length);
-            float[] sums = new float[channels], products = new float[channels];
+            float[] wanted = gradient.data, sums = new float[channels], products = new float[channels];
             ForEachChannel(channel => {
                 double sum = 0, product = 0;
                 for (int row = 0; row < batch; row++) {
                     int start = (row * channels + channel) * run;
-                    sum += Total(gradient.data.AsSpan(start, run));
-                    product += CenteredProduct(values.AsSpan(start, run), means[channel], gradient.data.AsSpan(start, run));
+                    sum += Total(wanted.AsSpan(start, run));
+                    product += CenteredProduct(values.AsSpan(start, run), means[channel], wanted.AsSpan(start, run));
                 }
                 sums[channel] = (float) sum;
                 products[channel] = (float) (product * inverse[channel]);
@@ -93,6 +94,76 @@ public sealed partial class Tensor {
             kept = (gradient, sums, products);
             return (sums, products);
         }
+    }
+
+    /// <summary>Brings each run of numbers to mean 0 and deviation 1, or only divides it by its root mean square. This is the part that layer, group, instance and RMS norm have in common.</summary>
+    /// <param name="input">Any tensor whose length divides by the size.</param>
+    /// <param name="size">Neighbouring numbers that belong together.</param>
+    /// <param name="isCentered">False leaves the mean as it is and divides by the root mean square.</param>
+    /// <param name="epsilon">Small number that avoids dividing by zero.</param>
+    /// <param name="name">Name of the norm for reports.</param>
+    /// <returns>A tensor of the same shape.</returns>
+    internal static Tensor NormalizeRows(Tensor input, int size, bool isCentered, float epsilon, string name) {
+        int rows = input.storage.Length / size;
+        using OperationStep? step = OperationMeter.Step(name, input.storage.Length);
+        if (DeviceWith(input) is Device device) {
+            (DeviceArray normal, DeviceArray numbers) = device.NormalizeRows(input.storage, rows, size, isCentered, epsilon);
+            Tensor remote = On(normal, input.shape)!;
+            return Record(remote, new Edge(input, gradient => NormalizeRowsGradient(gradient, remote, size, isCentered, name, null, numbers)));
+        }
+        float[] values = input.data, output = new float[values.Length], factors = new float[rows];
+        Kernels.Split(rows, values.Length * 2L, (start, end) => {
+            for (int row = start; row < end; row++) {
+                ReadOnlySpan<float> own = values.AsSpan(row * size, size);
+                double sum = 0, squares = 0;
+                for (int first = 0; first < size && isCentered; first += SumPart) {
+                    sum += Total(own[first..Math.Min(first + SumPart, size)]);
+                }
+                float mean = (float) (sum / size);
+                for (int first = 0; first < size; first += SumPart) {
+                    squares += SquaredDistance(own[first..Math.Min(first + SumPart, size)], mean);
+                }
+                factors[row] = 1 / MathF.Sqrt((float) (squares / size) + epsilon);
+                Rescale(own, mean, factors[row], 0, output.AsSpan(row * size, size));
+            }
+        });
+        Tensor result = new(output, input.shape);
+        return Record(result, new Edge(input, gradient => NormalizeRowsGradient(gradient, result, size, isCentered, name, factors, null)));
+    }
+
+    /// <summary>Numbers that are added up in single precision before the sum goes on in double precision.</summary>
+    const int SumPart = 4096;
+
+    private static Tensor NormalizeRowsGradient(Tensor gradient, Tensor result, int size, bool isCentered, string name, float[]? factors, DeviceArray? remoteFactors) {
+        int rows = result.storage.Length / size;
+        using OperationStep? step = OperationMeter.Step(name, result.storage.Length);
+        if (remoteFactors is not null && Device.Current is Device device) {
+            return On(device.NormalizeRowsGradient(gradient.storage, result.storage, remoteFactors, rows, size, isCentered), result.shape)!;
+        }
+        OperationMeter.Because(OperationMeter.NotOnChip);
+        // The device keeps two numbers for each row, and the second one is the factor.
+        float[] own = factors ?? [.. remoteFactors!.Read(2 * rows).Where((_, i) => i % 2 is 1)], wanted = gradient.data, normal = result.data, changes = new float[normal.Length];
+        Kernels.Split(rows, normal.Length * 2L, (start, end) => {
+            for (int row = start; row < end; row++) {
+                ReadOnlySpan<float> slopes = wanted.AsSpan(row * size, size), values = normal.AsSpan(row * size, size);
+                Span<float> target = changes.AsSpan(row * size, size);
+                double sum = 0, products = 0;
+                for (int first = 0; first < size; first += SumPart) {
+                    Range part = first..Math.Min(first + SumPart, size);
+                    sum += isCentered ? Total(slopes[part]) : 0;
+                    products += CenteredProduct(values[part], 0, slopes[part]);
+                }
+                float average = (float) (sum / size), slope = (float) (products / size), factor = own[row];
+                int i = 0;
+                for (; i <= size - Vector<float>.Count; i += Vector<float>.Count) {
+                    ((new Vector<float>(slopes[i..]) - new Vector<float>(average) - new Vector<float>(values[i..]) * slope) * factor).CopyTo(target[i..]);
+                }
+                for (; i < size; i++) {
+                    target[i] = (slopes[i] - average - values[i] * slope) * factor;
+                }
+            }
+        });
+        return new Tensor(changes, result.shape);
     }
 
     private static float Total(ReadOnlySpan<float> values) {

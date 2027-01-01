@@ -81,6 +81,10 @@ sealed class Int4Matrix {
     /// <param name="inputs">Weights per output.</param>
     public static bool CanMultiply(int inputs) => Int8Matrix.IsFast && inputs <= MostInputs;
 
+    /// <summary>The same codes for a graphics chip. Only if the rows stand for the outputs.</summary>
+    /// <param name="values">The number each of the 16 codes stands for.</param>
+    public PackedCodes ForDevice(float[] values) => new(4, Inputs, Outputs, codes, scales, block, values);
+
     /// <summary>One code by its position in the weight.</summary>
     public int CodeAt(int row, int column) {
         (int place, int shift) = outputsLast ? Place(column, row) : Place(row, column);

@@ -13,7 +13,7 @@ public sealed partial class Tensor {
         int rows = input.storage.Length / Math.Max(1, inputs);
         int[] result = [.. input.shape[..^1], outputs];
         using OperationStep? step = OperationMeter.Step("MultiplyRows", Math.Max(input.storage.Length, weights.storage.Length));
-        return OperationTrace.Add("MultiplyRows", Record(MultiplyRowsOnDevice(input, weights, rows, result) ?? new Tensor(Kernels.MatMulTransposed(input.data, weights.data, rows, inputs, outputs), result),
+        return OperationTrace.Add("MultiplyRows", Record(MatMulOnDevice(input, false, weights, true, rows, inputs, outputs, result) ?? new Tensor(Kernels.MatMulTransposed(input.data, weights.data, rows, inputs, outputs), result),
             new Edge(input, gradient => gradient.MatMul(weights)),
             new Edge(weights, gradient => ProductOfTurned(gradient.Reshape(-1, outputs), true, input.Reshape(-1, inputs), false))), input, weights);
     }
@@ -28,14 +28,30 @@ public sealed partial class Tensor {
             throw new ArgumentException($"The weights expect {inputs} inputs, but the tensor is [{string.Join(", ", input.shape)}].", nameof(input));
         }
         using OperationStep? step = OperationMeter.Step("MultiplyPacked", Math.Max(input.storage.Length, (long) inputs * outputs));
-        float[]? output = weights.Multiply(input.data, input.data.Length / Math.Max(1, inputs));
-        if (output is null) {
+        int rows = input.storage.Length / Math.Max(1, inputs);
+        int[] result = [.. input.shape[..^1], outputs];
+        return Record(PackedOnDevice(input, weights, rows, isBack: false, result) ?? OnProcessor(), new Edge(input, gradient => {
+            using (OperationStep? step = OperationMeter.Step("MultiplyPacked", Math.Max(gradient.storage.Length, (long) inputs * outputs))) {
+                if (PackedOnDevice(gradient, weights, rows, isBack: true, input.shape) is Tensor onDevice) {
+                    return onDevice;
+                }
+            }
+            return weights.OutputsLast ? MultiplyRows(gradient, weights.Unpack()) : gradient.MatMul(weights.Unpack());
+        }));
+
+        Tensor OnProcessor() {
+            if (weights.Multiply(input.data, rows) is float[] output) {
+                return new Tensor(output, result);
+            }
             using IDisposable pause = Autograd.NoGrad();
-            output = weights.OutputsLast ? input.Reshape(-1, inputs).MatMul(weights.Unpack()).data : MultiplyRows(input, weights.Unpack()).data;
+            return new Tensor((weights.OutputsLast ? input.Reshape(-1, inputs).MatMul(weights.Unpack()) : MultiplyRows(input, weights.Unpack())).data, result);
         }
-        return Record(new Tensor(output, [.. input.shape[..^1], outputs]),
-            new Edge(input, gradient => weights.OutputsLast ? MultiplyRows(gradient, weights.Unpack()) : gradient.MatMul(weights.Unpack())));
     }
+
+    /// <summary>The product with packed weights on the device, or its way back. Null if the processor should do it.</summary>
+    private static Tensor? PackedOnDevice(Tensor values, PackedWeights weights, int rows, bool isBack, int[] result)
+        => DeviceForProducts((long) rows * weights.Shape[0] * weights.Shape[1], values) is Device device && weights.ForDevice() is PackedCodes codes
+            ? On(device.MultiplyPacked(values.storage, codes, rows, isBack), result) : null;
 
     /// <summary>Convolution with 8-bit filters, or null if it cannot run directly. Gradients need the normal way.</summary>
     /// <param name="input">Tensor shaped [batch, channels, height, width].</param>

@@ -11,6 +11,10 @@ public sealed partial class Tensor {
     internal static Tensor SoftmaxOverLast(Tensor input, bool isLogarithm) {
         using OperationStep? step = OperationMeter.Step(isLogarithm ? "LogSoftmax" : "Softmax", input.storage.Length);
         int size = input.Size(-1), width = Vector<float>.Count;
+        if (size > 0 && DeviceWith(input) is Device device) {
+            Tensor remote = On(device.Softmax(input.storage, input.storage.Length / size, size, isLogarithm), input.shape)!;
+            return OperationTrace.Add(isLogarithm ? "LogSoftmax" : "Softmax", Record(remote, new Edge(input, gradient => SoftmaxGradient(gradient, remote, size, isLogarithm))), input);
+        }
         float[] scores = input.data, output = new float[scores.Length];
         Kernels.Split(size is 0 ? 0 : scores.Length / size, scores.Length * 8L, (start, end) => {
             for (int row = start; row < end; row++) {
@@ -45,13 +49,16 @@ public sealed partial class Tensor {
             }
         });
         Tensor result = new(output, input.shape);
-        return OperationTrace.Add(isLogarithm ? "LogSoftmax" : "Softmax", Record(result, new Edge(input, gradient => SoftmaxGradient(gradient, output, size, isLogarithm))), input);
+        return OperationTrace.Add(isLogarithm ? "LogSoftmax" : "Softmax", Record(result, new Edge(input, gradient => SoftmaxGradient(gradient, result, size, isLogarithm))), input);
     }
 
-    private static Tensor SoftmaxGradient(Tensor gradient, float[] output, int size, bool isLogarithm) {
+    private static Tensor SoftmaxGradient(Tensor gradient, Tensor result, int size, bool isLogarithm) {
         using OperationStep? step = OperationMeter.Step(isLogarithm ? "LogSoftmax" : "Softmax", gradient.storage.Length);
+        if (DeviceWith(gradient, result) is Device device) {
+            return On(device.SoftmaxGradient(gradient.storage, result.storage, gradient.storage.Length / size, size, isLogarithm), gradient.shape)!;
+        }
         int width = Vector<float>.Count;
-        float[] wanted = gradient.data, total = new float[wanted.Length];
+        float[] output = result.data, wanted = gradient.data, total = new float[wanted.Length];
         Kernels.Split(size is 0 ? 0 : wanted.Length / size, wanted.Length * 8L, (start, end) => {
             for (int row = start; row < end; row++) {
                 ReadOnlySpan<float> own = wanted.AsSpan(row * size, size), values = output.AsSpan(row * size, size);
