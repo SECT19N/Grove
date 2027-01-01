@@ -113,18 +113,21 @@ public sealed class Siglip : MultiModule {
         if (tensors.TryGetValue(Patches, out Tensor? kernels) && kernels.Shape.Length is 4) {
             tensors[Patches] = kernels.Reshape(kernels.Size(0), -1);                        // stored as a convolution, with the numbers in the same order
         }
-        WeightMap.Load(tensors, model, WeightMap.Rules(
-            ("^logit_scale$", "scale"), ("^logit_bias$", "shift"),
-            ("^vision_model\\.", "vision."), ("^text_model\\.", "text."),
-            ("^vision\\.head\\.probe$", "vision.head.query"), ("^vision\\.head\\.layernorm\\.", "vision.head.norm."),
-            ("embeddings\\.patch_embedding\\.", "patches.projection."), ("embeddings\\.position_embedding\\.weight$", "positions.table"), ("embeddings\\.token_embedding\\.", "tokens."),
-            ("encoder\\.layers\\.", "layer"), ("\\.layer_norm1\\.", ".attentionNorm."), ("\\.layer_norm2\\.", ".feedForwardNorm."), ("(post_layernorm|final_layer_norm)\\.", "norm."),
-            ("\\.self_attn\\.", ".attention."), ("\\.q_proj\\.", ".query_"), ("\\.k_proj\\.", ".key_"), ("\\.v_proj\\.", ".value_"), ("\\.out_proj\\.", ".output_"),
-            ("_weight$", "Weights"), ("_bias$", "Bias"),
-            ("\\.mlp\\.fc1\\.", ".feedForward.layers.0."), ("\\.mlp\\.fc2\\.", ".feedForward.layers.1."),
-            ("([nN]orm)\\.weight$", "$1.scale"), ("([nN]orm)\\.bias$", "$1.shift"), ("\\.weight$", ".weights")), path, outputsFirst: true);
+        WeightMap.Load(tensors, model, WeightMap.Rules([("^logit_scale$", "scale"), ("^logit_bias$", "shift"), .. Names]), path, outputsFirst: true);
         return model;
     }
+
+    /// <summary>Turns the published names of both parts into those of Grove.</summary>
+    internal static (string Pattern, string? Replacement)[] Names { get; } = [
+        ("^vision_model\\.", "vision."), ("^text_model\\.", "text."),
+        ("^vision\\.head\\.probe$", "vision.head.query"), ("^vision\\.head\\.layernorm\\.", "vision.head.norm."),
+        ("embeddings\\.patch_embedding\\.", "patches.projection."), ("embeddings\\.position_embedding\\.weight$", "positions.table"), ("embeddings\\.token_embedding\\.", "tokens."),
+        ("encoder\\.layers\\.", "layer"), ("\\.layer_norm1\\.", ".attentionNorm."), ("\\.layer_norm2\\.", ".feedForwardNorm."), ("(post_layernorm|final_layer_norm)\\.", "norm."),
+        ("\\.self_attn\\.", ".attention."), ("\\.q_proj\\.", ".query_"), ("\\.k_proj\\.", ".key_"), ("\\.v_proj\\.", ".value_"), ("\\.out_proj\\.", ".output_"),
+        ("_weight$", "Weights"), ("_bias$", "Bias"),
+        ("\\.mlp\\.fc1\\.", ".feedForward.layers.0."), ("\\.mlp\\.fc2\\.", ".feedForward.layers.1."),
+        ("([nN]orm)\\.weight$", "$1.scale"), ("([nN]orm)\\.bias$", "$1.shift"), ("\\.weight$", ".weights")
+    ];
 
     static Tensor ToLengthOne(Tensor vectors) => vectors / vectors.Square().Sum(-1, keepDim: true).Clamp(1e-12f, float.PositiveInfinity).Sqrt();
 
@@ -132,23 +135,23 @@ public sealed class Siglip : MultiModule {
         => [.. Enumerable.Range(0, options.Layers).Select(i => register(new TransformerEncoderLayer(options.Features, options.Heads, options.HiddenSize,
             attentionBias: true, activation: Activations.GeluTanh, epsilon: Epsilon), $"layer{i}"))];
 
-    /// <summary>Images to vectors.</summary>
-    sealed class VisionPart : Module {
+    /// <summary>Images to vectors: one for each image, or without the last step one for each patch.</summary>
+    internal sealed class VisionPart : Module {
         readonly SiglipOptions options;
         readonly PatchEmbedding patches;
         readonly PositionalEmbedding positions;
         readonly TransformerEncoderLayer[] layers;
         readonly LayerNorm norm;
-        readonly AttentionPooling head;
+        readonly AttentionPooling? head;
 
-        public VisionPart(SiglipOptions options) {
+        public VisionPart(SiglipOptions options, bool pools = true) {
             this.options = options;
             int side = options.ImageSize / options.PatchSize;
             patches = AddChild(new PatchEmbedding(options.PatchSize, options.Features), "patches");
             positions = AddChild(new PositionalEmbedding(side * side), "positions");
             layers = Encoder(options, AddChild);
             norm = AddChild(new LayerNorm(Epsilon), "norm");
-            head = AddChild(new AttentionPooling(options.Features, options.Heads, options.HiddenSize, Activations.GeluTanh, Epsilon), "head");
+            head = pools ? AddChild(new AttentionPooling(options.Features, options.Heads, options.HiddenSize, Activations.GeluTanh, Epsilon), "head") : null;
         }
 
         protected override Tensor Run(Tensor input) {
@@ -159,7 +162,18 @@ public sealed class Siglip : MultiModule {
             foreach (TransformerEncoderLayer layer in layers) {
                 hidden = layer.Forward(hidden);
             }
-            return head.Forward(norm.Forward(hidden));
+            hidden = norm.Forward(hidden);
+            return head?.Forward(hidden) ?? hidden;
+        }
+
+        /// <summary>Creates all weights with a single patch, because a whole image can take minutes.</summary>
+        public void BuildQuickly() {
+            Tensor patch = Tensor.Zeros(1, 1, options.Features);
+            patches.Build(Tensor.Zeros(1, 3, options.PatchSize, options.PatchSize));
+            positions.Build(patch);
+            Array.ForEach(layers, layer => layer.Build(patch));
+            norm.Build(patch);
+            head?.Build(patch);
         }
     }
 

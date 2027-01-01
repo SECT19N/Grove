@@ -43,6 +43,7 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
   | Gemma 2 | `gemma2` | no real weights tried, because they are only for accounts that accept the terms of Google |
   | Phi-4 mini, Phi-3 with 128k tokens | `phi3` | no real weights tried |
   | OLMoE, Qwen 3 with experts | `olmoe`, `qwen3_moe` | no real weights tried. The tokenizer of OLMoE gives the same tokens as the official library for 324 texts |
+  | Gemma 3 with pictures, from 4 billion weights on | `gemma3` | no weights, because they are only for accounts that accept the terms of Google. See [below](#questions-about-a-picture) |
   | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | OLMo 2 and Granite 3.3 from 4-bit GGUF files, see above. No weights for the others. The tokenizers give the same tokens as the official library |
 
 - For Gemma 3, the only file to compare with calculates in 16 bits and cuts large numbers off, which changes its answers a little. With the same cut, Grove's chances for the next token differ by at most 0.008.
@@ -186,6 +187,41 @@ string best = scorer.Labels[chances.IndexOf(chances.Max())];                    
 - Rerankers that are made from language models, such as Qwen3-Reranker, do not work.
 - For classes of your own, train a `TextClassifier` as above.
 - The sample `similar` does both steps with `sort` as an argument.
+
+## Questions about a picture
+
+The Gemma 3 models from 4 billion weights on can see pictures. Put them into the message:
+
+```csharp
+LanguageModel model = LanguageModel.Load("gemma-3-4b-it", NumberType.Int8);
+Tensor photo = ImageFile.Read("sign.jpg", 3);
+List<ChatMessage> messages = [new(ChatTemplate.User, "What does the sign say?") { Images = [photo] }];
+string answer = string.Concat(model.Answer(messages, new Random()));
+```
+
+Ask again about the same tensor, and its vectors are not calculated a second time:
+
+```csharp
+messages.AddRange([new(ChatTemplate.Assistant, answer), new(ChatTemplate.User, "Which language is that?")]);
+answer = string.Concat(model.Answer(messages, new Random()));
+```
+
+If the picture is there before the question, `model.ReadPicture(photo)` does the slow part early.
+
+- **Not tried with real weights.** A tiny made-up model is checked against a second calculation written by hand, from the pixels to the answer. The settings and names follow `transformers`.
+- One picture in the real size took 52 seconds on an i5-1135G7 with `Int8`, and 92 to 122 seconds with `Float32`. As `Int8`, the image part ran with a limit of 3 GB of memory. Without a limit .NET lets finished results pile up while memory is free, so more can show up in use. The language model needs its own memory on top, and then the time for the answer.
+- Every picture becomes 256 tokens, and is brought to 896 x 896 pixels. That changes its proportions, as in the original. Cut long pictures into parts if small things matter, and pass the parts as several pictures.
+- A model that only reads texts refuses messages with pictures. `model.Pictures` is null then.
+- `LoadGguf` loads only the text part. The image part is in a file of its own there (`mmproj`), which Grove does not read.
+- `EncodeForTraining` takes no pictures.
+
+To connect an image network to a `Gpt` of your own, pass its vectors in the place of some tokens. They see each other in both directions:
+
+```csharp
+PictureReader reader = new(new SiglipOptions { Features = 32, Heads = 4, Layers = 2, HiddenSize = 64, ImageSize = 16, PatchSize = 4 }, tokens: 4, features: 64);
+Tensor vectors = reader.Forward(images);                                                    // [1, 4, 64]
+Tensor scores = model.Forward(text, caches: null, inserted: [new InsertedVectors(1, vectors.Squeeze(0))]);
+```
 
 ## Pictures and texts together
 

@@ -17,6 +17,7 @@ Start from what you have and what you want to know. Every name links to its page
 | Photos and masks | a class for every pixel | <xref:Grove.Models.UNet> | <xref:Grove.Nn.PixelOverlapLoss> | <xref:Grove.Metrics.ConfusionMetric> (`MeanIou`) |
 | Photos and boxes | where objects are | <xref:Grove.Models.Detector> | <xref:Grove.Models.DetectionLoss> | <xref:Grove.Metrics.DetectionPrecision> |
 | Photos, but no labels | to sort them by descriptions | <xref:Grove.Models.Siglip> | | |
+| A photo and a question | an answer in words | <xref:Grove.Generate.LanguageModel> with [pictures](language.md#questions-about-a-picture) | | |
 | Short sounds (WAV, FLAC or MP3) | one class per sound | <xref:Grove.Models.Networks> (`AudioCnn`) with <xref:Grove.Data.LogMel> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | Recordings of speech (WAV, FLAC or MP3) | the text | <xref:Grove.Generate.SpeechToText> | | <xref:Grove.Metrics.SpeechMetrics> |
 | Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> | | |

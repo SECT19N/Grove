@@ -348,6 +348,23 @@ public class SequenceModelTests {
     }
 }
 
+/// <summary>Tests for attention over long sequences.</summary>
+public class LongAttentionTests {
+    /// <summary>Without gradients, long sequences are calculated head by head to save memory. The result is the same, with and without a window, a mask for each head, and places that see each other.</summary>
+    [Fact]
+    public void HeadByHeadGivesTheSame() {
+        const int Time = 1030, Heads = 2;
+        Tensor.Seed(8);
+        MultiHeadAttention layer = new(8, Heads, causal: true, keyValueHeads: 1, rotary: true, window: 20);
+        Tensor input = Tensor.Randn(1, Time, 8), mask = Tensor.Randn(1, Heads, Time, Time), together = Tensor.Zeros(Time, Time).Eq(Tensor.Arange(Time).Lt(40));
+        foreach ((Tensor? ownMask, Tensor? pairs) in new (Tensor?, Tensor?)[] { (null, null), (mask, together) }) {
+            Tensor whole = layer.Forward(input, null, ownMask, together: pairs);
+            using IDisposable pause = Autograd.NoGrad();
+            Check.Close(whole.ToArray(), layer.Forward(input, null, ownMask, together: pairs), 1e-5);
+        }
+    }
+}
+
 /// <summary>Tests for mixture of experts and blocks.</summary>
 public class ExpertAndBlockTests {
     static readonly Func<Tensor, Tensor> Same = input => input, Twice = input => input * 2;

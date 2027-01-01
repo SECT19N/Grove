@@ -501,6 +501,178 @@ public sealed class DecoderFamilyTests : IDisposable {
         Assert.Null(model.Tokenizer.SpecialName(Words));
     }
 
+    /// <summary>The larger Gemma 3 models read pictures: an image network, averages of neighbouring patches, and a matrix make vectors that stand in the place of tokens. Those of one picture see each other in both directions.</summary>
+    [Theory]
+    [InlineData("language_model.model.", "", false), InlineData("model.language_model.", "model.", true)]
+    public void Gemma3SeesPictures(string textPrefix, string otherPrefix, bool isPacked) {
+        const int Groups = 1, Head = 6, Vision = 8, VisionHeads = 2, VisionHidden = 12, VisionLayers = 2, Side = 8, Patch = 2, Count = 4;
+        string[] names = ["<bos>", "<start_of_turn>", "<end_of_turn>", "<start_of_image>", "<end_of_image>", "<image_soft_token>"];
+        Dictionary<string, object> text = WriteLlama("gemma3_text", Groups, Head, isTied: true);
+        text.Remove("tie_word_embeddings");
+        text["vocab_size"] = Words;
+        text["query_pre_attn_scalar"] = 10;
+        text["sliding_window"] = Near;
+        text["sliding_window_pattern"] = 3;
+        text["rope_local_base_freq"] = 70;
+        tensors["model.norm.weight"] = Tensor.Randn(Size) * 0.2f;
+        for (int layer = 0; layer < Layers; layer++) {
+            foreach ((string name, int size) in new[] { ("input_layernorm", Size), ("post_attention_layernorm", Size), ("pre_feedforward_layernorm", Size), ("post_feedforward_layernorm", Size), ("self_attn.q_norm", Head), ("self_attn.k_norm", Head) }) {
+                tensors[$"model.layers.{layer}.{name}.weight"] = Tensor.Randn(size) * 0.2f;
+            }
+        }
+        const string Seen = "vision_tower.vision_model.", Bridge = "multi_modal_projector.";
+        Dictionary<string, Tensor> vision = [];
+        Whole("embeddings.patch_embedding", Vision, 3, Patch, Patch);
+        vision[Seen + "embeddings.position_embedding.weight"] = Tensor.Randn(Side / Patch * (Side / Patch), Vision) * 0.3f;
+        for (int layer = 0; layer < VisionLayers; layer++) {
+            string start = $"encoder.layers.{layer}.";
+            foreach (string part in new[] { "q_proj", "k_proj", "v_proj", "out_proj" }) {
+                Whole($"{start}self_attn.{part}", Vision, Vision);
+            }
+            Whole(start + "mlp.fc1", VisionHidden, Vision);
+            Whole(start + "mlp.fc2", Vision, VisionHidden);
+            Whole(start + "layer_norm1", Vision);
+            Whole(start + "layer_norm2", Vision);
+        }
+        Whole("post_layernorm", Vision);
+        vision[Bridge + "mm_input_projection_weight"] = Tensor.Randn(Vision, Size) * 0.3f;
+        vision[Bridge + "mm_soft_emb_norm.weight"] = Tensor.Randn(Vision) * 0.2f;
+
+        Dictionary<string, Tensor> original = new(tensors);
+        tensors.Clear();
+        foreach ((string name, Tensor value) in original) {
+            tensors[textPrefix + name["model.".Length..]] = value;
+        }
+        foreach ((string name, Tensor value) in vision) {
+            tensors[otherPrefix + name] = value;
+        }
+        Dictionary<string, object> config = new() {
+            ["model_type"] = "gemma3", ["text_config"] = text, ["mm_tokens_per_image"] = Count, ["boi_token_index"] = Words - 3, ["eoi_token_index"] = Words - 2, ["image_token_index"] = Words - 1,
+            ["vision_config"] = new { model_type = "siglip_vision_model", hidden_size = Vision, intermediate_size = VisionHidden, num_hidden_layers = VisionLayers, num_attention_heads = VisionHeads, image_size = Side, patch_size = Patch, vision_use_head = false }
+        };
+        LanguageModel model = Load(config, names);
+        Tensor[] pictures = [Tensor.Rand(3, Side, Side), Tensor.Rand(3, Side, Side)];
+        double[][][] vectors = [.. pictures.Select(See)];
+        foreach ((double[][] expected, Tensor picture) in vectors.Zip(pictures)) {
+            Tensor found = model.ReadPicture(picture);
+            Assert.Equal([Count, Size], found.Shape);
+            Check.Close(Flat(expected), found, 1e-3);
+            Assert.Same(found, model.ReadPicture(picture));
+        }
+
+        // Instructions, both pictures, and then the question. Everything between two special tokens is one text.
+        ChatMessage[] messages = [new(ChatTemplate.System, "be"), new(ChatTemplate.User, " hi ") { Images = pictures }];
+        int[] prompt = model.Chat!.Encode(messages);
+        string written = string.Concat(prompt.Select(id => id >= Words - names.Length ? names[id - Words + names.Length] : model.Tokenizer.Decode([id])));
+        string one = "<start_of_image>" + string.Concat(Enumerable.Repeat("<image_soft_token>", Count)) + "<end_of_image>";
+        Assert.Equal($"<bos><start_of_turn>user\nbe\n\n\n\n{one}\n\n\n\n{one}\n\nhi<end_of_turn>\n<start_of_turn>model\n", written);
+
+        int[] starts = [.. prompt.Index().Where(entry => entry.Index > 0 && entry.Item == Words - 1 && prompt[entry.Index - 1] == Words - 3).Select(entry => entry.Index)];
+        InsertedVectors[] inserted = [.. starts.Zip(pictures, (start, picture) => new InsertedVectors(start, model.ReadPicture(picture)))];
+        double[][] scores = Scores();
+        Tensor input = Check.Of([.. prompt.Select(token => (float) token)], 1, prompt.Length);
+        Check.Close(Flat(scores), model.Network.Forward(input, null, inserted: inserted), 2e-3);
+        KvCache[] caches = [.. Enumerable.Range(0, Layers).Select(_ => new KvCache())];
+        List<float> parts = [];
+        int middle = starts[1] - 2;
+        parts.AddRange(model.Network.Forward(input.Slice(1, 0, middle), caches, inserted: [inserted[0]]).ToArray());
+        parts.AddRange(model.Network.Forward(input.Slice(1, middle, prompt.Length), caches, inserted: [inserted[1] with { Start = 2 }]).ToArray());
+        Check.Close(Flat(scores), Tensor.FromArray([.. parts], 1, prompt.Length, Words), 2e-3);
+
+        // The answer starts with the best token, and is the same without a cache.
+        GenerationOptions options = new() { MaxTokens = 6, Temperature = 0, StopTokens = [] };
+        int[] tokens = [.. Generator.Stream(model.Network, prompt, new Random(1), options, inserted)];
+        Assert.Equal(Array.IndexOf(scores[^1], scores[^1].Max()), tokens[0]);
+        Assert.Equal(tokens, Generator.Stream(model.Network, prompt, new Random(1), options with { UseCache = false }, inserted));
+        Assert.Equal(model.Tokenizer.Decode(tokens.TakeWhile(token => !model.StopTokens.Contains(token))), string.Concat(model.Answer(messages, new Random(1), options)));
+        Assert.NotEqual(Flat(scores), model.Network.Forward(input).ToArray());
+
+        if (isPacked) {
+            LanguageModel small = LanguageModel.Load(folder, NumberType.Float16);
+            Check.Close(Flat(vectors[0]), small.ReadPicture(pictures[0]), 1e-2);
+        }
+        Assert.Contains("[3, height, width]", Assert.Throws<ArgumentException>(() => model.ReadPicture(Tensor.Rand(1, Side, Side))).Message);
+        Assert.Throws<NotSupportedException>(() => model.Chat.EncodeForTraining(messages));
+        Assert.Throws<ArgumentException>(() => model.Network.Forward(input, null, inserted: [inserted[0], inserted[0]]));
+        Assert.Throws<ArgumentException>(() => model.Network.Forward(input, null, inserted: [inserted[0] with { Start = prompt.Length - 1 }]));
+        Assert.Contains("layer_norm_eps", Assert.Throws<NotSupportedException>(() => Load(new(config) { ["vision_config"] = new { layer_norm_eps = 0.1 } }, names)).Message);
+
+        void Whole(string name, int outputs, params int[] inputs) {
+            vision[$"{Seen}{name}.weight"] = inputs.Length is 0 ? Tensor.Rand(outputs) + 0.5f : Tensor.Randn([outputs, .. inputs]) * 0.3f;
+            vision[$"{Seen}{name}.bias"] = Tensor.Randn(outputs) * 0.3f;
+        }
+        float[] Flat(double[][] rows) => [.. rows.SelectMany(row => row).Select(value => (float) value)];
+
+        double[][] See(Tensor picture) {
+            float[] pixels = picture.ToArray(), filters = vision[Seen + "embeddings.patch_embedding.weight"].ToArray(), shift = vision[Seen + "embeddings.patch_embedding.bias"].ToArray();
+            int across = Side / Patch;
+            double[][] x = [.. Enumerable.Range(0, across * across).Select(patch => Enumerable.Range(0, Vision).Select(i => shift[i] + (
+                from color in Enumerable.Range(0, 3) from row in Enumerable.Range(0, Patch) from column in Enumerable.Range(0, Patch)
+                select (2.0 * pixels[(color * Side + patch / across * Patch + row) * Side + patch % across * Patch + column] - 1) * filters[((i * 3 + color) * Patch + row) * Patch + column]).Sum()).ToArray())];
+            x = Formulas.Add(x, Formulas.Rows(vision[Seen + "embeddings.position_embedding.weight"], Enumerable.Range(0, across * across)));
+            for (int layer = 0; layer < VisionLayers; layer++) {
+                string start = $"encoder.layers.{layer}.";
+                double[][] normed = Normed(x, start + "layer_norm1");
+                x = Formulas.Add(x, Through(Formulas.Attend(Through(normed, start + "self_attn.q_proj"), Through(normed, start + "self_attn.k_proj"), Through(normed, start + "self_attn.v_proj"), VisionHeads, VisionHeads, (_, _, _) => 0), start + "self_attn.out_proj"));
+                x = Formulas.Add(x, Through(Formulas.Map(Through(Normed(x, start + "layer_norm2"), start + "mlp.fc1"), Formulas.GeluTanh), start + "mlp.fc2"));
+            }
+            x = Normed(x, "post_layernorm");
+            double[][] averages = [.. Enumerable.Range(0, Count).Select(block => Enumerable.Range(0, Vision).Select(i => (from row in Enumerable.Range(0, 2) from column in Enumerable.Range(0, 2) select x[(block / 2 * 2 + row) * across + block % 2 * 2 + column][i]).Average()).ToArray())];
+            return Formulas.Dense(Formulas.RmsNorm(averages, vision[Bridge + "mm_soft_emb_norm.weight"], 1e-6, added: 1), vision[Bridge + "mm_input_projection_weight"].T);
+        }
+        double[][] Through(double[][] rows, string name) => Formulas.Dense(rows, vision[$"{Seen}{name}.weight"], vision[$"{Seen}{name}.bias"]);
+        double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, vision[$"{Seen}{name}.weight"], vision[$"{Seen}{name}.bias"], 1e-6);
+
+        double[][] Scores() {
+            double[][] x = Formulas.Map(Formulas.Rows(original["model.embed_tokens.weight"], prompt), value => value * Math.Sqrt(Size));
+            for (int picture = 0; picture < 2; picture++) {
+                vectors[picture].CopyTo(x, starts[picture]);
+            }
+            for (int layer = 0; layer < Layers; layer++) {
+                string start = $"model.layers.{layer}.", own = start + "self_attn.", feed = start + "mlp.";
+                bool isNear = layer is not 2;
+                double[][] normed = Scaled(x, start + "input_layernorm");
+                double[][] attended = Formulas.Attend(PerHead(Formulas.Dense(normed, Get(own + "q_proj")), own + "q_norm"), PerHead(Formulas.Dense(normed, Get(own + "k_proj")), own + "k_norm"), Formulas.Dense(normed, Get(own + "v_proj")), Heads, Groups,
+                    (_, query, key) => key <= query && (!isNear || query - key < Near) || starts.Any(first => query >= first && query < first + Count && key >= first && key < first + Count) ? 0 : null, isNear ? 70 : 5000, 1 / Math.Sqrt(10));
+                x = Formulas.Add(x, Scaled(Formulas.Dense(attended, Get(own + "o_proj")), start + "post_attention_layernorm"));
+                normed = Scaled(x, start + "pre_feedforward_layernorm");
+                x = Formulas.Add(x, Scaled(Formulas.Dense(Formulas.Multiply(Formulas.Map(Formulas.Dense(normed, Get(feed + "gate_proj")), Formulas.GeluTanh), Formulas.Dense(normed, Get(feed + "up_proj"))), Get(feed + "down_proj")), start + "post_feedforward_layernorm"));
+            }
+            return Formulas.Dense(Scaled(x, "model.norm"), original["model.embed_tokens.weight"]);
+        }
+        Tensor Get(string name) => original[name + ".weight"];
+        double[][] Scaled(double[][] rows, string name) => Formulas.RmsNorm(rows, Get(name), Epsilon, added: 1);
+        double[][] PerHead(double[][] rows, string name) => [.. rows.Select(row => row.Chunk(Head).SelectMany(part => Scaled([part], name)[0]).ToArray())];
+    }
+
+    /// <summary>The settings of gemma-3-4b-it leave out everything that has the usual value.</summary>
+    [Fact]
+    public void KnowsTheUsualSettingsOfGemma3() {
+        using JsonDocument config = JsonDocument.Parse("""
+            { "model_type": "gemma3", "boi_token_index": 255999, "eoi_token_index": 256000, "image_token_index": 262144, "mm_tokens_per_image": 256,
+              "text_config": { "hidden_size": 2560, "intermediate_size": 10240, "model_type": "gemma3_text", "num_hidden_layers": 34, "rope_scaling": { "factor": 8.0, "rope_type": "linear" }, "sliding_window": 1024 },
+              "vision_config": { "hidden_size": 1152, "image_size": 896, "intermediate_size": 4304, "model_type": "siglip_vision_model", "num_attention_heads": 16, "num_hidden_layers": 27, "patch_size": 14, "vision_use_head": false } }
+            """);
+        DecoderPlan plan = DecoderFamilies.All["gemma3"](new ModelSettings(config.RootElement, "config.json"));
+        TransformerOptions options = plan.Options;
+        Assert.Equal((262208, 4, 8, 256, 2560, 34, 131072), (plan.VocabularySize, plan.KeyValueHeads, options.Heads, options.HeadSize, options.Features, options.Layers, options.MaxLength));
+        Assert.Equal((1_000_000f, 8f, 1 / 16f), (options.RotaryBase, options.RotaryScaling!.Factor, options.Details!.AttentionScale));
+        Assert.Equal((new LayerAttention(1024, 10000), new LayerAttention()), (options.LayerAttentions![0], options.LayerAttentions[5]));
+        Assert.Equal(new PictureMarks(255999, 262144, 256000, 256), plan.Pictures!.Marks);
+        Assert.Equal((27, 16, 1152, 4304, 896, 14), (plan.Pictures.Options.Layers, plan.Pictures.Options.Heads, plan.Pictures.Options.Features, plan.Pictures.Options.HiddenSize, plan.Pictures.Options.ImageSize, plan.Pictures.Options.PatchSize));
+    }
+
+    /// <summary>A model that only reads texts refuses pictures instead of leaving them out.</summary>
+    [Fact]
+    public void TextModelsRefusePictures() {
+        LanguageModel model = Load(WriteLlama("llama", 2, 4, isTied: true), ["<bos>", "<start_of_turn>", "<end_of_turn>"]);
+        Assert.Null(model.Pictures);
+        ChatMessage message = new(ChatTemplate.User, "hi") { Images = [Tensor.Rand(3, 4, 4)] };
+        Assert.Contains("cannot see pictures", Assert.Throws<NotSupportedException>(() => model.Answer([message], new Random(1))).Message);
+        Assert.Throws<NotSupportedException>(() => model.ReadPicture(message.Images[0]));
+        Assert.Equal(new ChatMessage(ChatTemplate.User, "hi"), new ChatMessage(ChatTemplate.User, "hi"));
+    }
+
     /// <summary>GPT-2 keeps its matrices the other way round, joins three of them in one, and learns its positions.</summary>
     [Theory]
     [InlineData(""), InlineData("transformer.")]

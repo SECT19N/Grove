@@ -212,6 +212,21 @@ public class ModelExamples : Example {
     }
 
     [Fact]
+    public void PicturesInText() {
+        #region PictureReader
+        // 16 x 16 pixels in patches of 4 make 16 patches, and groups of 4 become one vector.
+        PictureReader reader = new(new SiglipOptions { Features = 32, Heads = 4, Layers = 2, HiddenSize = 64, ImageSize = 16, PatchSize = 4 }, tokens: 4, features: 64);
+        Tensor vectors = reader.Forward(Tensor.Rand(1, 3, 16, 16));  // [1, 4, 64]
+
+        // They take the places 1 to 4 of the text.
+        Gpt model = new(vocabularySize: 100, new TransformerOptions { Features = 64, Layers = 2 }, modern: true);
+        Tensor text = Tensor.FromArray([7, 0, 0, 0, 0, 12, 31], 1, 7);
+        Tensor scores = model.Forward(text, caches: null, inserted: [new InsertedVectors(1, vectors.Squeeze(0))]);  // [1, 7, 100]
+        #endregion
+        Assert.Equal([1, 7, 100], scores.Shape);
+    }
+
+    [Fact]
     public void Writer() {
         #region Gpt
         Gpt model = new(vocabularySize: 100, new TransformerOptions { Features = 64, Heads = 4, Layers = 2, MaxLength = 32 }, modern: true);

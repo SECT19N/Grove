@@ -46,10 +46,11 @@ public static class Generator {
     /// <param name="prompt">Token ids to continue. At least one.</param>
     /// <param name="random">Random number source.</param>
     /// <param name="options">How to choose tokens, or null for the defaults.</param>
+    /// <param name="inserted">Vectors that take the place of some tokens of the prompt, such as those of pictures, or null.</param>
     /// <returns>The new tokens, one by one.</returns>
-    public static IEnumerable<int> Stream(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions? options = null) {
+    public static IEnumerable<int> Stream(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions? options = null, IReadOnlyList<InsertedVectors>? inserted = null) {
         ModelReader.CheckPrompt(prompt);
-        return Run(model, prompt, random, options ?? new GenerationOptions());
+        return Run(model, prompt, random, options ?? new GenerationOptions(), inserted);
     }
 
     /// <summary>Changes the scores of tokens that already appeared.</summary>
@@ -62,9 +63,9 @@ public static class Generator {
         }
     }
 
-    private static IEnumerable<int> Run(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions options) {
+    private static IEnumerable<int> Run(Gpt model, IReadOnlyList<int> prompt, Random random, GenerationOptions options, IReadOnlyList<InsertedVectors>? inserted) {
         List<int> tokens = [.. prompt];
-        ModelReader reader = new(model, options.UseCache);
+        ModelReader reader = new(model, options.UseCache, inserted);
         for (int i = 0; i < options.MaxTokens; i++) {
             float[] logits = reader.Read(tokens, 1)[0];
             if (options.RepetitionPenalty is not 1) {
@@ -84,6 +85,7 @@ public static class Generator {
 sealed class ModelReader {
     private readonly Gpt model;
     private readonly KvCache[]? caches;
+    private readonly IReadOnlyList<InsertedVectors> inserted;
     private int start;                      // tokens before this no longer fit in the model
     private int read;                       // tokens before this are in the caches
     private bool isLong;                    // the caches belong to a text beyond the border of the model
@@ -91,8 +93,10 @@ sealed class ModelReader {
     /// <summary>Creates the reader.</summary>
     /// <param name="model">Model to run.</param>
     /// <param name="useCache">Keep keys and values between calls.</param>
-    public ModelReader(Gpt model, bool useCache = true) {
+    /// <param name="inserted">Vectors that take the place of tokens. Their places count from the start of the list.</param>
+    public ModelReader(Gpt model, bool useCache = true, IReadOnlyList<InsertedVectors>? inserted = null) {
         this.model = model;
+        this.inserted = inserted ?? [];
         caches = useCache ? [.. Enumerable.Range(0, model.LayerCount).Select(_ => new KvCache())] : null;
     }
 
@@ -125,13 +129,18 @@ sealed class ModelReader {
         model.SetTraining(false);
         try {
             using IDisposable pause = Autograd.NoGrad();
-            float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches, count).ToArray();
+            float[] logits = model.Forward(Tensor.FromArray(ids, 1, ids.Length), caches, count, Inserted(first)).ToArray();
             read = tokens.Count;
             return [.. Enumerable.Range(0, count).Select(row => logits[(row * model.VocabularySize)..((row + 1) * model.VocabularySize)])];
         } finally {
             model.SetTraining(wasTraining);
         }
     }
+
+    /// <summary>The vectors for the tokens from a place on. If a long text lost its start, a picture may have lost its first part.</summary>
+    private InsertedVectors[] Inserted(int first)
+        => [.. inserted.Where(entry => entry.Start + entry.Vectors.Size(0) > first).Select(entry => entry.Start >= first ? entry with { Start = entry.Start - first }
+            : new InsertedVectors(0, entry.Vectors.Slice(0, first - entry.Start, entry.Vectors.Size(0))))];
 
     /// <summary>Takes back the last tokens.</summary>
     /// <param name="count">Number of tokens at the start of the list that stay.</param>
