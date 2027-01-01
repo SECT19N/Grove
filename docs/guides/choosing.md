@@ -21,7 +21,8 @@ Start from what you have and what you want to know. Every name links to its page
 | A photo and a question | an answer in words | <xref:Grove.Generate.LanguageModel> with [pictures](language.md#questions-about-a-picture) | | |
 | Short sounds (WAV, FLAC or MP3) | one class per sound | <xref:Grove.Models.Networks> (`AudioCnn`) with <xref:Grove.Data.LogMel> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | Recordings of speech (WAV, FLAC or MP3) | the text | <xref:Grove.Generate.SpeechToText> | | <xref:Grove.Metrics.SpeechMetrics> |
-| Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> | | |
+| Texts | to search by meaning | <xref:Grove.Generate.TextEncoder> with a <xref:Grove.Search.VectorIndex> | | <xref:Grove.Metrics.SearchMetrics> |
+| Texts | to search for names, numbers and other exact words | <xref:Grove.Search.WordIndex>, which needs no model | | <xref:Grove.Metrics.SearchMetrics> |
 | A question and a few texts | the best order of the texts | <xref:Grove.Generate.TextScorer> | | |
 | A network from another program | to run or train it | <xref:Grove.IO.Onnx> (`Load`) | | |
 | A small ONNX file with 8 bits | to run it | <xref:Grove.IO.Onnx> (`Load`), see [what works](other-programs.md#using-networks-from-other-programs) | | |
