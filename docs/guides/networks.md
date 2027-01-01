@@ -119,6 +119,7 @@ Trainer trainer = new(new HouseModel(), loss, new AdamW(), new TrainingOptions {
 trainer.Fit(new DataLoader(training, 32, shuffle: true, transform: new RandomHorizontalFlip().OnInput("photo")));
 ```
 
+- If a loss or a score needs several outputs at once, derive from `NamedLoss` or `NamedMetric`. They get all outputs and targets by name.
 - `MultiTensorDataset` makes such a dataset from tensors. The short form works too: `new HouseModel().Fit(data, loss)`.
 - To prepare each input in its own way, chain with `Then`: `new Resize(64, 64).OnInput("photo").Then(scale.OnInput("row"))`.
 - `PackedDataset` keeps the names. With `compact: true` it shrinks only the images, and table rows stay exact.
