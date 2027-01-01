@@ -154,6 +154,11 @@ public abstract class TokenEncoder : Module {
     public abstract Tensor Keep(Tensor input);
 }
 
+/// <summary>Vectors that take the place of tokens, for example those of a picture. They see each other in both directions, while tokens only see what comes before them.</summary>
+/// <param name="Start">Place of the first one in the tokens of the same call.</param>
+/// <param name="Vectors">The vectors, [count, features]. They replace as many tokens, whose ids then do not matter.</param>
+public sealed record InsertedVectors(int Start, Tensor Vectors);
+
 /// <summary>Language model that predicts the next token: [batch, time] token ids to [batch, time, vocabulary] scores.</summary>
 /// <remarks>Use it to train a small language model of your own. To use a published one, see <c>LanguageModel</c>. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Gpt" /></example>
@@ -221,17 +226,18 @@ public sealed class Gpt : TokenEncoder {
     /// <param name="input">New token ids, [batch, time].</param>
     /// <param name="caches">One cache per layer, or null to run without.</param>
     /// <param name="last">Give scores only for this many positions at the end, or null for all. With a large vocabulary this saves much time and memory.</param>
+    /// <param name="inserted">Vectors to use instead of some of the tokens, or null. Only for a single text.</param>
     /// <returns>Scores for the token after each new one.</returns>
-    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last = null) => Observe(input, () => Run(input, caches, last));
+    public Tensor Forward(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last = null, IReadOnlyList<InsertedVectors>? inserted = null) => Observe(input, () => Run(input, caches, last, inserted));
 
-    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last) {
+    private Tensor Run(Tensor input, IReadOnlyList<IKeyValueCache>? caches, int? last, IReadOnlyList<InsertedVectors>? inserted = null) {
         if (caches is not null && caches.Count != layers.Length) {
             throw new ArgumentException($"The model needs {layers.Length} caches, not {caches.Count}.", nameof(caches));
         }
         if (caches is not null && bothDirections) {
             throw new ArgumentException("This model sees later tokens too, so it cannot continue a text.", nameof(caches));
         }
-        Tensor hidden = Hidden(input, bothDirections ? TransformerParts.PaddingMask(Keep(input)) : null, caches);
+        Tensor hidden = Hidden(input, bothDirections ? TransformerParts.PaddingMask(Keep(input)) : null, caches, inserted);
         if (last < hidden.Size(1)) {
             hidden = hidden.Slice(1, hidden.Size(1) - last.Value, hidden.Size(1));
         }
@@ -247,16 +253,43 @@ public sealed class Gpt : TokenEncoder {
     /// <inheritdoc/>
     public override Tensor Keep(Tensor input) => paddingId is int id ? 1f - input.Eq(id) : Tensor.Ones(input.Shape);
 
-    private Tensor Hidden(Tensor input, Tensor? mask, IReadOnlyList<IKeyValueCache>? caches) {
+    private Tensor Hidden(Tensor input, Tensor? mask, IReadOnlyList<IKeyValueCache>? caches, IReadOnlyList<InsertedVectors>? inserted = null) {
         int past = caches is { Count: > 0 } ? caches[0].Length : 0;
         TransformerParts.CheckLength(past + input.Size(1), MaxLength);
         Tensor hidden = table.Lookup(input);
         hidden = tokenFactor is 1 ? hidden : hidden * tokenFactor;
+        Tensor? together = null;
+        if (inserted is { Count: > 0 }) {
+            (hidden, together) = Insert(hidden, inserted, past);
+        }
         hidden = dropout.Forward(positions?.Forward(hidden, past) ?? hidden);
         for (int i = 0; i < layers.Length; i++) {
-            hidden = layers[i].Forward(hidden, mask, caches?[i]);
+            hidden = layers[i].Forward(hidden, mask, caches?[i], together: together);
         }
         return hidden;
+    }
+
+    /// <summary>Puts vectors in the place of tokens, and notes which places see each other in both directions.</summary>
+    private static (Tensor Hidden, Tensor Together) Insert(Tensor hidden, IReadOnlyList<InsertedVectors> inserted, int past) {
+        int time = hidden.Size(1), features = hidden.Size(2), done = 0;
+        if (hidden.Size(0) is not 1) {
+            throw new ArgumentException("Vectors can be inserted only into a single text.", nameof(inserted));
+        }
+        List<Tensor> parts = [];
+        float[] together = new float[time * (past + time)];
+        foreach ((int start, Tensor vectors) in inserted.OrderBy(entry => entry.Start)) {
+            if (vectors.Shape is not [int count, int size] || size != features || start < done || start + count > time) {
+                throw new ArgumentException($"Vectors [{string.Join(", ", vectors.Shape)}] do not fit at place {start} of {time} tokens with {features} features. They must be inside the text and must not overlap.", nameof(inserted));
+            }
+            parts.Add(hidden.Slice(1, done, start));
+            parts.Add(vectors.Unsqueeze(0));
+            done = start + count;
+            for (int query = start; query < done; query++) {
+                together.AsSpan(query * (past + time) + past + start, count).Fill(1);
+            }
+        }
+        parts.Add(hidden.Slice(1, done, time));
+        return (Tensor.Cat(1, [.. parts.Where(part => part.Size(1) > 0)]), Tensor.FromArray(together, time, past + time));
     }
 }
 

@@ -45,6 +45,7 @@ public class ModelFileTests {
         (new Gpt(10, Small with { Layers = 3, DistinctLayers = 1 }), Tokens),
         (new Gpt(10, Small with { ScoreLimit = 2, RotaryScaling = new RotaryScaling(1) { ShortDivisors = [1], LongDivisors = [3], OriginalLength = 2, SizeFactor = 1.2f },
             Details = new LayerDetails { ScoreLimit = 0.5f, RotarySize = 2, Experts = new LayerExperts(4, 2, SharesAddToOne: false) } }, modern: true), Tokens),
+        (new PictureReader(new SiglipOptions { Features = 8, Heads = 2, Layers = 1, HiddenSize = 12, ImageSize = 8, PatchSize = 2 }, tokens: 4, features: 6), [2, 3, 8, 8]),
         (new Gpt(10, Small with { Layers = 2, Details = new LayerDetails { Placement = NormPlacement.Around, AttentionScale = 0.3f, OutputFactor = 0.5f, JointQueryNorms = true }, QueryNorms = true, TokenFactor = 2, ScoreFactor = 0.5f,
             Activation = FeedForwardActivation.GeluTanh, LayerAttentions = [new LayerAttention(2, 50), new LayerAttention(Rotary: false)] }, modern: true), Tokens),
         (new Bert(10, Small with { Rotary = true, Segments = 0, Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.LayerWithoutShift, Window = 2 } }), Tokens),
