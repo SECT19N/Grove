@@ -103,6 +103,7 @@ public sealed record LayerExperts(int Count, int PerToken, bool SharesAddToOne =
 /// <remarks>Use it in blocks of your own. For a complete block with norm and dense layers, use <see cref="TransformerEncoderLayer"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MultiHeadAttention" /></example>
 public sealed class MultiHeadAttention : Module {
+    const long ManyScores = 1 << 20;
     private readonly int features;
     private readonly int heads;
     private readonly int keyValueHeads;
@@ -205,11 +206,12 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="cache">Earlier keys and values, or null. Only for self-attention.</param>
     /// <param name="contextCache">Keys and values of the context, or null to compute them every time.</param>
     /// <param name="distances">Vectors for the distances between tokens, or null. Contents are then also compared with distances, and distances with contents. Only for self-attention without a cache.</param>
+    /// <param name="together">1 where a position sees another one even if it is later or outside the window, as in the pictures of Gemma 3, or null. Shaped [time, contextTime], with the positions in the cache first. Only for self-attention.</param>
     /// <returns>The attended sequence, shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null, DistanceVectors? distances = null)
-        => Observe(input, () => Run(input, context, mask, cache, contextCache, distances));
+    public Tensor Forward(Tensor input, Tensor? context, Tensor? mask = null, IKeyValueCache? cache = null, ContextCache? contextCache = null, DistanceVectors? distances = null, Tensor? together = null)
+        => Observe(input, () => Run(input, context, mask, cache, contextCache, distances, together));
 
-    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache, DistanceVectors? distances = null) {
+    private Tensor Run(Tensor input, Tensor? context, Tensor? mask, IKeyValueCache? cache, ContextCache? contextCache, DistanceVectors? distances = null, Tensor? together = null) {
         if (distances is not null && (context is not null || cache is not null || keyValueHeads != heads)) {
             throw new ArgumentException("Vectors for distances work only with self-attention, without a cache and with a key and value head for each query head.", nameof(distances));
         }
@@ -251,6 +253,7 @@ public sealed class MultiHeadAttention : Module {
         bool isShort = window is null || length <= window;
         if (context is null && (causal && time > 1 || !isShort)) {      // a single new token may see everything before it, if there is no window
             Tensor own = (causal ? Attention.CausalMask(length, window ?? int.MaxValue) : Attention.NearMask(length, window!.Value)).Slice(0, past, length);
+            own = together is null ? own : Tensor.Where(together, Tensor.Zeros(1), own);
             mask = mask is null ? own : mask + own;
         }
         keys = keys.RepeatInterleave(heads / keyValueHeads, 1);
@@ -263,10 +266,19 @@ public sealed class MultiHeadAttention : Module {
             Tensor compared = Attention.DistanceScores(queries, keys, Split(Project(queryWeights, queryBias, vectors), heads, queryNorm), Split(Project(keyWeights!, keyBias, vectors), heads, keyNorm), distances.Groups) * scale.Value;
             mask = mask is null ? compared : mask + compared;
         }
-        Tensor shares = Attention.Weights(queries, keys, mask, scale, scoreLimit);
-        weightWatchers?.Invoke(shares);
-        Tensor attended = shares.MatMul(values);
+        // The scores of a long sequence need much memory. Without gradients they can go away after each head.
+        bool isSplit = heads > 1 && (long) queries.Size(2) * keys.Size(2) >= ManyScores && weightWatchers is null && !Autograd.IsRecording && !OperationTrace.IsOn;
+        Tensor attended = isSplit ? Tensor.Cat(1, [.. Enumerable.Range(0, heads).Select(head => Attend(Head(queries, head), Head(keys, head), Head(values, head), mask?.Rank > 2 && mask.Size(-3) > 1 ? mask.Slice(-3, head, head + 1) : mask))])
+                                  : Attend(queries, keys, values, mask);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
+
+        static Tensor Head(Tensor all, int head) => all.Slice(1, head, head + 1);
+
+        Tensor Attend(Tensor queries, Tensor keys, Tensor values, Tensor? mask) {
+            Tensor shares = Attention.Weights(queries, keys, mask, scale, scoreLimit);
+            weightWatchers?.Invoke(shares);
+            return shares.MatMul(values);
+        }
 
         (Tensor, Tensor) Look() => (Split(Project(keyWeights!, keyBias, source), keyValueHeads, keyNorm), Attention.SplitHeads(Project(valueWeights!, valueBias, source), keyValueHeads));
 
@@ -451,10 +463,11 @@ public sealed class TransformerEncoderLayer : Module {
     /// <param name="mask">Added to the attention scores, or null.</param>
     /// <param name="cache">Earlier keys and values, or null.</param>
     /// <param name="distances">Vectors for the distances between tokens, or null.</param>
+    /// <param name="together">1 where a position sees another one even if it is later or outside the window, [time, contextTime], or null.</param>
     /// <returns>A tensor shaped like the input.</returns>
-    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null, DistanceVectors? distances = null) => Observe(input, () => Run(input, mask, cache, distances));
+    public Tensor Forward(Tensor input, Tensor? mask, IKeyValueCache? cache = null, DistanceVectors? distances = null, Tensor? together = null) => Observe(input, () => Run(input, mask, cache, distances, together));
 
-    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache, DistanceVectors? distances = null) {
+    private Tensor Run(Tensor input, Tensor? mask, IKeyValueCache? cache, DistanceVectors? distances = null, Tensor? together = null) {
         return placement switch {
             NormPlacement.AfterSum => Blocks.EncoderLayerNormsLast(input, Attend, Feed, First, feedForwardNorm.Forward),
             NormPlacement.AfterBlock => Blocks.EncoderLayer(input, hidden => First(Attend(hidden)), hidden => feedForwardNorm.Forward(Feed(hidden)), hidden => hidden, hidden => hidden),
@@ -463,7 +476,7 @@ public sealed class TransformerEncoderLayer : Module {
         };
 
         Tensor First(Tensor hidden) => attentionNorm?.Forward(hidden) ?? hidden;
-        Tensor Attend(Tensor hidden) => Scale(dropout.Forward(attention.Forward(hidden, null, mask, cache, distances: distances)));
+        Tensor Attend(Tensor hidden) => Scale(dropout.Forward(attention.Forward(hidden, null, mask, cache, distances: distances, together: together)));
         Tensor Feed(Tensor hidden) => Scale(dropout.Forward(feedForward.Forward(hidden)));
         Tensor Scale(Tensor output) => outputFactor is 1 ? output : output * outputFactor;
     }
