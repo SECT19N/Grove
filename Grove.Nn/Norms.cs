@@ -19,6 +19,9 @@ public static class Norms {
         return BatchNorm(input, scale, shift, ref runningMean, ref runningVariance, training, momentum, epsilon);
     }
 
+    /// <summary>Whether a norm can run as one step. A network that is being written down keeps the single steps, which other programs know.</summary>
+    private static bool IsOneStep(Tensor input) => !OperationTrace.IsOn && input.Rank > 0 && !input.Shape.Contains(0);
+
     /// <summary>Normalizes each token over its last dimension.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <param name="scale">Learned multiplier.</param>
@@ -26,6 +29,9 @@ public static class Norms {
     /// <param name="epsilon">Small number that avoids dividing by zero.</param>
     /// <returns>The normalized tensor.</returns>
     public static Tensor LayerNorm(Tensor input, Tensor scale, Tensor shift, float epsilon = 1e-5f) {
+        if (IsOneStep(input)) {
+            return scale * Tensor.NormalizeRows(input, input.Size(-1), isCentered: true, epsilon, "LayerNormalization") + shift;
+        }
         Tensor mean = input.Mean(-1, keepDim: true);
         Tensor variance = (input - mean).Square().Mean(-1, keepDim: true);
         return scale * (input - mean) / (variance + epsilon).Sqrt() + shift;
@@ -37,7 +43,7 @@ public static class Norms {
     /// <param name="epsilon">Small number that avoids dividing by zero.</param>
     /// <returns>The normalized tensor.</returns>
     public static Tensor RmsNorm(Tensor input, Tensor scale, float epsilon = 1e-6f)
-        => scale * input / (input.Square().Mean(-1, keepDim: true) + epsilon).Sqrt();
+        => IsOneStep(input) ? scale * Tensor.NormalizeRows(input, input.Size(-1), isCentered: false, epsilon, "RmsNormalization") : scale * input / (input.Square().Mean(-1, keepDim: true) + epsilon).Sqrt();
 
     /// <summary>Normalizes groups of channels within each sample.</summary>
     /// <param name="input">The tensor to work on.</param>
@@ -48,6 +54,9 @@ public static class Norms {
     /// <returns>The normalized tensor.</returns>
     public static Tensor GroupNorm(Tensor input, int groups, Tensor scale, Tensor shift, float epsilon = 1e-5f) {
         int batch = input.Size(0);
+        if (IsOneStep(input) && input.Size(1) % groups is 0) {
+            return scale * Tensor.NormalizeRows(input, input.Shape.Aggregate(1, (count, size) => count * size) / (batch * groups), isCentered: true, epsilon, "GroupNormalization") + shift;
+        }
         Tensor grouped = input.Reshape(batch, groups, -1);
         Tensor mean = grouped.Mean(-1, keepDim: true);
         Tensor variance = (grouped - mean).Square().Mean(-1, keepDim: true);

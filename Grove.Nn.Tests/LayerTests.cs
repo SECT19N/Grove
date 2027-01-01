@@ -119,6 +119,42 @@ public class ActivationTests {
 
 /// <summary>Tests for normalization functions.</summary>
 public class NormTests {
+    /// <summary>The norms are one step each. They must agree with the formula written out, forwards and backwards.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(37)]
+    [InlineData(5000)]
+    public void NormsInOneStepEqualTheirFormula(int size) {
+        Tensor.Seed(23);
+        Tensor values = 3 * Tensor.Randn(4, 6, size) + 2, scale = Tensor.Randn(size), shift = Tensor.Randn(size), perChannel = Tensor.Randn(1, 6, 1), channelShift = Tensor.Randn(1, 6, 1);
+        Same(input => Norms.LayerNorm(input, scale, shift, 1e-5f), input => Centered(input) * scale + shift);
+        Same(input => Norms.RmsNorm(input, scale, 1e-5f), input => input / (input.Square().Mean(-1, keepDim: true) + 1e-5f).Sqrt() * scale);
+        foreach (int groups in new[] { 1, 2, 6 }) {
+            Same(input => Norms.GroupNorm(input, groups, perChannel, channelShift, 1e-5f), input => Centered(input.Reshape(4, groups, -1)).Reshape(4, 6, size) * perChannel + channelShift);
+        }
+
+        static Tensor Centered(Tensor input) {
+            Tensor distance = input - input.Mean(-1, keepDim: true);
+            return distance / (distance.Square().Mean(-1, keepDim: true) + 1e-5f).Sqrt();
+        }
+
+        void Same(Func<Tensor, Tensor> norm, Func<Tensor, Tensor> formula) {
+            (float[] output, float[] gradient) = Compute(norm);
+            (float[] expected, float[] expectedGradient) = Compute(formula);
+            float largest = expectedGradient.Max(Math.Abs);
+            for (int i = 0; i < output.Length; i++) {
+                Assert.Equal(expected[i], output[i], 1e-4f);
+                Assert.Equal(expectedGradient[i] / largest, gradient[i] / largest, 1e-4f);
+            }
+        }
+
+        (float[] Output, float[] Gradient) Compute(Func<Tensor, Tensor> norm) {
+            Tensor input = Tensor.FromArray(values.ToArray(), 4, 6, size).TrackGradient(), output = norm(input);
+            output.Backward(Tensor.Arange(4 * 6 * size).Reshape(4, 6, size).Sin());
+            return (output.ToArray(), input.Grad!.ToArray());
+        }
+    }
+
     /// <summary>Sample input shared by the tests.</summary>
     /// <returns>The tensor.</returns>
     static Tensor MakeInput() => Check.Of([1, 3], 1, 2, 1, 1);
