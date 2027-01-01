@@ -63,5 +63,5 @@ Take <xref:Grove.Optim.AdamW>. Use a rate of 0.001 for a new network and about 0
 | A rare class is never found | <xref:Grove.Data.WeightedSampler>, or `classWeights` in <xref:Grove.Nn.CrossEntropyLoss> |
 | Shapes do not fit | <xref:Grove.Diagnostics.ModelSummary> shows the shape after every layer |
 | Right for the wrong reason, such as the background of a photo | <xref:Grove.Diagnostics.Heatmaps> shows where a vision model looks |
-| Training is too slow | <xref:Grove.Core.OperationReport> shows what takes the time. Then: a Release build, `workers` in <xref:Grove.Data.DataLoader>, and for CNNs the [graphics chip](graphics-chip.md) |
+| Training is too slow | <xref:Grove.Core.OperationReport> shows what takes the time. Then: a Release build, `workers` in <xref:Grove.Data.DataLoader>, and for CNNs and transformers the [graphics chip](graphics-chip.md) |
 | The model is too large | <xref:Grove.Nn.Compression> |

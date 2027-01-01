@@ -72,6 +72,14 @@ sealed class Int8Matrix {
         }
     }
 
+    /// <summary>The same codes for a graphics chip.</summary>
+    /// <param name="scales">One scale per output.</param>
+    public PackedCodes ForDevice(float[] scales) {
+        float[] padded = new float[(Outputs + BlockOutputs - 1) / BlockOutputs * BlockOutputs];
+        scales.CopyTo(padded, 0);
+        return new PackedCodes(8, Inputs, Outputs, (byte[]) (object) codes, padded, Math.Max(1, quads) * Quad, []);
+    }
+
     /// <summary>Position in the fast order.</summary>
     private int Place(int output, int input) => (output / BlockOutputs * quads + input / Quad) * Quad * BlockOutputs + output % BlockOutputs * Quad + input % Quad;
 

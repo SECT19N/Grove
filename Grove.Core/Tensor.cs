@@ -183,7 +183,7 @@ public sealed partial class Tensor {
     /// <returns>A tensor of the same shape.</returns>
     public Tensor Abs() {
         using OperationStep? step = OperationMeter.Step("Abs", storage.Length);
-        return OperationTrace.Add("Abs", Record(new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign()), this);
+        return OperationTrace.Add("Abs", Record(OnDevice(PairOperation.Absolute) ?? new Tensor(Kernels.Unary<AbsOperation>(data), shape), gradient => gradient * Sign()), this);
     }
 
     /// <summary>Each element raised to a power.</summary>
@@ -197,15 +197,15 @@ public sealed partial class Tensor {
 
     /// <summary>-1, 0 or 1 for the sign of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Sign() => MapFlat(value => value > 0 ? 1 : value < 0 ? -1 : 0, "Sign");
+    public Tensor Sign() => MapFlat(PairOperation.Sign, value => value > 0 ? 1 : value < 0 ? -1 : 0, "Sign");
 
     /// <summary>Sine of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Sin() => Map("Sin", MathF.Sin, gradient => gradient * Cos());
+    public Tensor Sin() => Map("Sin", PairOperation.Sine, MathF.Sin, gradient => gradient * Cos());
 
     /// <summary>Cosine of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Cos() => Map("Cos", MathF.Cos, gradient => -(gradient * Sin()));
+    public Tensor Cos() => Map("Cos", PairOperation.Cosine, MathF.Cos, gradient => -(gradient * Sin()));
 
     /// <summary>Hyperbolic tangent of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>

@@ -4,7 +4,7 @@ title: Grove
 
 # Grove
 
-A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU, and larger CNNs also on the graphics chip.
+A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU, and larger CNNs and transformers also on the graphics chip.
 
 ```csharp
 Module model = Networks.Cnn(10);

@@ -19,20 +19,18 @@ public sealed partial class Tensor {
         return new Tensor(new Storage(result, Kernels.Count(shape)), shape);
     }
 
-    /// <summary>The device, if one is in use and the numbers are already there.</summary>
+    /// <summary>The device, if one is in use and some of the numbers are only there. Even a few stay there, because reading them means waiting for everything that was started before.</summary>
     private static Device? DeviceWith(params ReadOnlySpan<Tensor> tensors) {
         if (Device.Current is not Device device) {
             return null;
         }
         bool isLarge = false;
         foreach (Tensor tensor in tensors) {
-            if (tensor.storage.Length >= SmallestDeviceTensor) {
-                if (tensor.storage.IsOnlyOnDevice) {
-                    OperationMeter.Because(OperationMeter.NoKernel);         // unless the device does it after all
-                    return device;
-                }
-                isLarge = true;
+            if (tensor.storage.IsOnlyOnDevice) {
+                OperationMeter.Because(OperationMeter.NoKernel);             // unless the device does it after all
+                return device;
             }
+            isLarge |= tensor.storage.Length >= SmallestDeviceTensor;
         }
         OperationMeter.Because(isLarge ? OperationMeter.NotOnChip : OperationMeter.TooSmall);
         return null;
@@ -45,27 +43,101 @@ public sealed partial class Tensor {
     internal static Tensor? AddOnDevice(Tensor a, Tensor b) => CombineOnDevice<AddOperation>(a, b, a.shape);
 
     private static Tensor? CombineOnDevice<TOperation>(Tensor a, Tensor b, int[] result) where TOperation : struct, IBinaryOperation {
+        if (Device.Current is null) {
+            return null;
+        }
+        return CombineOnDevice((object) default(TOperation) switch {
+            AddOperation => PairOperation.Add, SubtractOperation => PairOperation.Subtract, MultiplyOperation => PairOperation.Multiply, DivideOperation => PairOperation.Divide,
+            LeftOperation => PairOperation.Left, MaximumOperation => PairOperation.Maximum, MinimumOperation => PairOperation.Minimum, GreaterOperation => PairOperation.Greater,
+            GreaterOrEqualOperation => PairOperation.GreaterOrEqual, EqualOperation => PairOperation.Equal, _ => throw new NotSupportedException($"{typeof(TOperation).Name} has no name for devices.")
+        }, a, b, result);
+    }
+
+    private static Tensor? CombineOnDevice(PairOperation operation, Tensor a, Tensor b, int[] result) {
         if (DeviceWith(a, b) is not Device device) {
             return null;
         }
-        if (Kernels.Count(result) < SmallestDeviceTensor) {
-            OperationMeter.Because(OperationMeter.TooSmall);
-            return null;
-        }
-        PairOperation? operation = (object) default(TOperation) switch {
-            AddOperation => PairOperation.Add, SubtractOperation => PairOperation.Subtract, MultiplyOperation => PairOperation.Multiply, DivideOperation => PairOperation.Divide,
-            LeftOperation => PairOperation.Left, MaximumOperation => PairOperation.Maximum, MinimumOperation => PairOperation.Minimum, GreaterOperation => PairOperation.Greater,
-            GreaterOrEqualOperation => PairOperation.GreaterOrEqual, EqualOperation => PairOperation.Equal, _ => null
-        };
         (int[] sizes, int[] aStrides, int[] bStrides) = Kernels.MergeDimensions(result, Kernels.BroadcastStrides(a.shape, result), Kernels.BroadcastStrides(b.shape, result));
-        return operation is PairOperation known ? On(device.Pair(known, a.storage, b.storage, sizes, aStrides, bStrides), result) : null;
+        return On(device.Pair(operation, a.storage, b.storage, sizes, aStrides, bStrides), result);
     }
 
-    private Tensor? OnDevice(PairOperation operation) => On(DeviceWith(this)?.Pair(operation, storage, Scalar(0).storage, [storage.Length], [1], [0]), shape);
+    /// <summary>Applies an operation to every element on the device, or returns null. Some operations need a second number.</summary>
+    private Tensor? OnDevice(PairOperation operation, float second = 0) => On(DeviceWith(this)?.Pair(operation, storage, Scalar(second).storage, [storage.Length], [1], [0]), shape);
+
+    /// <summary>Reorders the dimensions on the device, or returns null. This is a copy that reads with other steps.</summary>
+    private Tensor? ReorderOnDevice(int[] order, int[] result) {
+        if (DeviceWith(this) is not Device device) {
+            return null;
+        }
+        int[] own = Strides.Contiguous(shape), moved = Array.ConvertAll(order, dim => own[dim]);
+        (int[] sizes, int[] strides, _) = Kernels.MergeDimensions(result, moved, Strides.Contiguous(result));
+        return On(device.Pair(PairOperation.Left, storage, Scalar(0).storage, sizes, strides, new int[sizes.Length]), result);
+    }
+
+    private static Tensor? ChooseOnDevice(Tensor condition, Tensor a, Tensor b, int[] result) {
+        if (DeviceWith(condition, a, b) is not Device device) {
+            return null;
+        }
+        // Dimensions that all three walk through evenly become one.
+        int[][] strides = Array.ConvertAll([condition, a, b], tensor => Kernels.BroadcastStrides(tensor.shape, result));
+        List<int> sizes = [];
+        List<int>[] merged = [[], [], []];
+        for (int dim = 0; dim < result.Length; dim++) {
+            if (result[dim] is 1) {
+                continue;
+            }
+            bool joins = sizes.Count > 0;
+            for (int i = 0; joins && i < 3; i++) {
+                joins = merged[i][^1] == strides[i][dim] * result[dim];
+            }
+            if (joins) {
+                sizes[^1] *= result[dim];
+            } else {
+                sizes.Add(result[dim]);
+            }
+            for (int i = 0; i < 3; i++) {
+                if (joins) {
+                    merged[i][^1] = strides[i][dim];
+                } else {
+                    merged[i].Add(strides[i][dim]);
+                }
+            }
+        }
+        return On(device.Choose(condition.storage, a.storage, b.storage, [.. sizes], [.. merged[0]], [.. merged[1]], [.. merged[2]]), result);
+    }
+
+    /// <summary>The device, if the gradient of an input should be added up there. It should if any of the numbers are there already.</summary>
+    /// <param name="gradient">Gradient of the result.</param>
+    /// <param name="input">The input.</param>
+    /// <param name="isSumThere">True if the sum for the input is on the device.</param>
+    internal static Device? DeviceForGradient(Tensor gradient, Tensor input, bool isSumThere)
+        => Device.Current is Device device && input.storage.Length >= SmallestDeviceTensor
+            && (isSumThere || input.storage.IsOnlyOnDevice || gradient.storage.IsOnlyOnDevice) ? device : null;
+
+    /// <summary>The numbers, wherever they are.</summary>
+    internal Storage Numbers => storage;
+
+    /// <summary>One step of an optimizer with one running value for each weight, or null if the processor should do it.</summary>
+    /// <param name="kind">The optimizer.</param>
+    /// <param name="weights">Current weights.</param>
+    /// <param name="gradient">Their gradient.</param>
+    /// <param name="state">The running value, or null at the start.</param>
+    /// <param name="rate">Step size.</param>
+    /// <param name="first">Momentum or decay, or for Adagrad the small number that avoids dividing by zero.</param>
+    /// <param name="second">The small number of RMSprop, or the second decay of Lion.</param>
+    /// <param name="third">Weight decay of Lion.</param>
+    internal static (Tensor Weights, Tensor State)? UpdateOnDevice(UpdateKind kind, Tensor weights, Tensor gradient, Tensor? state, float rate, float first, float second = 0, float third = 0) {
+        if (DeviceWith(weights, gradient) is not Device device) {
+            return null;
+        }
+        using OperationStep? step = OperationMeter.Step("UpdateStep", weights.storage.Length);
+        (DeviceArray newWeights, DeviceArray newState) = device.Update(kind, weights.storage, gradient.storage, state?.storage, rate, first, second, third);
+        return (On(newWeights, weights.shape)!, On(newState, weights.shape)!);
+    }
 
     private static Device? DeviceForConvolution(Tensor input, int batch, WindowShape shape) {
-        if (shape.Groups > 1) {
-            return shape.Groups == shape.Channels && shape.Channels == shape.Filters ? DeviceWith(input) : null;
+        if (shape.Groups > 1 && shape.Groups == shape.Channels && shape.Channels == shape.Filters) {
+            return DeviceWith(input);
         }
         if (Device.Current is not Device device) {
             return null;
@@ -97,33 +169,31 @@ public sealed partial class Tensor {
             ?? new Tensor(ConvolutionKernels.WeightGradient(input.data, gradient.data, batch, shape), weightShape);
     }
 
-    private static Tensor? MatMulOnDevice(Tensor left, Tensor right, int rows, int inner, int columns, int[] result) {
+    /// <summary>Matrix products on the device, or null. A turned side is stored with its last two dimensions swapped.</summary>
+    private static Tensor? MatMulOnDevice(Tensor left, bool isLeftTurned, Tensor right, bool isRightTurned, int rows, int inner, int columns, int[] result) {
+        if (DeviceForProducts((long) Kernels.Count(result) * inner, left, right) is not Device device) {
+            return null;
+        }
+        // The rows of a dense layer may already include the batch, so the shape of the result does not tell.
+        int batch = (int) (Kernels.Count(result) / ((long) rows * columns));
+        return On(device.MatMul(left.storage, isLeftTurned, right.storage, isRightTurned, batch, rows, inner, columns), result);
+    }
+
+    /// <summary>The device, if products with this many multiplications are worth it.</summary>
+    private static Device? DeviceForProducts(long work, params ReadOnlySpan<Tensor> tensors) {
         if (Device.Current is not Device device) {
             return null;
         }
-        long work = (long) rows * inner * columns;
-        if (work >= WorthCopyingMatrix && left.storage.Length == (long) rows * inner && right.storage.Length == (long) inner * columns) {
+        bool isThere = false;
+        foreach (Tensor tensor in tensors) {
+            isThere |= tensor.storage.IsOnlyOnDevice;
+        }
+        if (isThere || work >= WorthCopyingMatrix) {
             OperationMeter.Because(OperationMeter.NoKernel);         // unless the device does it after all
-            return On(device.MatMul(left.storage, right.storage, rows, inner, columns), result);
+            return device;
         }
-        // A product with a batch has no kernel. It counts as small only if all of its matrices together are.
-        long matrices = Kernels.Count(result.AsSpan(0, Math.Max(0, result.Length - 2)));
-        OperationMeter.Because(work * matrices >= WorthCopyingMatrix ? OperationMeter.NoKernel : OperationMeter.TooSmall);
+        OperationMeter.Because(work >= WorthCopyingMatrix / 10 ? OperationMeter.NotOnChip : OperationMeter.TooSmall);
         return null;
-    }
-
-    /// <summary>input.MatMul(weights.T) on the device. Turning the weights around costs little next to a product of this size.</summary>
-    private static Tensor? MultiplyRowsOnDevice(Tensor input, Tensor weights, int rows, int[] result) {
-        int outputs = weights.shape[0], inputs = weights.shape[1];
-        if (Device.Current is null) {
-            return null;
-        }
-        if ((long) rows * inputs * outputs < WorthCopyingMatrix) {
-            OperationMeter.Because(OperationMeter.TooSmall);
-            return null;
-        }
-        Tensor turned = new(Kernels.Permute(weights.data, weights.shape, [1, 0]), [inputs, outputs]);
-        return MatMulOnDevice(input, turned, rows, inputs, outputs, result);
     }
 
     private static Tensor? MaxPoolOnDevice(Tensor input, int planes, WindowShape shape, int[] outputShape) {
@@ -145,64 +215,34 @@ public sealed partial class Tensor {
         }));
     }
 
-    /// <summary>Batch normalization whose large steps run on the device. The few sums per channel are finished on the CPU in double precision.</summary>
+    /// <summary>Batch normalization on the device. The processor waits for nothing, not even for the statistics.</summary>
     private static (Tensor Output, Tensor Mean, Tensor Variance)? NormalizeBatchOnDevice(Tensor input, Tensor scale, Tensor shift, float epsilon, int[] statisticsShape) {
         if (DeviceWith(input) is not Device device) {
             return null;
         }
-        int batch = input.Size(0), channels = input.Size(1), run = input.storage.Length / (batch * channels), count = batch * run;
-        float[] means = new float[channels], variances = new float[channels], inverse = new float[channels], none = new float[channels];
-        (float[] parts, int partLength) = device.ChannelSums(input.storage, null, none, batch, channels, run);
-        int partCount = (run + partLength - 1) / partLength;
-        for (int channel = 0; channel < channels; channel++) {
-            double sum = 0, squares = 0;
-            ForEachPart(channel, (first, _, length) => sum += (double) first * length);
-            double mean = sum / count;
-            ForEachPart(channel, (first, second, length) => squares += second + length * (first - mean) * (first - mean));
-            means[channel] = (float) mean;
-            variances[channel] = (float) (squares / count);
-            inverse[channel] = 1 / MathF.Sqrt(variances[channel] + epsilon);
-        }
-        float[] factors = [.. inverse.Select((value, channel) => scale.data[channel] * value)];
-        Tensor output = On(device.Rescale(input.storage, null, means, factors, shift.data, none, batch, channels, run), input.shape)!;
-
-        (Tensor Gradient, float[] Sums, float[] Products)? kept = null;
-        Tensor result = Record(output,
+        int batch = input.Size(0), channels = input.Size(1), run = input.storage.Length / (batch * channels);
+        (DeviceArray values, DeviceArray means, DeviceArray variances, DeviceArray factors) = device.NormalizeChannels(input.storage, scale.storage, shift.storage, epsilon, batch, channels, run);
+        // All three gradients need the same two sums per channel, so they are kept for the last seen gradient.
+        (Tensor Gradient, DeviceArray Scale, DeviceArray Shift)? kept = null;
+        Tensor result = Record(On(values, input.shape)!,
             new Edge(input, gradient => {
-                (float[] sums, float[] products) = Statistics(gradient);
+                (DeviceArray scales, DeviceArray shifts) = Products(gradient);
                 using OperationStep? step = OperationMeter.Step("BatchNormalization", input.storage.Length);
-                float[] offsets = [.. sums.Select(sum => -sum / count)], slopes = [.. products.Select((product, channel) => product / count * inverse[channel])];
-                return On(device.Rescale(input.storage, gradient.storage, means, factors, offsets, slopes, batch, channels, run), input.shape)!;
+                return On(device.NormalizeChannelsGradient(input.storage, gradient.storage, scale.storage, factors, scales, shifts, batch, channels, run), input.shape)!;
             }),
-            new Edge(scale, gradient => new Tensor(Statistics(gradient).Products, scale.shape)),
-            new Edge(shift, gradient => new Tensor(Statistics(gradient).Sums, shift.shape)));
-        return (result, new Tensor(means, statisticsShape), new Tensor(variances, statisticsShape));
+            new Edge(scale, gradient => On(Products(gradient).Scale, scale.shape)!),
+            new Edge(shift, gradient => On(Products(gradient).Shift, shift.shape)!));
+        return (result, On(means, statisticsShape)!, On(variances, statisticsShape)!);
 
-        void ForEachPart(int channel, Action<float, float, int> add) {
-            for (int row = 0; row < batch; row++) {
-                for (int part = 0; part < partCount; part++) {
-                    int place = 2 * ((row * channels + channel) * partCount + part);
-                    add(parts[place], parts[place + 1], Math.Min(partLength, run - part * partLength));
-                }
-            }
-        }
-
-        (float[] Sums, float[] Products) Statistics(Tensor gradient) {
+        (DeviceArray Scale, DeviceArray Shift) Products(Tensor gradient) {
             if (kept is { } known && ReferenceEquals(known.Gradient, gradient)) {
-                return (known.Sums, known.Products);
+                return (known.Scale, known.Shift);
             }
             using OperationStep? step = OperationMeter.Step("BatchNormalization", input.storage.Length);
-            (parts, _) = device.ChannelSums(input.storage, gradient.storage, means, batch, channels, run);
+            (DeviceArray scales, DeviceArray shifts) = device.NormalizeChannelsProducts(input.storage, gradient.storage, factors, batch, channels, run);
             OperationMeter.RanOnDevice();
-            float[] sums = new float[channels], products = new float[channels];
-            for (int channel = 0; channel < channels; channel++) {
-                double sum = 0, product = 0;
-                ForEachPart(channel, (first, second, _) => (sum, product) = (sum + first, product + second));
-                sums[channel] = (float) sum;
-                products[channel] = (float) (product * inverse[channel]);
-            }
-            kept = (gradient, sums, products);
-            return (sums, products);
+            kept = (gradient, scales, shifts);
+            return (scales, shifts);
         }
     }
 }

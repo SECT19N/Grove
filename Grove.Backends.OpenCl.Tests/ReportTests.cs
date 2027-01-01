@@ -48,14 +48,14 @@ public class ReportTests {
             (onChip + 1f).Sqrt();
             small.Exp();
             onProcessor.Tanh();
-            onChip.Log();
+            onChip.CumSum(0);
         });
         Assert.Equal((1, 0), (Row(report, "Add").ChipCount, Row(report, "Add").ProcessorCount));
         Assert.Equal("too small", Assert.Single(Row(report, "Exp").ProcessorRuns).Reason);
         Assert.Equal("numbers not on the chip", Assert.Single(Row(report, "Tanh").ProcessorRuns).Reason);
-        Assert.Equal("no kernel", Assert.Single(Row(report, "Log").ProcessorRuns).Reason);
-        Assert.Equal(4 * 256 * 256, Row(report, "Log").BytesFromChip);
-        Assert.Equal(4, Row(report, "Add").BytesToChip);                    // the one that is added
+        Assert.Equal("no kernel", Assert.Single(Row(report, "CumSum").ProcessorRuns).Reason);
+        Assert.Equal(4 * 256 * 256, Row(report, "CumSum").BytesFromChip);
+        Assert.Equal(0, Row(report, "Add").BytesToChip);                    // a single number goes along with the kernel
     }
 
     [GraphicsFact]

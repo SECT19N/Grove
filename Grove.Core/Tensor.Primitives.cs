@@ -245,36 +245,36 @@ public sealed partial class Tensor {
 
     /// <summary>Rounds down. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Floor() => MapFlat(MathF.Floor, "Floor");
+    public Tensor Floor() => MapFlat(PairOperation.Floor, MathF.Floor, "Floor");
 
     /// <summary>Rounds up. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Ceil() => MapFlat(MathF.Ceiling, "Ceil");
+    public Tensor Ceil() => MapFlat(PairOperation.Ceiling, MathF.Ceiling, "Ceil");
 
     /// <summary>Rounds to the nearest whole number, halves to the even one. No gradient passes through.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Round() => MapFlat(MathF.Round, "Round");
+    public Tensor Round() => MapFlat(PairOperation.Round, MathF.Round, "Round");
 
     /// <summary>1 where an element is not a number, else 0.</summary>
     /// <returns>A tensor of zeros and ones.</returns>
-    public Tensor IsNan() => MapFlat(value => float.IsNaN(value) ? 1 : 0);
+    public Tensor IsNan() => MapFlat(PairOperation.IsNotANumber, value => float.IsNaN(value) ? 1 : 0);
 
     /// <summary>log(1 + x), exact for small values.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Log1p() => Map("Log1p", value => (float) Math.Log(1.0 + value), gradient => gradient / (1f + this));
+    public Tensor Log1p() => Map("Log1p", PairOperation.LogarithmOfOnePlus, value => (float) Math.Log(1.0 + value), gradient => gradient / (1f + this));
 
     /// <summary>exp(x) - 1, exact for small values.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Expm1() => Map("Expm1", value => (float) (Math.Exp(value) - 1), gradient => gradient * Exp());
+    public Tensor Expm1() => Map("Expm1", PairOperation.ExponentialMinusOne, value => (float) (Math.Exp(value) - 1), gradient => gradient * Exp());
 
     /// <summary>Tangent of each element.</summary>
     /// <returns>A tensor of the same shape.</returns>
-    public Tensor Tan() => Map("Tan", MathF.Tan, gradient => gradient / Cos().Square());
+    public Tensor Tan() => Map("Tan", PairOperation.Tangent, MathF.Tan, gradient => gradient / Cos().Square());
 
     /// <summary>log(1 + exp(x)), without overflow and with the right slope everywhere.</summary>
     /// <returns>A tensor of the same shape.</returns>
     public Tensor Softplus()
-        => Map("Softplus", value => (float) (Math.Max(value, 0) + Math.Log(1 + Math.Exp(-Math.Abs((double) value)))), gradient => gradient * Sigmoid());
+        => Map("Softplus", PairOperation.Softplus, value => (float) (Math.Max(value, 0) + Math.Log(1 + Math.Exp(-Math.Abs((double) value)))), gradient => gradient * Sigmoid());
 
     /// <summary>Angle of the point (x, y), from -pi to pi.</summary>
     /// <param name="y">Vertical coordinates.</param>
@@ -282,15 +282,18 @@ public sealed partial class Tensor {
     /// <returns>The angles in radians.</returns>
     public static Tensor Atan2(Tensor y, Tensor x) {
         int[] result = Broadcasting.Shape(y.shape, x.shape);
-        float[] vertical = y.StretchTo(result).data, horizontal = x.StretchTo(result).data;
-        using OperationStep? step = OperationMeter.Step("Atan2", vertical.Length);
-        float[] angles = new float[vertical.Length];
-        for (int i = 0; i < angles.Length; i++) {
-            angles[i] = MathF.Atan2(vertical[i], horizontal[i]);
-        }
-        return Record(new Tensor(angles, result),
+        using OperationStep? step = OperationMeter.Step("Atan2", Kernels.Count(result));
+        return Record(CombineOnDevice(PairOperation.Angle, y, x, result) ?? OnProcessor(),
             new Edge(y, gradient => Broadcasting.SumToShape(gradient * x / (x.Square() + y.Square()), y.shape)),
             new Edge(x, gradient => Broadcasting.SumToShape(-(gradient * y) / (x.Square() + y.Square()), x.shape)));
+
+        Tensor OnProcessor() {
+            float[] vertical = y.StretchTo(result).data, horizontal = x.StretchTo(result).data, angles = new float[vertical.Length];
+            for (int i = 0; i < angles.Length; i++) {
+                angles[i] = MathF.Atan2(vertical[i], horizontal[i]);
+            }
+            return new Tensor(angles, result);
+        }
     }
 
     private static int Wrap(int value, int size) => (value % size + size) % size;

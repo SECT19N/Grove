@@ -100,7 +100,12 @@ public sealed partial class Tensor {
                     sum.Add(edge.Compute(total));
                 } else {
                     using OperationStep? step = OperationMeter.Step(edge.Name, total.storage.Length);
-                    edge.Accumulate!(total, sum.Writable());
+                    if (edge.AccumulateOnDevice is not null && DeviceForGradient(total, edge.Parent, sum.IsOnDevice) is Device device && sum.WritableOn(device) is DeviceArray target) {
+                        edge.AccumulateOnDevice(total, device, target);
+                        OperationMeter.RanOnDevice();
+                    } else {
+                        edge.Accumulate!(total, sum.Writable());
+                    }
                 }
             }
         }
