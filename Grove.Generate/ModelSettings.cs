@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Grove.Generate;
 
@@ -49,6 +50,18 @@ internal sealed class ModelSettings(JsonElement root, string source) {
 
     /// <summary>A group of settings or a list, or an undefined element.</summary>
     public JsonElement Part(string setting) => Has(setting) ? root.GetProperty(setting) : default;
+
+    /// <summary>Settings of a part of the model that has its own.</summary>
+    /// <param name="setting">Name of the group.</param>
+    /// <param name="usual">Values for settings that the file leaves out.</param>
+    public ModelSettings Inside(string setting, JsonObject usual) {
+        if (Part(setting) is { ValueKind: JsonValueKind.Object } group) {
+            foreach (JsonProperty own in group.EnumerateObject()) {
+                usual[own.Name] = JsonSerializer.SerializeToNode(own.Value);
+            }
+        }
+        return new ModelSettings(JsonSerializer.SerializeToElement(usual), $"{source} ({setting})");
+    }
 
     /// <summary>Base of the rotary positions for one kind of layer, or null. Newer files list the kinds in rope_parameters.</summary>
     /// <param name="kind">Name of the kind, such as "full_attention".</param>

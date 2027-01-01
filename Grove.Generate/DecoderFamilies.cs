@@ -1,7 +1,9 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Grove.IO;
 using Grove.Models;
 using Grove.Nn;
+using Grove.Text;
 
 namespace Grove.Generate;
 
@@ -17,17 +19,25 @@ internal sealed record DecoderPlan(int VocabularySize, TransformerOptions Option
     /// <summary>Changes the weights of the file before they are renamed, for example cuts joined ones. Null leaves them.</summary>
     public Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? Prepare { get; init; }
 
+    /// <summary>The part that reads pictures, or null.</summary>
+    public PicturePlan? Pictures { get; init; }
+
     /// <summary>Creates the network, still without the published weights.</summary>
     /// <param name="paddingId">Token that fills up short texts, or null. Only needed to make vectors.</param>
     public Gpt CreateNetwork(int? paddingId = null) => new(VocabularySize, Options, IsModern, KeyValueHeads, paddingId);
 }
+
+/// <summary>What the loader needs to know about the part that reads pictures.</summary>
+/// <param name="Options">Sizes of the image network.</param>
+/// <param name="Marks">How pictures stand in a conversation.</param>
+internal sealed record PicturePlan(SiglipOptions Options, PictureMarks Marks);
 
 /// <summary>The families of language models that <see cref="LanguageModel"/> can load. To add one, write a function that turns its settings into a plan, and add it to the list.</summary>
 internal static class DecoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, DecoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, DecoderPlan>> {
         ["llama"] = settings => Llama(settings), ["mistral"] = Mistral, ["qwen2"] = settings => With(Llama(settings), options => options with { QueryBias = true }), ["qwen3"] = settings => With(Llama(settings), options => options with { QueryNorms = true }),
-        ["smollm3"] = SmolLm3, ["gemma2"] = settings => Gemma(settings, isSecond: true), ["gemma3_text"] = settings => Gemma(settings, isSecond: false), ["phi3"] = Phi3, ["olmo2"] = Olmo2, ["olmoe"] = Olmoe, ["granite"] = Granite, ["gpt2"] = Gpt2,
+        ["smollm3"] = SmolLm3, ["gemma2"] = settings => Gemma(settings, isSecond: true), ["gemma3_text"] = settings => Gemma(settings, isSecond: false), ["gemma3"] = Gemma3WithPictures, ["phi3"] = Phi3, ["olmo2"] = Olmo2, ["olmoe"] = Olmoe, ["granite"] = Granite, ["gpt2"] = Gpt2,
         ["qwen3_moe"] = settings => WithExperts(settings, With(Llama(settings), options => options with { QueryNorms = true }))
     };
 
@@ -66,6 +76,37 @@ internal static class DecoderFamilies {
         };
 
         float? Limit(string setting, float usual) => settings.IsNull(setting) ? null : settings.Real(setting) ?? (isSecond ? usual : null);
+    }
+
+    /// <summary>Gemma 3 together with a network for pictures. Both have settings of their own, and the files leave out those with the usual value.</summary>
+    static DecoderPlan Gemma3WithPictures(ModelSettings settings) {
+        ModelSettings text = settings.Inside("text_config", new JsonObject {
+            ["vocab_size"] = 262208, ["hidden_size"] = 2304, ["intermediate_size"] = 9216, ["num_hidden_layers"] = 26, ["num_attention_heads"] = 8, ["num_key_value_heads"] = 4, ["head_dim"] = 256,
+            ["max_position_embeddings"] = 131072, ["rms_norm_eps"] = 1e-6, ["query_pre_attn_scalar"] = 256, ["sliding_window"] = 4096
+        });
+        ModelSettings vision = settings.Inside("vision_config", new JsonObject {
+            ["hidden_size"] = 768, ["intermediate_size"] = 3072, ["num_hidden_layers"] = 12, ["num_attention_heads"] = 12, ["image_size"] = 224, ["patch_size"] = 16, ["num_channels"] = 3, ["layer_norm_eps"] = 1e-6
+        });
+        DecoderPlan plan = Gemma(text, isSecond: false);
+        text.Check();
+        vision.Expect("hidden_act", "the activation", "gelu_pytorch_tanh");
+        vision.Refuse(vision.Real("layer_norm_eps") is not 1e-6f, "another small number in the norms (layer_norm_eps)");
+        vision.Refuse(vision.Whole("num_channels") is not 3, "pictures without three colors (num_channels)");
+        vision.Check();
+        PictureMarks marks = new(settings.Whole("boi_token_index") ?? 255999, settings.Whole("image_token_index") ?? 262144, settings.Whole("eoi_token_index") ?? 256000, settings.Whole("mm_tokens_per_image") ?? 256);
+        if (new[] { marks.Beginning, marks.Token, marks.End }.Any(id => id < 0 || id >= plan.VocabularySize)) {
+            throw new InvalidDataException($"{settings.Source} names tokens for pictures that the model does not have.");
+        }
+        Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>> prepare = plan.Prepare!;
+        // Older and newer files put the name of the part in different places.
+        Func<string, string?> rename = WeightMap.Rules(("(^|\\.)(vision_tower|multi_modal_projector)\\.", null), ("^language_model\\.", ""), ("^model\\.language_model\\.", "model."));
+        return plan with {
+            Prepare = tensors => prepare(tensors.Where(entry => rename(entry.Key) is not null).ToDictionary(entry => rename(entry.Key)!, entry => entry.Value)),
+            Pictures = new PicturePlan(new SiglipOptions {
+                Features = vision.Number("hidden_size"), HiddenSize = vision.Number("intermediate_size"), Layers = vision.Number("num_hidden_layers"), Heads = vision.Number("num_attention_heads"),
+                ImageSize = vision.Number("image_size"), PatchSize = vision.Number("patch_size")
+            }, marks)
+        };
     }
 
     /// <summary>Llama with joined weights. Phi-4 mini turns only the first part of each head by its position.</summary>

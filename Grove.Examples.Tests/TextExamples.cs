@@ -124,6 +124,20 @@ public class TextExamples : Example {
         #endregion
     }
 
+    static void PictureQuestions() {
+        #region PictureQuestions
+        LanguageModel model = LanguageModel.Load("gemma-3-4b-it", NumberType.Int8);
+        Tensor photo = ImageFile.Read("sign.jpg", channels: 3);
+
+        List<ChatMessage> messages = [new(ChatTemplate.User, "What does the sign say?") { Images = [photo] }];
+        string answer = string.Concat(model.Answer(messages, new Random()));  // the picture takes the most time
+
+        // The next question is quicker, because the vectors of the same tensor are remembered.
+        messages.AddRange([new(ChatTemplate.Assistant, answer), new(ChatTemplate.User, "Which language is that?")]);
+        Console.WriteLine(string.Concat(model.Answer(messages, new Random())));
+        #endregion
+    }
+
     static void Meaning() {
         #region TextEncoder
         TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");

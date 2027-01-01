@@ -72,7 +72,21 @@ public sealed class LanguageModelDataset : IDataset<Sample> {
 /// <summary>One message of a conversation.</summary>
 /// <param name="Role">Who speaks: <see cref="ChatTemplate.System"/>, <see cref="ChatTemplate.User"/> or <see cref="ChatTemplate.Assistant"/>.</param>
 /// <param name="Text">What they say.</param>
-public sealed record ChatMessage(string Role, string Text);
+/// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="PictureQuestions" /></example>
+public sealed record ChatMessage(string Role, string Text) {
+    /// <summary>Pictures that belong to the message and stand before its text, [3, height, width] with values from 0 to 1, as <c>ImageFile.Read(path, 3)</c> gives them. Only for models that can see pictures, such as Gemma 3 from 4 billion weights on.</summary>
+    public IReadOnlyList<Tensor> Images { get; init; } = [];
+}
+
+/// <summary>How a model marks the place of a picture in a conversation.</summary>
+/// <param name="Beginning">Id of the token before a picture.</param>
+/// <param name="Token">Id of the token whose places the vectors of the picture take.</param>
+/// <param name="End">Id of the token after a picture.</param>
+/// <param name="Count">Number of vectors for each picture.</param>
+public sealed record PictureMarks(int Beginning, int Token, int End, int Count) {
+    /// <summary>Text before and after each picture.</summary>
+    public string Around { get; init; } = "\n\n";
+}
 
 /// <summary>How the name of the speaker is written in front of a message.</summary>
 public enum RoleMark {
@@ -129,6 +143,9 @@ public sealed record ChatFormat {
 
     /// <summary>Take away spaces and line breaks around each message.</summary>
     public bool Trims { get; init; }
+
+    /// <summary>Marks for pictures, or null if the model cannot see any.</summary>
+    public PictureMarks? Pictures { get; init; }
 
     /// <summary>The format of Gemma.</summary>
     public static ChatFormat Gemma { get; } = new() { Beginning = "<bos>", BeforeRole = "<start_of_turn>", BeforeText = "\n", End = "<end_of_turn>", AfterEnd = "\n", AssistantName = "model", JoinsSystem = true, Trims = true };
@@ -198,7 +215,11 @@ public sealed class ChatTemplate {
     /// <returns>Input ids, and as target the next id where the assistant speaks and -100 elsewhere, which cross-entropy skips.</returns>
     public Sample EncodeForTraining(IEnumerable<ChatMessage> messages) {
         List<float> tokens = [], targets = [];
-        foreach ((int[] ids, bool learn) in AllParts(messages)) {
+        ChatMessage[] all = [.. messages];
+        if (all.Any(message => message.Images.Count > 0)) {
+            throw new NotSupportedException("A training sample holds only tokens, so its messages cannot have pictures.");
+        }
+        foreach ((int[] ids, bool learn) in AllParts(all)) {
             foreach (int id in ids) {
                 tokens.Add(id);
                 targets.Add(learn ? id : -100);
@@ -212,6 +233,10 @@ public sealed class ChatTemplate {
 
     private IEnumerable<(int[] Ids, bool Learn)> AllParts(IEnumerable<ChatMessage> messages, bool startReply = false) {
         ChatMessage[] all = [.. messages];
+        string before = "";
+        if (all.Any(message => message.Images.Count > 0) && format is not { Pictures: not null, Mark: not RoleMark.Around }) {
+            throw new NotSupportedException("This model cannot see pictures.");
+        }
         if (format?.UsualSystem is string usual && all is not [{ Role: System }, ..]) {
             all = [new ChatMessage(System, usual), .. all];
         }
@@ -219,13 +244,15 @@ public sealed class ChatTemplate {
             all = [.. all.Select(message => message with { Text = message.Text.Trim() })];
         }
         if (format is { JoinsSystem: true } && all is [{ Role: System } instructions, var first, .. var later]) {
-            all = [first with { Text = instructions.Text + "\n\n" + first.Text }, .. later];
+            // The instructions also stand before the pictures of the first message.
+            (before, string text) = first.Images.Count > 0 ? (instructions.Text + "\n\n", first.Text) : ("", instructions.Text + "\n\n" + first.Text);
+            all = [first with { Text = text }, .. later];
         }
         if (format is { JoinsSystemLast: true } && all is [{ Role: System } general, .. var others] && Array.FindLastIndex(others, message => message.Role is User) is int last and >= 0) {
             others[last] = others[last] with { Text = general.Text + "\n\n" + others[last].Text };
             all = others;
         }
-        IEnumerable<(int[], bool)> parts = format is { Mark: RoleMark.Text, OnlyAnswersEnd: true } ? TextParts(all, startReply) : startReply ? all.SelectMany(Parts).Append((Opening(Assistant), false)) : all.SelectMany(Parts);
+        IEnumerable<(int[], bool)> parts = format is { Mark: RoleMark.Text, OnlyAnswersEnd: true } ? TextParts(all, startReply) : all.SelectMany((message, i) => Parts(message, i is 0 ? before : "")).Concat(startReply ? [(Opening(Assistant), false)] : []);
         return format?.Beginning is string beginning && all.Length > 0 ? parts.Prepend(([tokenizer.SpecialId(beginning)], false)) : parts;
     }
 
@@ -249,13 +276,15 @@ public sealed class ChatTemplate {
         string Mark(string role) => format!.BeforeRole + (role is Assistant ? format.AssistantName ?? role : role) + format.AfterRole + format.BeforeText;
     }
 
-    private IEnumerable<(int[] Ids, bool Learn)> Parts(ChatMessage message) {
+    private IEnumerable<(int[] Ids, bool Learn)> Parts(ChatMessage message, string before) {
         if (format is { Mark: RoleMark.Around }) {
             yield return message.Role is Assistant ? ([.. tokenizer.Encode(format.BeforeText + message.Text.Trim()), EndId], true)
                 : ([tokenizer.SpecialId(format.BeforeRole), .. tokenizer.Encode(format.BeforeText + message.Text), tokenizer.SpecialId(format.AfterRole!)], false);
             yield break;
         }
-        if (message.Role is Assistant) {
+        if (message.Images.Count > 0) {
+            yield return (WithPictures(message, before, format!.Pictures!), false);
+        } else if (message.Role is Assistant) {
             yield return (Opening(message.Role), false);
             yield return ([.. tokenizer.Encode(message.Text), EndId], true);
         } else if (format is { OnlyAnswersEnd: true }) {
@@ -267,6 +296,16 @@ public sealed class ChatTemplate {
         if (format is { AfterEnd.Length: > 0 }) {
             yield return (tokenizer.Encode(format.AfterEnd), false);
         }
+    }
+
+    /// <summary>Everything between two special tokens is encoded at once, because line breaks that follow each other may be one token.</summary>
+    private int[] WithPictures(ChatMessage message, string before, PictureMarks marks) {
+        List<int> ids = [.. Opening(message.Role, before + marks.Around)];
+        for (int i = 0; i < message.Images.Count; i++) {
+            ids.AddRange([marks.Beginning, .. Enumerable.Repeat(marks.Token, marks.Count), marks.End]);
+            ids.AddRange(tokenizer.Encode(marks.Around + (i < message.Images.Count - 1 ? marks.Around : message.Text)));
+        }
+        return [.. ids, EndId];
     }
 
     /// <summary>The start of a message. The text goes along, because a line break at its beginning may join the one before it.</summary>
