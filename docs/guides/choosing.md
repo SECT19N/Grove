@@ -29,6 +29,7 @@ Start from what you have and what you want to know. Every name links to its page
 | A GGUF file, as for llama.cpp | an answer in words | <xref:Grove.Generate.LanguageModel> (`LoadGguf`), see [which models](language.md#published-language-models) | | |
 | Texts longer than a language model was made for | an answer in words | <xref:Grove.Generate.LanguageModel> with a [recipe for long texts](language.md#long-texts), such as <xref:Grove.Nn.YarnScaling> | | |
 | A game or simulation | good decisions | <xref:Grove.Train.Agent> | | its rewards |
+| A machine or simulation | amounts, such as how far to steer | <xref:Grove.Train.ContinuousAgent> | | its rewards |
 | Images | new images like them | <xref:Grove.Models.Diffusion> | its own | your eyes |
 
 ## The loss
