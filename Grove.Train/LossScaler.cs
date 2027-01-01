@@ -13,7 +13,7 @@ public sealed class LossScaler {
     /// <param name="growthInterval">Clean steps before the scale doubles.</param>
     /// <returns>True if every gradient is finite, so the step can be taken.</returns>
     public bool Unscale(IEnumerable<Parameter> parameters, int growthInterval = 2000) {
-        List<Parameter> list = parameters.ToList();
+        List<Parameter> list = [.. parameters.Where(parameter => parameter.Grad is not null)];
         foreach (Parameter? parameter in list) {
             parameter.Grad = parameter.Grad / Scale;
         }

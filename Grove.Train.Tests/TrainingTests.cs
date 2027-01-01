@@ -67,6 +67,14 @@ public class LossScalerTests {
         Check.Close(8, scaler.Scale);
     }
 
+    /// <summary>A weight without a gradient is left alone.</summary>
+    [Fact]
+    public void SkipsWeightsWithoutGradient() {
+        Parameter idle = new() { Value = Tensor.Ones(1) };
+        Assert.True(new LossScaler().Unscale([idle, Check.Param([0], [8], 1)]));
+        Assert.Null(idle.Grad);
+    }
+
     /// <summary>Infinite gradients skip the step and shrink the factor.</summary>
     [Fact]
     public void OverflowSkipsAndShrinks() {
@@ -142,6 +150,15 @@ public class ParallelismTests {
         Parallelism.AverageGradients(replicas);
         Check.Close([2], replicas[0][0].Grad);
         Check.Close([2], replicas[1][0].Grad);
+    }
+
+    /// <summary>A copy without a gradient counts as 0, and a weight without any stays as it is.</summary>
+    [Fact]
+    public void MissingGradientsCountAsZero() {
+        Parameter idle = new() { Value = Tensor.Ones(1) }, unused = new() { Value = Tensor.Ones(1) };
+        Parallelism.AverageGradients([[idle, unused], [Check.Param([0], [3], 1), unused]]);
+        Check.Close([1.5f], idle.Grad);
+        Assert.Null(unused.Grad);
     }
 
     /// <summary>Sample input shared by the tests.</summary>

@@ -18,11 +18,11 @@ A single GGUF file, the format of llama.cpp, works too. It brings its settings a
 LanguageModel model = LanguageModel.LoadGguf("SmolLM2-135M-Instruct-Q4_K_M.gguf", NumberType.Int4);
 ```
 
-- It works for Llama, SmolLM2 and 3, Qwen 2, 2.5 and 3, Gemma 3, Phi-3, OLMo 2, Granite 3 and GPT-2. Llama 2 and Mistral files say that they are Llama, and were not tried. OLMo 3 and settings that Grove cannot calculate are refused.
+- It works for Llama, SmolLM2 and 3, Qwen 2, 2.5 and 3 (also with experts), Gemma 2 and 3, Phi-3 and Phi-4 mini, OLMo 2, OLMoE, Granite 3 and GPT-2. Llama 2 and Mistral files say that they are Llama, and were not tried. OLMo 3 and settings that Grove cannot calculate are refused.
 - Most files with 4, 5, 6, 8, 16 or 32 bits can be read, but not `Q2_K`, `Q3_K` and `IQ`. The numbers are unpacked and packed again in the type that you choose, which loses a little more.
-- For all but Llama and Qwen, a small model with the real settings and tokenizer was turned into GGUF by llama.cpp's own converter. File and folder give exactly the same scores, and the same tokens as the official library for 324 texts, except for text that looks like a special token.
+- For SmolLM3, Gemma 3, Phi-3, OLMo 2, Granite 3 and GPT-2, a small model with the real settings and tokenizer was turned into GGUF by llama.cpp's own converter. File and folder give exactly the same scores, and the same tokens as the official library for 324 texts, except for text that looks like a special token. Gemma 2, Phi-4 mini, OLMoE and Qwen 3 with experts were only checked with files that the tests write, after reading that converter.
 - Checked with real models: from files with 16 bits, SmolLM2-135M and gemma-3-270m-it give the scores of the published files up to 0.0001 and 0.0004. The 4-bit files of OLMo 2 (1B) and Granite 3.3 (2B) answer two simple questions correctly. SmolLM3 and Phi-3 were not tried with their real weights.
-- While loading, the whole network is in memory with 32 bits for a moment. A model with 3 billion weights needs about 12 GB for that, even if its file is small.
+- Weights are read and packed one by one, so the whole network is never in memory with 32 bits.
 
 To teach it something new, train small additions with conversations of your own. Only the words of the assistant are learned:
 
@@ -40,16 +40,57 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
   | Qwen 2, 2.5 and 3 | `qwen2`, `qwen3` | Qwen3-0.6B. For Qwen2.5-0.5B only the tokenizer, the names and the sizes |
   | GPT-2 | `gpt2` | gpt2: the same best token as in ONNX Runtime at 680 of 680 places |
   | Gemma 3, only texts | `gemma3_text` | gemma-3-270m-it, see below |
-  | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | OLMo 2 and Granite 3.3 from 4-bit GGUF files, see above. No weights for the others. The tokenizers of all but Mistral give the same tokens as the official library |
+  | Gemma 2 | `gemma2` | no real weights tried, because they are only for accounts that accept the terms of Google |
+  | Phi-4 mini, Phi-3 with 128k tokens | `phi3` | no real weights tried |
+  | OLMoE, Qwen 3 with experts | `olmoe`, `qwen3_moe` | no real weights tried. The tokenizer of OLMoE gives the same tokens as the official library for 324 texts |
+  | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | OLMo 2 and Granite 3.3 from 4-bit GGUF files, see above. No weights for the others. The tokenizers give the same tokens as the official library |
 
 - For Gemma 3, the only file to compare with calculates in 16 bits and cuts large numbers off, which changes its answers a little. With the same cut, Grove's chances for the next token differ by at most 0.008.
 - GPT-2 is not made for conversations, so its `Chat` is null. Use `Continue`.
-- The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), but were never tried with a real model. Other kinds such as `yarn` do not work. Settings that Grove cannot calculate give an error with their name.
+- The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), and so do those of Phi-4 mini (`longrope`), but none was ever tried with a real model. Other kinds such as `yarn` do not work. Settings that Grove cannot calculate give an error with their name.
+- Phi-4 mini turns all positions in another way once a text has more than 4096 tokens. `LanguageModel` and `Generator` then read the whole text again, so this one token takes longer. If you run the network with caches of your own, see `Gpt.CacheBorder`.
+- Models with experts have many feed-forward blocks in each layer, and each token uses only a few. OLMoE has 7 billion weights and uses about 1 billion per token. All weights must still fit in memory: about 4 GB as `Int4`. Qwen3-30B-A3B needs about 16 GB. Only models with experts in every layer work.
 - The licence of a model is not that of Grove. Gemma and Llama have terms of their own.
-- Weights are packed one by one while loading. Qwen3-0.6B as `Int8` takes 600 MB, and needed 4.7 GB for a moment while loading.
+- Weights are read and packed one by one. Made-up weights in the sizes of Granite 3.3 with 2 billion weights (a file of 5.1 GB) needed at most 4.8 GB of memory as `Int4` and 6.6 GB as `Int8` while loading, and 1.6 and 2.5 GB afterwards. That took 30 and 62 seconds on an i5-1135G7.
+- Mistral 7B Instruct v0.3 gets its marks for conversations. Later models of Mistral use others, so their `Chat` is null.
+- SmolLM3 was trained with a text of instructions that holds the date and says whether to think aloud. Grove does not write one. Give it your own as the first message, with the role `ChatTemplate.System`.
 - Qwen 3 thinks aloud before it answers. Write `/no_think` at the end of a question to keep it short.
 - `JsonTokenizer` reads the tokenizers of these models and of the text encoders below.
+- To check a model yourself, see [below](#checking-a-model).
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
+
+### Checking a model
+
+A model can load and answer, and still calculate something slightly wrong. The sample `compare` runs a model on given tokens and compares every number with those of another program. This Python script writes them with `transformers`. For a text encoder, add `vectors` as the first argument:
+
+```python
+import sys, torch
+from safetensors.torch import save_file
+from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+
+is_encoder = sys.argv[1] == "vectors"
+folder, target = sys.argv[2:4] if is_encoder else sys.argv[1:3]
+texts = ["The capital of France is Paris.", "def add(a, b):\n    return a + b\n", "Die Züge fahren heute später. 今天天气很好。", "One, two, three, four, five, six, seven, " * 20]
+tokenizer = AutoTokenizer.from_pretrained(folder)
+model = (AutoModel if is_encoder else AutoModelForCausalLM).from_pretrained(folder).float().eval()   # 32 bits, because fewer cut large numbers off
+result = {}
+with torch.no_grad():
+    for i, text in enumerate(texts):
+        tokens = tokenizer(text, return_tensors="pt").input_ids
+        output = model(tokens)
+        result[f"tokens.{i}"] = tokens[0].contiguous()
+        result[f"{'vectors' if is_encoder else 'scores'}.{i}"] = (output.last_hidden_state if is_encoder else output.logits)[0].contiguous()
+save_file(result, target)
+```
+
+```
+python reference.py SmolLM3-3B reference.safetensors
+dotnet run -c Release --project Grove.Samples -- compare SmolLM3-3B reference.safetensors BFloat16
+```
+
+- It prints the largest and the usual difference for each text, and at how many places both find the same best token. For vectors, it prints how alike the directions are, where 1 is the same.
+- `Float32` gives the fairest comparison. `BFloat16` needs half the memory and is exact for most published files, because they hold 16 bits.
+- The script needs the memory for 32 bits, which is 4 GB for each billion weights. It can run on another computer, because the sample only needs the file.
 
 ## Texts by meaning
 
@@ -116,7 +157,7 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
 - ELECTRA, ALBERT, T5 and DeBERTa as first published were not trained to compare texts. Use them as a start for classes, or take a version that was trained for it, such as paraphrase-albert-small-v2.
 - Some models want a word in front of each text that their files do not name, such as `query: ` for the E5 models or `search_query: ` for Nomic. Their page on Hugging Face says so. Grove does not add it.
 - Shorter vectors are cut, and get the length 1 again if the model gives them that. The page of Nomic also norms them before that, which Grove does not do.
-- Qwen3-Embedding-0.6B as `Int8` takes 600 MB, and needed 6.2 GB for a moment while loading. Its similarities then differed by up to 0.04 in a few examples.
+- Qwen3-Embedding-0.6B as `Int8` takes 600 MB. Its similarities then differed by up to 0.04 in a few examples.
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
 - The sample `similar` searches in ten sentences, or in the lines of your own file.
 

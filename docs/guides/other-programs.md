@@ -12,7 +12,8 @@ WeightMap.Load(tensors, model, WeightMap.Rules(("^encoder\\.", "layer"), ("num_b
 - `Split` cuts tensors that hold several weights in one.
 - `outputsFirst: true` is for PyTorch files. Grove keeps attention weights the other way round. They are often square, so without it a wrong order would go unnoticed.
 - `TransformerEncoderLayer` has options for what published models do differently: `attentionBias`, `activation` and `epsilon`. `AttentionPooling` turns a sequence into one vector.
-- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Qwen, BERT, XLM-RoBERTa, T5 and similar models. Files with other rules are refused.
+- For files that are large compared with the memory, `Safetensors.Sources` lists the tensors and reads each one only when it is needed. `WeightMap.Load` takes them too.
+- `JsonTokenizer` reads the `tokenizer.json` of Gemma, SigLIP 2, GPT-2, Llama 3, Mistral, Qwen, BERT, XLM-RoBERTa, T5 and similar models. Files with other rules are refused.
 
 ## Using networks from other programs
 
@@ -48,5 +49,6 @@ Console.WriteLine($"{file.Operations} steps, any batch size: {file.AnyBatchSize}
 
 - It writes down what a network calculates instead of asking each layer, so networks of your own work too. All sizes except the batch are fixed in the file.
 - Compared with ONNX Runtime: the pretrained image networks, U-Net, the detector, the transformers, the speech reader and SmolLM2 give the same outputs. The speech reader keeps the batch size of the example.
+- Sorting and the largest values (`Sort`, `Argsort`, `TopK`) are written as `TopK`. Layers with experts use it: 40 of them gave the same outputs in ONNX Runtime up to 0.00002.
 - An operation that ONNX does not have, or a network that reads values with `ToArray` or `Item`, gives an error. A decision such as "if the largest value is above 1" cannot always be noticed, so compare a few outputs if your network has one.
 - On a processor, ONNX Runtime was 1.2 to 3 times as fast as Grove for the pretrained networks, and the difference is larger for small ones. Use it if a finished network has to be quick.

@@ -11,6 +11,9 @@ readonly record struct TracedOperation(string Name, Tensor Result, Tensor[] Inpu
 static class OperationTrace {
     [ThreadStatic] private static List<TracedOperation>? current;
 
+    /// <summary>Whether operations are being written down. The same steps then also run later with other inputs, so they must not depend on the values.</summary>
+    public static bool IsOn => current is not null;
+
     /// <summary>Runs something and writes down its operations.</summary>
     /// <param name="run">What to run.</param>
     /// <returns>The operations in order.</returns>

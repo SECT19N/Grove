@@ -187,6 +187,9 @@ public abstract class Module {
     /// <returns>The registered weight.</returns>
     protected Parameter AddParameter(string name, Tensor value, bool outputsLast = false) {
         Parameter parameter = new() { Value = value, IsTrainable = !isFrozen, OutputsLast = outputsLast };
+        if (Compression.TypeOfNew is NumberType type && Compression.CanPack(parameter)) {
+            parameter.Packed = PackedWeights.Zeros(type, value.Shape, outputsLast);
+        }
         ownParameters.Add((name, parameter));
         return parameter;
     }

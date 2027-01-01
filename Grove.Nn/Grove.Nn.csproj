@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Grove.Generate" />
     <InternalsVisibleTo Include="Grove.Nn.Tests" />
     <InternalsVisibleTo Include="Grove.Train" />
   </ItemGroup>

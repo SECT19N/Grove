@@ -52,6 +52,26 @@ public sealed class CheckpointTests : IDisposable {
         Assert.Equal([-7f], tensors["i"].ToArray());
     }
 
+    /// <summary>Names and shapes come from the start of the file. The numbers follow later, and only those that are asked for.</summary>
+    [Fact]
+    public void SafetensorsOneByOne() {
+        Dictionary<string, Tensor> tensors = new() { ["a"] = Tensor.Randn(3, 4), ["b"] = Tensor.Randn(5), ["empty"] = Tensor.Zeros(0, 5) };
+        Safetensors.Save(At("a"), tensors, new Dictionary<string, string> { ["note"] = "x" });
+        Dictionary<string, WeightSource> sources = Safetensors.Sources(At("a"));
+        Assert.Equal(tensors.Keys.Order(), sources.Keys.Order());
+        foreach ((string name, Tensor tensor) in tensors) {
+            Assert.Equal(tensor.Shape, sources[name].Shape);
+            Assert.Equal(tensor.ToArray(), sources[name].Read().ToArray());
+            Assert.Equal(tensor.ToArray(), sources[name].Read().ToArray());             // as often as needed
+        }
+        byte[] file = File.ReadAllBytes(At("a"));
+        File.WriteAllBytes(At("a"), file[..^8]);
+        Assert.Contains("a is not", Assert.Throws<InvalidDataException>(() => sources["b"].Read()).Message);
+        Assert.Throws<InvalidDataException>(() => Safetensors.Sources(At("a")));
+        File.Delete(At("a"));                                                           // no reader keeps the file open
+        Assert.Throws<FileNotFoundException>(() => sources["a"].Read());
+    }
+
     /// <summary>Damaged files give a clear error.</summary>
     [Fact]
     public void DamagedFiles() {
@@ -159,6 +179,7 @@ public sealed class CheckpointTests : IDisposable {
             ("plain", [3, 2], 0, [.. new[] { 1f, 2, 3, 4, 5, 6 }.SelectMany(BitConverter.GetBytes)]),
             ("half", [2], 1, [.. half, .. quarter]),
             ("bytes", [32, 1], 8, [.. half, .. Enumerable.Range(0, 32).Select(i => (byte) (sbyte) (i - 16))]),
+            ("joined", [32, 2], 8, [.. half, .. Enumerable.Range(0, 32).Select(i => (byte) i), .. quarter, .. Enumerable.Range(0, 32).Select(i => (byte) i)]),
             ("bits", [32], 2, [.. quarter, .. Enumerable.Range(0, 16).Select(i => (byte) (i | (15 - i) << 4))]),
             ("groups", [256], 12, [.. half, .. quarter, .. small, .. codes]),
             ("five", [256], 13, [.. half, .. quarter, .. small, .. fifth, .. codes]),
@@ -212,6 +233,10 @@ public sealed class CheckpointTests : IDisposable {
             Assert.Equal([0.5f * 19 + 0.25f, 0.25f, 0.5f * 23 + 0.25f], [old51[0], old51[1], old51[17]]);
             Assert.Contains("Q2_K", Assert.Throws<NotSupportedException>(() => file.Load("other")).Message);
             Assert.Throws<ArgumentException>(() => file.Load("nothing"));
+            Check.Close([3], [4, 5, 6], file.LoadPart("plain", 1));
+            Assert.Equal([.. Enumerable.Range(0, 32).Select(i => 0.25f * i)], file.LoadPart("joined", 1).ToArray());
+            Assert.Throws<ArgumentException>(() => file.LoadPart("half", 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => file.LoadPart("joined", 2));
         }
         byte[] all = File.ReadAllBytes(path);
         foreach (int length in new[] { 3, 20, 60, 200, 700 }) {

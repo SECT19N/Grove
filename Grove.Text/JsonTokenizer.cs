@@ -56,6 +56,8 @@ public sealed partial class JsonTokenizer : ITokenizer {
         if (kind is Kind.Bytes) {
             wholePiecesFirst = Optional(model, "ignore_merges").ValueKind is JsonValueKind.True;
             AddCutters(Optional(root, "pre_tokenizer"));
+        } else if (kind is Kind.Characters && WritesSpaces(Optional(root, "pre_tokenizer"))) {
+            AddSpaceCutters(Optional(root, "pre_tokenizer"));
         } else if (kind is Kind.WordPieces) {
             dropsInvisible = Optional(normalizer, "clean_text").ValueKind is not JsonValueKind.False;
             pieceLowerCase = Optional(normalizer, "lowercase").ValueKind is JsonValueKind.True;
@@ -235,27 +237,24 @@ public sealed partial class JsonTokenizer : ITokenizer {
     /// <returns>True if <see cref="SpecialId"/> would find it.</returns>
     public bool HasSpecial(string name) => specialIds.ContainsKey(name);
 
+    /// <summary>Name of a special token, the opposite of <see cref="SpecialId"/>.</summary>
+    /// <param name="id">Token id.</param>
+    /// <returns>Its name, or null if this is not a special token.</returns>
+    public string? SpecialName(int id) => id >= 0 && id < tokens.Length && specialIds.TryGetValue(tokens[id], out int found) && found == id ? tokens[id] : null;
+
     /// <summary>Encodes text without any added tokens in it.</summary>
     private void EncodePart(string text, bool isFirst, List<int> result) {
         text = cleaner.Clean(text);
         if (text.Length is 0) {
             return;
         }
-        if (kind is Kind.Characters) {
-            List<int> symbols = [];
-            foreach (Rune character in text.EnumerateRunes()) {
-                if (ids.TryGetValue(character.ToString(), out int id)) {
-                    symbols.Add(id);
-                } else {
-                    symbols.AddRange(Encoding.UTF8.GetBytes(character.ToString()).Select(value => byteIds[value]));
-                }
-            }
-            result.AddRange(Join(symbols));
-            return;
-        }
         IEnumerable<string> pieces = kind is Kind.WordPieces ? Tokenizers.Words(dropsInvisible ? WithoutInvisible(text) : text, pieceLowerCase, removeAccents)
             : cutters.Aggregate((IEnumerable<string>) [text], (parts, cut) => parts.SelectMany((part, place) => cut(part, isFirst && place is 0)));
         foreach (string piece in pieces) {
+            if (kind is Kind.Characters) {
+                result.AddRange(JoinCharacters(piece));                 // often the whole text, which is not worth remembering
+                continue;
+            }
             if (!remembered.TryGetValue(piece, out int[]? own)) {
                 own = kind is Kind.WordPieces ? CutWord(piece) : unigram?.Encode(piece) ?? JoinBytes(piece);
                 if (remembered.Count < MostRemembered) {
@@ -268,6 +267,18 @@ public sealed partial class JsonTokenizer : ITokenizer {
 
     /// <summary>Removes letters that cannot be seen, such as spaces without a width. Tabs and line breaks stay, because they separate words.</summary>
     private static string WithoutInvisible(string text) => string.Concat(text.Where(letter => letter is '\t' or '\n' or '\r' || letter is not '\uFFFD' && char.GetUnicodeCategory(letter) is not (UnicodeCategory.Control or UnicodeCategory.Format)));
+
+    private IEnumerable<int> JoinCharacters(string piece) {
+        List<int> symbols = [];
+        foreach (Rune character in piece.EnumerateRunes()) {
+            if (ids.TryGetValue(character.ToString(), out int id)) {
+                symbols.Add(id);
+            } else {
+                symbols.AddRange(Encoding.UTF8.GetBytes(character.ToString()).Select(value => byteIds[value]));
+            }
+        }
+        return Join(symbols);
+    }
 
     private int[] JoinBytes(string piece) {
         byte[] bytes = Encoding.UTF8.GetBytes(piece);
@@ -356,6 +367,10 @@ public sealed partial class JsonTokenizer : ITokenizer {
             }
         }
         if (Optional(model, "byte_fallback").ValueKind is JsonValueKind.True) {
+            // Newer files, such as that of Mistral, write the spaces while cutting.
+            if (prepares is "" && WritesSpaces(cutter)) {
+                return Kind.Characters;
+            }
             // Without this step, tokens would start with a real space, and the cutting below would matter.
             JsonElement last = prepares is "Sequence" ? normalizer.GetProperty("normalizers").EnumerateArray().LastOrDefault() : normalizer;
             if (TypeOf(last) is not "Replace" || Optional(last.GetProperty("pattern"), "String").GetString() is not " " || last.GetProperty("content").GetString() is not Space) {
@@ -367,6 +382,8 @@ public sealed partial class JsonTokenizer : ITokenizer {
         }
         return Kind.Bytes;
     }
+
+    private static bool WritesSpaces(JsonElement cutter) => TypeOf(cutter) is "Metaspace";
 
     /// <summary>Reads which tokens stand around a single text.</summary>
     private static (int[] Start, int[] End) ReadAround(JsonElement step) {
@@ -425,7 +442,7 @@ public sealed partial class JsonTokenizer : ITokenizer {
 
     private static string TypeOf(JsonElement element) => element.ValueKind is JsonValueKind.Object ? element.GetProperty("type").GetString() ?? "" : "";
 
-    /// <summary>Reads how to cut text for Unigram: at spaces, which become the first letter of the next piece.</summary>
+    /// <summary>Reads how to cut text at spaces, which become the first letter of the next piece.</summary>
     private void AddSpaceCutters(JsonElement cutter) {
         foreach (JsonElement step in TypeOf(cutter) is "Sequence" ? [.. cutter.GetProperty("pretokenizers").EnumerateArray()] : new[] { cutter }) {
             switch (TypeOf(step)) {

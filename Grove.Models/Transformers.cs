@@ -83,6 +83,9 @@ public sealed record TransformerOptions {
     /// <summary>Number to multiply the scores of a <see cref="Gpt"/> with, as Granite does.</summary>
     public float ScoreFactor { get; init; } = 1;
 
+    /// <summary>Bend the scores of a <see cref="Gpt"/>, so that none is further from 0 than this, as Gemma 2 does, or null.</summary>
+    public float? ScoreLimit { get; init; }
+
     /// <summary>Kinds of texts that a <see cref="Bert"/> can tell apart, such as question and answer. 0 leaves this out.</summary>
     public int Segments { get; init; } = 2;
 
@@ -165,6 +168,7 @@ public sealed class Gpt : TokenEncoder {
     private readonly Module norm;
     private readonly float tokenFactor;
     private readonly float scoreFactor;
+    private readonly float? scoreLimit;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -179,6 +183,8 @@ public sealed class Gpt : TokenEncoder {
         bothDirections = options.BothDirections;
         tokenFactor = options.TokenFactor;
         scoreFactor = options.ScoreFactor;
+        scoreLimit = options.ScoreLimit;
+        CacheBorder = options.RotaryScaling is { LongDivisors: not null } scaling ? scaling.OriginalLength : null;
         VocabularySize = vocabularySize;
         MaxLength = options.MaxLength;
         table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
@@ -198,6 +204,9 @@ public sealed class Gpt : TokenEncoder {
 
     /// <summary>Longest sequence.</summary>
     public int MaxLength { get; }
+
+    /// <summary>Length at which the caches stop being valid, or null. A few models, such as Phi-4 mini, turn all positions in another way in longer texts. A text that grows past this length must be read again from its start, with empty caches. <c>Generator</c> does it by itself.</summary>
+    public int? CacheBorder { get; }
 
     /// <summary>Whether it has a table of its own for writing tokens.</summary>
     public bool HasSeparateOutput => output != table;
@@ -227,7 +236,8 @@ public sealed class Gpt : TokenEncoder {
             hidden = hidden.Slice(1, hidden.Size(1) - last.Value, hidden.Size(1));
         }
         Tensor scores = output.Multiply(norm.Forward(hidden));        // usually the same table reads and writes tokens
-        return scoreFactor is 1 ? scores : scores * scoreFactor;
+        scores = scoreFactor is 1 ? scores : scores * scoreFactor;
+        return scoreLimit is float limit ? Attention.Limit(scores, limit) : scores;
     }
 
     /// <inheritdoc/>

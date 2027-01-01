@@ -55,6 +55,19 @@ public class FileExamples : Example {
     }
 
     [Fact]
+    public void SafetensorsOneByOne() {
+        #region SafetensorsSources
+        Safetensors.Save("large.safetensors", new Dictionary<string, Tensor> { ["first"] = Tensor.Randn(10, 64), ["second"] = Tensor.Randn(64, 5) });
+
+        foreach ((string name, WeightSource weight) in Safetensors.Sources("large.safetensors")) {
+            Console.WriteLine($"{name}: [{string.Join(", ", weight.Shape)}]");      // known without reading the numbers
+            float largest = weight.Read().Max().Item();                              // only this tensor is in memory
+        }
+        #endregion
+        Assert.Equal([64, 5], Safetensors.Sources("large.safetensors")["second"].Shape);
+    }
+
+    [Fact]
     public void Export() {
         #region Onnx
         Module model = Networks.LeNet(10);

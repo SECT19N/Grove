@@ -12,6 +12,7 @@ public sealed class DecoderFamilyTests : IDisposable {
     private static readonly int[] Text = [5, 30, 5, 33, 0, 21, 8, 9, 39];
     private readonly string folder = Directory.CreateTempSubdirectory("grove").FullName;
     private readonly Dictionary<string, Tensor> tensors = [];
+    private readonly Dictionary<string, Tensor> ggufOnly = [];
 
     /// <inheritdoc/>
     public void Dispose() => Directory.Delete(folder, recursive: true);
@@ -58,7 +59,7 @@ public sealed class DecoderFamilyTests : IDisposable {
             settings[$"{kind}.{name}"] = value;
         }
         string path = Path.Combine(folder, "model.gguf");
-        GgufFiles.Write(path, kind, settings, tensors, Heads, groups);
+        GgufFiles.Write(path, kind, settings, tensors, Heads, groups, ggufOnly);
         return LanguageModel.LoadGguf(path);
     }
 
@@ -101,15 +102,16 @@ public sealed class DecoderFamilyTests : IDisposable {
         };
     }
 
-    private double[][] Attention(double[][] rows, int layer, int groups, bool isNear = false, double? rotaryBase = 5000, double? scale = null, Func<double[][], string, double[][]>? norm = null) {
+    private double[][] Attention(double[][] rows, int layer, int groups, bool isNear = false, double? rotaryBase = 5000, double? scale = null, Func<double[][], string, double[][]>? norm = null,
+                                 double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1) {
         string start = $"model.layers.{layer}.self_attn.";
         double[][] queries = Formulas.Dense(rows, Of(start + "q_proj")), keys = Formulas.Dense(rows, Of(start + "k_proj"));
         return Formulas.Dense(Formulas.Attend(norm?.Invoke(queries, start + "q_norm") ?? queries, norm?.Invoke(keys, start + "k_norm") ?? keys, Formulas.Dense(rows, Of(start + "v_proj")), Heads, groups,
-                                              (_, query, key) => key <= query && (!isNear || query - key < Near) ? 0 : null, rotaryBase, scale), Of(start + "o_proj"));
+                                              (_, query, key) => key <= query && (!isNear || query - key < Near) ? 0 : null, rotaryBase, scale, 1, limit, turned, divisors, growth), Of(start + "o_proj"));
     }
 
-    private double[][] FeedForward(double[][] rows, int layer, Func<double, double> activation) {
-        string start = $"model.layers.{layer}.mlp.";
+    private double[][] FeedForward(double[][] rows, int layer, Func<double, double> activation, string inside = "") {
+        string start = $"model.layers.{layer}.mlp.{inside}";
         return Formulas.Dense(Formulas.Multiply(Formulas.Map(Formulas.Dense(rows, Of(start + "gate_proj")), activation), Formulas.Dense(rows, Of(start + "up_proj"))), Of(start + "down_proj"));
     }
 
@@ -278,6 +280,7 @@ public sealed class DecoderFamilyTests : IDisposable {
     [InlineData(false), InlineData(true)]
     public void Gemma3MatchesTheFormulas(bool isNewer) {
         const int Groups = 1, Head = 6;
+        double? scoreLimit = isNewer ? 0.5 : null, finalLimit = isNewer ? 1.5 : null;              // published files have none, but the settings exist
         Dictionary<string, object> config = WriteLlama("gemma3_text", Groups, Head, isTied: true);
         config.Remove("tie_word_embeddings");
         config["query_pre_attn_scalar"] = 10;
@@ -285,6 +288,8 @@ public sealed class DecoderFamilyTests : IDisposable {
         config["hidden_activation"] = "gelu_pytorch_tanh";
         if (isNewer) {
             config.Remove("rope_theta");
+            config["attn_logit_softcapping"] = scoreLimit!;
+            config["final_logit_softcapping"] = finalLimit!;
             config["layer_types"] = new[] { "sliding_attention", "sliding_attention", "full_attention", "sliding_attention" };
             config["rope_parameters"] = new { full_attention = new { rope_type = "linear", factor = 1.0, rope_theta = 5000 }, sliding_attention = new { rope_type = "default", rope_theta = 70 } };
         } else {
@@ -299,21 +304,201 @@ public sealed class DecoderFamilyTests : IDisposable {
                 tensors[$"{start}{name}.weight"] = Tensor.Randn(size) * 0.2f;
             }
             bool isNear = layer is not 2;
-            x = Formulas.Add(x, Scaled(Attention(Scaled(x, start + "input_layernorm"), layer, Groups, isNear, isNear ? 70 : 5000, 1 / Math.Sqrt(10), PerHead), start + "post_attention_layernorm"));
+            x = Formulas.Add(x, Scaled(Attention(Scaled(x, start + "input_layernorm"), layer, Groups, isNear, isNear ? 70 : 5000, 1 / Math.Sqrt(10), PerHead, scoreLimit), start + "post_attention_layernorm"));
             x = Formulas.Add(x, Scaled(FeedForward(Scaled(x, start + "pre_feedforward_layernorm"), layer, Formulas.GeluTanh), start + "post_feedforward_layernorm"));
         }
-        double[][] expected = Formulas.Dense(Scaled(x, "model.norm"), Of("model.embed_tokens"));
+        double[][] expected = Formulas.Map(Formulas.Dense(Scaled(x, "model.norm"), Of("model.embed_tokens")), score => Formulas.Limit(score, finalLimit));
         Compare(Load(config), expected);
+        if (isNewer) {
+            return;                     // llama.cpp does not write the limit of the attention for this family
+        }
         // The score factor of all but the largest model follows from the size of a head, which here is another one.
         for (int layer = 0; layer < Layers; layer++) {
             string name = $"model.layers.{layer}.self_attn.q_norm.weight";
             tensors[name] = (tensors[name] + 1f) * MathF.Sqrt(Head / 10f) - 1f;
         }
-        Compare(LoadGguf("gemma3", config, ("attention.key_length", Head), ("attention.sliding_window", Near), ("rope.freq_base_swa", 70f), ("attention.sliding_window_pattern", isNewer ? new[] { true, true, false, true } : 3)), expected);
-        Assert.Contains("final_logit_softcapping", Assert.Throws<NotSupportedException>(() => LoadGguf("gemma3", config, ("attention.key_length", Head), ("final_logit_softcapping", 30f))).Message);
+        Compare(LoadGguf("gemma3", config, ("attention.key_length", Head), ("attention.sliding_window", Near), ("rope.freq_base_swa", 70f), ("attention.sliding_window_pattern", 3)), expected);
+        Compare(LoadGguf("gemma3", config, ("attention.key_length", Head), ("attention.sliding_window", Near), ("rope.freq_base_swa", 70f), ("attention.sliding_window_pattern", new[] { true, true, false, true })), expected);
 
         double[][] Scaled(double[][] rows, string name) => Formulas.RmsNorm(rows, Of(name), Epsilon, added: 1);
         double[][] PerHead(double[][] rows, string name) => [.. rows.Select(row => row.Chunk(Head).SelectMany(part => Scaled([part], name)[0]).ToArray())];
+    }
+
+    /// <summary>Gemma 2 limits its scores in the attention and at the end. Every other layer sees only near tokens, and the first one does.</summary>
+    [Fact]
+    public void Gemma2MatchesTheFormulas() {
+        const int Groups = 2, Head = 6;
+        const double ScoreLimit = 0.5, FinalLimit = 1.5;
+        Dictionary<string, object> config = WriteLlama("gemma2", Groups, Head, isTied: true);
+        config.Remove("tie_word_embeddings");
+        config["query_pre_attn_scalar"] = 10;
+        config["sliding_window"] = Near;
+        config["hidden_act"] = config["hidden_activation"] = "gelu_pytorch_tanh";
+        config["attn_logit_softcapping"] = ScoreLimit;
+        config["final_logit_softcapping"] = FinalLimit;
+        foreach (string name in tensors.Keys.Where(name => name.EndsWith("norm.weight")).ToArray()) {
+            tensors[name] = Tensor.Randn(Size) * 0.2f;
+        }
+        for (int layer = 0; layer < Layers; layer++) {
+            tensors[$"model.layers.{layer}.pre_feedforward_layernorm.weight"] = Tensor.Randn(Size) * 0.2f;
+            tensors[$"model.layers.{layer}.post_feedforward_layernorm.weight"] = Tensor.Randn(Size) * 0.2f;
+        }
+        double[][] expected = Scores(ScoreLimit, FinalLimit), unlimited = Scores(null, null);
+        Compare(Load(config), expected);
+        config["layer_types"] = new[] { "sliding_attention", "full_attention", "sliding_attention", "full_attention" };
+        Compare(Load(config), expected);
+        Compare(Load(new(config) { ["attn_logit_softcapping"] = null!, ["final_logit_softcapping"] = null! }), unlimited);
+        // In a GGUF file, the scores are divided by the size of a head, which here is another number.
+        for (int layer = 0; layer < Layers; layer++) {
+            tensors[$"model.layers.{layer}.self_attn.q_proj.weight"] *= MathF.Sqrt(Head / 10f);
+        }
+        Compare(LoadGguf("gemma2", config, ("attention.key_length", Head), ("attention.sliding_window", Near), ("attn_logit_softcapping", (float) ScoreLimit), ("final_logit_softcapping", (float) FinalLimit)), expected);
+
+        double[][] Scores(double? scoreLimit, double? finalLimit) {
+            double[][] x = Formulas.Map(Formulas.Rows(Of("model.embed_tokens"), Text), value => value * Math.Sqrt(Size));
+            for (int layer = 0; layer < Layers; layer++) {
+                string start = $"model.layers.{layer}.";
+                x = Formulas.Add(x, Scaled(Attention(Scaled(x, start + "input_layernorm"), layer, Groups, layer % 2 is 0, 5000, 1 / Math.Sqrt(10), limit: scoreLimit), start + "post_attention_layernorm"));
+                x = Formulas.Add(x, Scaled(FeedForward(Scaled(x, start + "pre_feedforward_layernorm"), layer, Formulas.GeluTanh), start + "post_feedforward_layernorm"));
+            }
+            return Formulas.Map(Formulas.Dense(Scaled(x, "model.norm"), Of("model.embed_tokens")), score => Formulas.Limit(score, finalLimit));
+        }
+        double[][] Scaled(double[][] rows, string name) => Formulas.RmsNorm(rows, Of(name), Epsilon, added: 1);
+    }
+
+    /// <summary>Phi-4 mini turns three quarters of each head, and texts beyond a limit turn all their positions in another way. A text that grows past it must be read again.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void Phi4MiniMatchesTheFormulas(bool isGguf) {
+        const int Groups = 2, Head = 8, Turned = 6, Border = 6;
+        double[] shorter = [1, 1.5, 2], longer = [1, 3, 9];
+        double growth = Math.Sqrt(1 + Math.Log(64.0 / Border) / Math.Log(Border));
+        Dictionary<string, object> config = WriteLlama("phi3", Groups, Head, isTied: true);
+        config["partial_rotary_factor"] = 0.75;
+        config["original_max_position_embeddings"] = Border;
+        config["rope_scaling"] = new { type = "longrope", short_factor = shorter, long_factor = longer };
+        double[][] whole = Scores(Text, longer), start = Scores(Text[..Border], shorter);
+        for (int layer = 0; layer < Layers; layer++) {
+            string own = $"model.layers.{layer}.";
+            tensors[own + "self_attn.qkv_proj.weight"] = Tensor.Cat(0, [.. new[] { "q", "k", "v" }.Select(part => Of($"{own}self_attn.{part}_proj"))]);
+            tensors[own + "mlp.gate_up_proj.weight"] = Tensor.Cat(0, Of(own + "mlp.gate_proj"), Of(own + "mlp.up_proj"));
+            foreach (string part in new[] { "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj" }) {
+                tensors.Remove($"{own}{part}.weight");
+            }
+        }
+        ggufOnly["rope_factors_short.weight"] = Tensor.FromArray([.. shorter.Select(value => (float) value)], 3);
+        ggufOnly["rope_factors_long.weight"] = Tensor.FromArray([.. longer.Select(value => (float) value)], 3);
+        Gpt network = (isGguf ? LoadGguf("phi3", config, ("attention.key_length", Head), ("rope.dimension_count", Turned), ("rope.scaling.original_context_length", Border), ("rope.scaling.attn_factor", (float) growth), ("attention.sliding_window", 0)) : Load(config)).Network;
+        Assert.Equal(Border, network.CacheBorder);
+        Tensor input = Check.Of([.. Text.Select(token => (float) token)], 1, Text.Length);
+        Close(whole, network.Forward(input));
+        Close(start, network.Forward(input.Slice(1, 0, Border)));
+        KvCache[] caches = NewCaches();
+        Close(start[..4], network.Forward(input.Slice(1, 0, 4), caches));
+        Close(start[4..], network.Forward(input.Slice(1, 4, Border), caches));
+        Assert.Contains("empty cache", Assert.Throws<InvalidOperationException>(() => network.Forward(input.Slice(1, Border, Text.Length), caches)).Message);
+        caches = NewCaches();
+        Close(whole[..7], network.Forward(input.Slice(1, 0, 7), caches));
+        Close(whole[7..], network.Forward(input.Slice(1, 7, Text.Length), caches));
+
+        // The generator reads the text again by itself, also if it starts at the limit or takes tokens back behind it.
+        foreach (int length in new[] { 1, 3, Border, 8 }) {
+            GenerationOptions options = new() { MaxTokens = 12, Temperature = 0 };
+            int[] tokens = Generator.Generate(network, Text[..length], new Random(1), options with { UseCache = false });
+            Assert.Equal(tokens, Generator.Generate(network, Text[..length], new Random(1), options));
+        }
+        ModelReader reader = new(network);
+        List<int> text = [.. Text];
+        Close(whole[^1..], Row(reader.Read(text, 1)));
+        text.RemoveRange(Border, text.Count - Border);
+        reader.Forget(text.Count - 1);
+        Close(start[^1..], Row(reader.Read(text, 1)));
+
+        KvCache[] NewCaches() => [.. Enumerable.Range(0, Layers).Select(_ => new KvCache())];
+        Tensor Row(float[][] rows) => Tensor.FromArray(rows[0], 1, 1, Words);
+        void Close(double[][] expected, Tensor found) => Check.Close([.. expected.SelectMany(row => row).Select(value => (float) value)], found, 2e-3);
+        double[][] Scores(int[] tokens, double[] divisors) {
+            double[][] x = Formulas.Rows(Of("model.embed_tokens"), tokens);
+            for (int layer = 0; layer < Layers; layer++) {
+                string own = $"model.layers.{layer}.";
+                x = Formulas.Add(x, Attention(Rms(x, own + "input_layernorm"), layer, Groups, turned: Turned, divisors: divisors, growth: growth));
+                x = Formulas.Add(x, FeedForward(Rms(x, own + "post_attention_layernorm"), layer, Formulas.Silu));
+            }
+            return Formulas.Dense(Rms(x, "model.norm"), Of("model.embed_tokens"));
+        }
+    }
+
+    /// <summary>In models with experts, a router picks a few feed-forward blocks for each token. OLMoE takes their shares as they are, and Qwen 3 brings them to 1.</summary>
+    [Theory]
+    [InlineData("olmoe", "olmoe"), InlineData("qwen3_moe", "qwen3moe")]
+    public void ModelsWithExpertsMatchTheFormulas(string type, string kind) {
+        const int Groups = 2, Head = 4, Count = 5, PerToken = 2, Small = 10;
+        bool isQwen = type is "qwen3_moe";
+        int hidden = isQwen ? Small : Hidden;
+        Dictionary<string, object> config = WriteLlama(type, Groups, Head, isTied: false);
+        config["num_experts"] = Count;
+        config["num_experts_per_tok"] = PerToken;
+        config["norm_topk_prob"] = isQwen;
+        if (isQwen) {
+            config["moe_intermediate_size"] = Small;
+            config["mlp_only_layers"] = Array.Empty<int>();
+            config["decoder_sparse_step"] = 1;
+        }
+        double[][] x = Formulas.Rows(Of("model.embed_tokens"), Text);
+        for (int layer = 0; layer < Layers; layer++) {
+            string start = $"model.layers.{layer}.", own = start + "mlp.";
+            Norm(start + "self_attn.q_norm", isQwen ? Head : Heads * Head);
+            Norm(start + "self_attn.k_norm", isQwen ? Head : Groups * Head);
+            foreach (string part in new[] { "gate", "up", "down" }) {
+                tensors.Remove($"{own}{part}_proj.weight");
+                for (int expert = 0; expert < Count; expert++) {
+                    Add($"{own}experts.{expert}.{part}_proj.weight", part is "down" ? [Size, hidden] : [hidden, Size]);
+                }
+            }
+            Add(own + "gate.weight", Count, Size);
+            x = Formulas.Add(x, Attention(Rms(x, start + "input_layernorm"), layer, Groups, norm: isQwen ? PerHead : Rms));
+            double[][] normed = Rms(x, start + "post_attention_layernorm"), scores = Formulas.Dense(normed, Of(own + "gate"));
+            double[][][] results = [.. Enumerable.Range(0, Count).Select(expert => FeedForward(normed, layer, Formulas.Silu, $"experts.{expert}."))];
+            x = Formulas.Add(x, [.. scores.Select((row, token) => {
+                double sum = row.Sum(Math.Exp);
+                (double Share, int Expert)[] chosen = [.. row.Select((score, expert) => (Math.Exp(score) / sum, expert)).OrderByDescending(entry => entry.Item1).Take(PerToken)];
+                double whole = isQwen ? chosen.Sum(entry => entry.Share) : 1;
+                return Enumerable.Range(0, Size).Select(i => chosen.Sum(entry => entry.Share / whole * results[entry.Expert][token][i])).ToArray();
+            })]);
+        }
+        double[][] expected = Formulas.Dense(Rms(x, "model.norm"), Of("lm_head"));
+        Compare(Load(config), expected);
+        List<(string, object)> settings = [("expert_count", Count), ("expert_used_count", PerToken)];
+        if (isQwen) {
+            settings.Add(("expert_feed_forward_length", Small));
+        }
+        Compare(LoadGguf(kind, config, [.. settings]), expected);
+
+        // The router decides which blocks run, so it stays exact.
+        Gpt packed = LanguageModel.Load(folder, NumberType.Int8).Network;
+        Assert.Equal(Layers, packed.NamedParameters().Count(entry => entry.Name.EndsWith("routerWeights") && entry.Value.IsTrainable));
+        Assert.All(packed.NamedParameters().Where(entry => entry.Name.Contains(".expert")), entry => Assert.False(entry.Value.IsTrainable));
+
+        foreach ((string setting, object value) in new (string, object)[] { ("mlp_only_layers", new[] { 1 }), ("decoder_sparse_step", 2), (isQwen ? "attention_bias" : "clip_qkv", isQwen ? true : 8.0) }) {
+            Assert.Contains(setting, Assert.Throws<NotSupportedException>(() => Load(new(config) { [setting] = value })).Message);
+        }
+        Assert.Contains("num_experts_per_tok", Assert.Throws<InvalidDataException>(() => Load(new(config) { ["num_experts_per_tok"] = Count + 1 })).Message);
+
+        double[][] PerHead(double[][] rows, string name) => [.. rows.Select(row => row.Chunk(Head).SelectMany(part => Rms([part], name)[0]).ToArray())];
+    }
+
+    /// <summary>OLMoE has the end token of OLMo 2 too, but uses another one.</summary>
+    [Fact]
+    public void KnowsTheEndTokenOfOlmoe() {
+        const string End = "|||IP_ADDRESS|||";
+        LanguageModel model = Load(new(WriteLlama("llama", 2, 4, isTied: true)) { ["eos_token_id"] = Words - 1 }, ["<|endoftext|>", End], "{{ bos_token }}{{ '<|user|>\n' }}");
+        int[] ids = model.Chat!.Encode([new(ChatTemplate.User, "hi"), new(ChatTemplate.Assistant, "yo"), new(ChatTemplate.User, "ok")]);
+        Assert.Equal([0, 5], ids.Index().Where(entry => entry.Item == Words - 1).Select(entry => entry.Index is 0 ? 0 : 5));
+        Assert.DoesNotContain(Words - 2, ids);
+        Assert.Equal(Words - 1, ids[0]);
+        Assert.Equal(End, model.Tokenizer.SpecialName(Words - 1));
+        Assert.Null(model.Tokenizer.SpecialName(0));
+        Assert.Null(model.Tokenizer.SpecialName(Words));
     }
 
     /// <summary>GPT-2 keeps its matrices the other way round, joins three of them in one, and learns its positions.</summary>
@@ -360,6 +545,7 @@ public sealed class DecoderFamilyTests : IDisposable {
     [InlineData("<bos>,<start_of_turn>,<end_of_turn>", null, "<bos>[<start_of_turn>]user\nbe nice\n\nhi[<end_of_turn>]\n[<start_of_turn>]model\nyo[<end_of_turn>]\n[<start_of_turn>]user\nok[<end_of_turn>]\n[<start_of_turn>]model\n")]
     [InlineData("<|system|>,<|user|>,<|assistant|>,<|end|>", null, "[<|system|>]be nice[<|end|>][<|user|>]hi[<|end|>][<|assistant|>]yo[<|end|>][<|user|>]ok[<|end|>][<|assistant|>]")]
     [InlineData("<|start_of_role|>,<|end_of_role|>,<|end_of_text|>", null, "[<|start_of_role|>]system[<|end_of_role|>]be nice[<|end_of_text|>]\n[<|start_of_role|>]user[<|end_of_role|>]hi[<|end_of_text|>]\n[<|start_of_role|>]assistant[<|end_of_role|>]yo[<|end_of_text|>]\n[<|start_of_role|>]user[<|end_of_role|>]ok[<|end_of_text|>]\n[<|start_of_role|>]assistant[<|end_of_role|>]")]
+    [InlineData("<s>,</s>,[INST],[/INST]", null, "[<s>][[INST]]hi[[/INST]]yo[</s>][[INST]]be nice\n\nok[[/INST]]")]
     [InlineData("<|endoftext|>,<|im_start|>,<|im_end|>", "{{ '<|user|>\n' }}", "[<|endoftext|>]<|system|>\nbe nice\n<|user|>\nhi\n<|assistant|>\nyo[<|endoftext|>]\n<|user|>\nok\n<|assistant|>\n")]
     [InlineData("<|endoftext|>,<|im_start|>,<|im_end|>", null, "[<|im_start|>]system\nbe nice[<|im_end|>]\n[<|im_start|>]user\nhi[<|im_end|>]\n[<|im_start|>]assistant\nyo[<|im_end|>]\n[<|im_start|>]user\nok[<|im_end|>]\n[<|im_start|>]assistant\n")]
     public void KnowsChatFormats(string special, string? template, string expected) {
@@ -371,6 +557,16 @@ public sealed class DecoderFamilyTests : IDisposable {
         Assert.Contains(model.Chat.EndId, model.StopTokens);
     }
 
+    /// <summary>Later models of Mistral have the same tokens, but write no space after them, or have others for instructions. Wrong marks would be worse than none.</summary>
+    [Fact]
+    public void KnowsOnlyTheEarlyFormatOfMistral() {
+        Dictionary<string, object> config = WriteLlama("mistral", 2, 4, isTied: true);
+        string[] names = ["<s>", "</s>", "[INST]", "[/INST]"];
+        Assert.NotNull(Load(config, names, "{{ '[INST] ' + message['content'] + '[/INST]' }}").Chat);
+        Assert.Null(Load(config, names, "{{ '[INST]' + message['content'] + '[/INST]' }}").Chat);
+        Assert.Null(Load(config, [.. names, "[SYSTEM_PROMPT]"], "{{ '[INST] ' + message['content'] + '[/INST]' }}").Chat);
+    }
+
     /// <summary>A text to continue starts with the token that the tokenizer file asks for.</summary>
     [Fact]
     public void ContinuesAfterStartToken() {
@@ -378,6 +574,5 @@ public sealed class DecoderFamilyTests : IDisposable {
             special_tokens = new Dictionary<string, object> { ["x"] = new { ids = new[] { Words - 1 } } } });
         GenerationOptions options = new() { MaxTokens = 12 };
         Assert.Equal(model.Tokenizer.Decode(Generator.Generate(model.Network, [Words - 1, .. model.Tokenizer.Encode("cat")], new Random(3), options)), string.Concat(model.Continue("cat", new Random(3), options)));
-        Assert.Contains("limited scores", Assert.Throws<NotSupportedException>(() => Load(new(WriteLlama("gemma3_text", 2, 4, true)) { ["final_logit_softcapping"] = 30.0, ["sliding_window"] = 3 })).Message);
     }
 }

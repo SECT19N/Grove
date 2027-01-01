@@ -20,14 +20,14 @@ public static class Initializers {
     /// <param name="low">Lowest value.</param>
     /// <param name="high">Highest value.</param>
     /// <returns>The starting weights.</returns>
-    public static Tensor Uniform(int[] shape, float low, float high) => low + (high - low) * Tensor.Rand(shape);
+    public static Tensor Uniform(int[] shape, float low, float high) => Compression.LeavesEmpty ? Tensor.Zeros(shape) : low + (high - low) * Tensor.Rand(shape);
 
     /// <summary>Normal random values.</summary>
     /// <param name="shape">Size of each dimension.</param>
     /// <param name="mean">Center of the distribution.</param>
     /// <param name="standardDeviation">Spread of the distribution.</param>
     /// <returns>The starting weights.</returns>
-    public static Tensor Normal(int[] shape, float mean, float standardDeviation) => mean + standardDeviation * Tensor.Randn(shape);
+    public static Tensor Normal(int[] shape, float mean, float standardDeviation) => Compression.LeavesEmpty ? Tensor.Zeros(shape) : mean + standardDeviation * Tensor.Randn(shape);
 
     /// <summary>Redraws until the value lands in [low, high].</summary>
     /// <param name="random">Random number source.</param>

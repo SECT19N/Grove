@@ -18,7 +18,10 @@ public sealed record StoredArray(string Type, int[] Shape, byte[] Bytes) {
 
     /// <summary>Converts the numbers to 32-bit floats.</summary>
     /// <returns>The tensor.</returns>
-    public Tensor ToTensor() => Tensor.FromArray(NumberFormat.ToFloats(Bytes, Type), Shape);
+    public Tensor ToTensor() {
+        float[] numbers = NumberFormat.ToFloats(Bytes, Type);
+        return Kernels.Count(Shape) == numbers.Length ? new Tensor(numbers, [.. Shape]) : throw new ArgumentException($"{numbers.Length} values do not fill shape [{string.Join(", ", Shape)}].");
+    }
 }
 
 /// <summary>Reads and writes safetensors files, the format most Python tools use for weights.</summary>
@@ -107,16 +110,44 @@ public static class Safetensors {
     /// <returns>Numbers by name, and the extra text.</returns>
     public static (Dictionary<string, StoredArray> Tensors, Dictionary<string, string> Metadata) LoadStored(string path) => Open(path, stored => stored);
 
-    static (Dictionary<string, T>, Dictionary<string, string>) Open<T>(string path, Func<StoredArray, T> convert, bool onlyMetadata = false) {
+    /// <summary>Lists the tensors of a file. The numbers of each one are only read when they are needed, so a large file is never in memory as a whole.</summary>
+    /// <remarks>Use it with <see cref="WeightMap"/> for files that are large compared with the memory. The file must stay where it is until then.</remarks>
+    /// <example><code source="Grove.Examples.Tests/FileExamples.cs" region="SafetensorsSources" /></example>
+    /// <param name="path">File to read.</param>
+    /// <returns>Tensors by name.</returns>
+    public static Dictionary<string, WeightSource> Sources(string path) {
+        return With(path, file => ReadHeader(file, false).Places.ToDictionary(entry => entry.Name, entry => new WeightSource(entry.Shape, () => With(path, own => ReadNumbers(own, entry).ToTensor()))));
+    }
+
+    static (Dictionary<string, T>, Dictionary<string, string>) Open<T>(string path, Func<StoredArray, T> convert, bool onlyMetadata = false) => With(path, file => {
+        (List<Place> places, Dictionary<string, string> metadata) = ReadHeader(file, onlyMetadata);
+        Dictionary<string, T> tensors = [];
+        foreach (Place place in places) {
+            tensors[place.Name] = convert(ReadNumbers(file, place));
+        }
+        return (tensors, metadata);
+    });
+
+    static T With<T>(string path, Func<FileStream, T> read) {
         using FileStream file = File.OpenRead(path);
         try {
-            return Read(file, convert, onlyMetadata);
+            return read(file);
         } catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or EndOfStreamException or OverflowException) {
             throw new InvalidDataException($"{path} is not a valid safetensors file: {error.Message}", error);
         }
     }
 
-    static (Dictionary<string, T>, Dictionary<string, string>) Read<T>(FileStream file, Func<StoredArray, T> convert, bool onlyMetadata) {
+    /// <summary>Where the numbers of a tensor lie.</summary>
+    readonly record struct Place(string Name, string Type, int[] Shape, long Start, long Length);
+
+    static StoredArray ReadNumbers(FileStream file, Place place) {
+        byte[] bytes = new byte[place.Length];
+        file.Position = place.Start;
+        file.ReadExactly(bytes);
+        return new StoredArray(place.Type, place.Shape, bytes);
+    }
+
+    static (List<Place> Places, Dictionary<string, string> Metadata) ReadHeader(FileStream file, bool onlyMetadata) {
         byte[] lengthBytes = new byte[8];
         file.ReadExactly(lengthBytes);
         long headerLength = BinaryPrimitives.ReadInt64LittleEndian(lengthBytes), dataStart = 8 + headerLength;
@@ -126,7 +157,7 @@ public static class Safetensors {
         byte[] header = new byte[headerLength];
         file.ReadExactly(header);
         using JsonDocument json = JsonDocument.Parse(Encoding.UTF8.GetString(header));
-        Dictionary<string, T> tensors = [];
+        List<Place> places = [];
         Dictionary<string, string> metadata = [];
         foreach (JsonProperty entry in json.RootElement.EnumerateObject()) {
             if (entry.Name is MetadataKey) {
@@ -146,12 +177,9 @@ public static class Safetensors {
             if (start < 0 || end > file.Length - dataStart || end - start != (long) count * NumberFormat.SizeOf(type)) {
                 throw new FormatException($"The position of '{entry.Name}' is wrong.");
             }
-            byte[] bytes = new byte[end - start];
-            file.Position = dataStart + start;
-            file.ReadExactly(bytes);
-            tensors[entry.Name] = convert(new StoredArray(type, shape, bytes));
+            places.Add(new Place(entry.Name, type, shape, dataStart + start, end - start));
         }
-        return (tensors, metadata);
+        return (places, metadata);
     }
 }
 

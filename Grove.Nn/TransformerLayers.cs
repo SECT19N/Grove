@@ -80,7 +80,24 @@ public sealed record LayerDetails {
 
     /// <summary>Whether the feed-forward block adds learned offsets, or null for the usual: yes without gates, and no with them. With gates, only the output gets one.</summary>
     public bool? FeedForwardBias { get; init; }
+
+    /// <summary>Bend the attention scores, so that none is further from 0 than this, as Gemma 2 does, or null.</summary>
+    public float? ScoreLimit { get; init; }
+
+    /// <summary>Turn only this many numbers at the start of each head by their position, as Phi-4 mini does, or null for all. Must be even.</summary>
+    public int? RotarySize { get; init; }
+
+    /// <summary>Put several feed-forward blocks in the layer, of which each token uses only a few, as OLMoE does, or null for a single one.</summary>
+    public LayerExperts? Experts { get; init; }
 }
+
+/// <summary>Several feed-forward blocks in one layer. See <see cref="MixtureOfExperts"/>.</summary>
+/// <remarks>Use it to give a language model more weights without more work per token.</remarks>
+/// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="LayerExperts" /></example>
+/// <param name="Count">Number of blocks.</param>
+/// <param name="PerToken">How many of them each token uses.</param>
+/// <param name="SharesAddToOne">Divide the shares of the chosen blocks by their sum.</param>
+public sealed record LayerExperts(int Count, int PerToken, bool SharesAddToOne = true);
 
 /// <summary>Attention with several heads over [batch, time, features]. With one input it attends to itself.</summary>
 /// <remarks>Use it in blocks of your own. For a complete block with norm and dense layers, use <see cref="TransformerEncoderLayer"/>. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
@@ -111,6 +128,8 @@ public sealed class MultiHeadAttention : Module {
     private readonly int? window;
     private readonly float? scoreScale;
     private readonly bool jointQueryNorms;
+    private readonly float? scoreLimit;
+    private readonly int? rotarySize;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each input vector. Must divide by the number of heads.</param>
@@ -127,14 +146,19 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="window">How many positions each one sees on each side, including itself, or null for all. Only for self-attention.</param>
     /// <param name="scoreScale">Number to multiply the scores with, or null for 1 / sqrt(head size).</param>
     /// <param name="jointQueryNorms">With queryNormEpsilon, norm all heads together instead of each one, as OLMo 2 does.</param>
+    /// <param name="scoreLimit">Bend the scores, so that none is further from 0 than this, as Gemma 2 does, or null.</param>
+    /// <param name="rotarySize">With rotary, turn only this many numbers at the start of each head, or null for all.</param>
     public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000,
-                              RotaryScaling? rotaryScaling = null, int? headSize = null, float? queryNormEpsilon = null, int? window = null, float? scoreScale = null, bool jointQueryNorms = false) {
+                              RotaryScaling? rotaryScaling = null, int? headSize = null, float? queryNormEpsilon = null, int? window = null, float? scoreScale = null, bool jointQueryNorms = false,
+                              float? scoreLimit = null, int? rotarySize = null) {
         if (window is < 1) {
             throw new ArgumentOutOfRangeException(nameof(window), "A position must at least see itself.");
         }
         this.window = window;
         this.scoreScale = scoreScale;
         this.jointQueryNorms = jointQueryNorms;
+        this.scoreLimit = scoreLimit;
+        this.rotarySize = rotarySize;
         this.rotaryScaling = rotaryScaling;
         this.headSize = headSize;
         this.queryNormEpsilon = queryNormEpsilon;
@@ -151,6 +175,9 @@ public sealed class MultiHeadAttention : Module {
         }
         if (rotary && HeadSize % 2 is not 0) {
             throw new ArgumentException("Rotary positions need an even head size.", nameof(rotary));
+        }
+        if (rotarySize is int turned && (turned < 2 || turned > HeadSize || turned % 2 is not 0)) {
+            throw new ArgumentOutOfRangeException(nameof(rotarySize), $"The turned part of a head must be even and at most {HeadSize}, not {turned}.");
         }
         if (queryNormEpsilon is float epsilon) {
             queryNorm = AddChild(new RmsNorm(epsilon), "queryNorm");
@@ -211,8 +238,11 @@ public sealed class MultiHeadAttention : Module {
         contextCache?.Stored = (keys, values);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
-            queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling);
-            keys = Positions.Rope(keys, rotaryBase, past, rotaryScaling);
+            if (past > 0 && past <= rotaryScaling?.Border && past + time > rotaryScaling.Border) {
+                throw new InvalidOperationException($"From {rotaryScaling.Border + 1} tokens on, this model turns all positions in another way, so the {past} in the cache no longer fit. Start again with an empty cache and the whole text.");
+            }
+            queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling, rotarySize);
+            keys = Positions.Rope(keys, rotaryBase, past, rotaryScaling, rotarySize);
         }
         if (cache is not null) {
             (keys, values) = cache.Append(keys, values);
@@ -233,7 +263,7 @@ public sealed class MultiHeadAttention : Module {
             Tensor compared = Attention.DistanceScores(queries, keys, Split(Project(queryWeights, queryBias, vectors), heads, queryNorm), Split(Project(keyWeights!, keyBias, vectors), heads, keyNorm), distances.Groups) * scale.Value;
             mask = mask is null ? compared : mask + compared;
         }
-        Tensor shares = Attention.Weights(queries, keys, mask, scale);
+        Tensor shares = Attention.Weights(queries, keys, mask, scale, scoreLimit);
         weightWatchers?.Invoke(shares);
         Tensor attended = shares.MatMul(values);
         return Project(outputWeights!, outputBias, Attention.JoinHeads(attended));
@@ -399,8 +429,8 @@ public sealed class TransformerEncoderLayer : Module {
         placement = normsLast ? NormPlacement.AfterSum : details.Placement;
         outputFactor = details.OutputFactor;
         attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms ? epsilon ?? 1e-6f : null,
-                                                    details.Window, details.AttentionScale, details.JointQueryNorms), "attention");
-        feedForward = AddChild<Module>(gated ? new SwiGlu(features, hiddenSize, activation, details.FeedForwardBias ?? false) : new FeedForward(features, hiddenSize, activation, details.FeedForwardBias ?? true), "feedForward");
+                                                    details.Window, details.AttentionScale, details.JointQueryNorms, details.ScoreLimit, details.RotarySize), "attention");
+        feedForward = AddChild(details.Experts is LayerExperts experts ? new MixtureOfExperts(experts.Count, experts.PerToken, CreateFeedForward, experts.SharesAddToOne) : CreateFeedForward(), "feedForward");
         attentionNorm = details.SkipAttentionNorm ? null : AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");
         if (placement is NormPlacement.Around) {
@@ -410,6 +440,7 @@ public sealed class TransformerEncoderLayer : Module {
         this.dropout = AddChild(new Dropout(dropout), "dropout");
 
         Module CreateNorm() => TransformerNorms.Create(details.Norm, gated, epsilon);
+        Module CreateFeedForward() => gated ? new SwiGlu(features, hiddenSize, activation, details.FeedForwardBias ?? false) : new FeedForward(features, hiddenSize, activation, details.FeedForwardBias ?? true);
     }
 
     /// <inheritdoc/>

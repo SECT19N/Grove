@@ -97,22 +97,28 @@ public sealed class Maxout : Module {
     }
 }
 
-/// <summary>Sends each token to the few experts that a learned router picks. Works on [..., features].</summary>
-/// <remarks>Use it to give a large model more weights without more work per token. Small models gain nothing. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+/// <summary>Sends each token to the few experts that a learned router picks. Works on [..., features]. Only the chosen experts run, and only on their tokens.</summary>
+/// <remarks>Use it to give a large model more weights without more work per token. Small models gain nothing. An expert that no token chose has no gradient after a step. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/NetworkExamples.cs" region="MixtureOfExperts" /></example>
 public sealed class MixtureOfExperts : Module {
     private readonly Module[] experts;
     private readonly int topCount;
+    private readonly bool sharesAddToOne;
     private Parameter? routerWeights;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="expertCount">Number of experts.</param>
     /// <param name="topCount">Experts used per token.</param>
-    /// <param name="createExpert">Builds one expert. Its output must have the size of its input.</param>
-    public MixtureOfExperts(int expertCount, int topCount, Func<Module> createExpert) {
+    /// <param name="createExpert">Builds one expert. Its output must have the size of its input, and it must work on every token alone.</param>
+    /// <param name="sharesAddToOne">Divide the shares of the chosen experts by their sum. Some published models, such as OLMoE, leave them as they are.</param>
+    public MixtureOfExperts(int expertCount, int topCount, Func<Module> createExpert, bool sharesAddToOne = true) {
+        if (topCount < 1 || topCount > expertCount) {
+            throw new ArgumentOutOfRangeException(nameof(topCount), $"A token can go to 1 to {expertCount} experts, not to {topCount}.");
+        }
         this.topCount = topCount;
+        this.sharesAddToOne = sharesAddToOne;
         experts = [.. Enumerable.Range(0, expertCount).Select(i => AddChild(createExpert(), $"expert{i}"))];
-        Remember(new { expertCount, topCount, createExpert = experts });
+        Remember(new { expertCount, topCount, createExpert = experts, sharesAddToOne });
     }
 
     /// <summary>Penalty for using the experts unevenly, from the last run. Add it to the training loss.</summary>
@@ -121,9 +127,16 @@ public sealed class MixtureOfExperts : Module {
     /// <inheritdoc/>
     protected override Tensor Run(Tensor input) {
         int features = input.Size(-1);
-        routerWeights ??= AddParameter("routerWeights", Initializers.XavierUniform([features, experts.Length]), outputsLast: true);
+        Tensor tokens = input.Reshape(-1, features);
+        if (routerWeights is null) {
+            routerWeights = AddParameter("routerWeights", Initializers.XavierUniform([features, experts.Length]), outputsLast: true);
+            // Also those experts need weights that no token chooses this time.
+            BuildWith(() => Array.ForEach(experts, expert => expert.Forward(tokens.Slice(0, 0, 1))));
+        }
         Func<Tensor, Tensor>[] functions = Array.ConvertAll(experts, expert => (Func<Tensor, Tensor>) expert.Forward);
-        (Tensor output, AuxiliaryLoss) = Experts.MoE(input.Reshape(-1, features), routerWeights.Value, functions, topCount);
+        // A network that is stored as a list of steps must do the same ones for every input, so there all experts run.
+        (Tensor output, AuxiliaryLoss) = OperationTrace.IsOn ? Experts.MoE(tokens, routerWeights.Value, functions, topCount, sharesAddToOne: sharesAddToOne)
+                                                            : Experts.SparseMoE(tokens, routerWeights.Value, functions, topCount, sharesAddToOne: sharesAddToOne);
         return output.Reshape(input.Shape);
     }
 }

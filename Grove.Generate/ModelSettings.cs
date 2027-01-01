@@ -17,6 +17,9 @@ internal sealed class ModelSettings(JsonElement root, string source) {
     /// <summary>Whether a setting is there and not null.</summary>
     public bool Has(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is not JsonValueKind.Null;
 
+    /// <summary>Whether a setting is there and null, which often stands for "not used", while a missing one has its usual value.</summary>
+    public bool IsNull(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Null;
+
     /// <summary>Whether a setting is there and true.</summary>
     public bool IsTrue(string setting) => root.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.True;
 
@@ -38,6 +41,11 @@ internal sealed class ModelSettings(JsonElement root, string source) {
     /// <summary>A number inside a group of settings, or null.</summary>
     public static float? Real(JsonElement parent, string setting)
         => parent.ValueKind is JsonValueKind.Object && parent.TryGetProperty(setting, out JsonElement value) && value.ValueKind is JsonValueKind.Number ? value.GetSingle() : null;
+
+    /// <summary>A list of numbers above 0 inside a group of settings, or null.</summary>
+    public static float[]? Reals(JsonElement parent, string setting)
+        => parent.ValueKind is JsonValueKind.Object && parent.TryGetProperty(setting, out JsonElement list) && list.ValueKind is JsonValueKind.Array && list.EnumerateArray().All(value => value.ValueKind is JsonValueKind.Number && value.GetSingle() > 0)
+            ? [.. list.EnumerateArray().Select(value => value.GetSingle())] : null;
 
     /// <summary>A group of settings or a list, or an undefined element.</summary>
     public JsonElement Part(string setting) => Has(setting) ? root.GetProperty(setting) : default;

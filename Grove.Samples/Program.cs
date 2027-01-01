@@ -13,6 +13,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["speech"] = ("[epochs] [speaker] reads spoken numbers as text (downloads 16 MB once)", AudioSamples.RunSpeech),
     ["chat"] = ("[folder or GGUF file] [number type] [question] talks to a small language model (downloads 271 MB once)", ChatSamples.RunChat),
     ["chat-finetune"] = ("[epochs] [number type] teaches the language model new facts with LoRA (downloads 271 MB once)", ChatSamples.RunFinetune),
+    ["compare"] = ("<folder or GGUF file> <reference file> [number type] checks a published model against the numbers of another program", CompareSample.Run),
     ["similar"] = ("[question] [text file] [sort]   finds sentences by their meaning, and sorts them again with \"sort\" (downloads 91 MB once for each)", SimilarSample.Run),
     ["transcribe"] = ("<file> [language]   writes down the speech in a WAV, FLAC or MP3 file (downloads 151 MB once)", TranscribeSample.Run),
     ["recognize"] = ("[network|all] <image> ... names what is in photos (downloads 15 to 102 MB once)", PretrainedSamples.Recognize),

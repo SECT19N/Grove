@@ -202,6 +202,16 @@ public class ModelExamples : Example {
     }
 
     [Fact]
+    public void WithExperts() {
+        #region LayerExperts
+        // Every layer has 8 feed-forward blocks, and each token uses 2 of them.
+        Gpt model = new(vocabularySize: 100, new TransformerOptions { Features = 32, Layers = 2, HiddenSize = 48, Details = new LayerDetails { Experts = new LayerExperts(Count: 8, PerToken: 2) } }, modern: true);
+        Tensor scores = model.Forward(Tensor.FromArray([5, 17, 42], 1, 3));  // [1, 3, 100]
+        #endregion
+        Assert.Equal([1, 3, 100], scores.Shape);
+    }
+
+    [Fact]
     public void Writer() {
         #region Gpt
         Gpt model = new(vocabularySize: 100, new TransformerOptions { Features = 64, Heads = 4, Layers = 2, MaxLength = 32 }, modern: true);
