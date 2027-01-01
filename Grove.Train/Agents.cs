@@ -69,13 +69,16 @@ public sealed record PpoOptions {
     /// <summary>Reward for staying undecided. Raise it if the agent settles too early.</summary>
     public float EntropyWeight { get; init; }
 
+    /// <summary>Every reward is multiplied by this while learning. The network that judges the states learns badly if the sums are far from 1, so try 0.1 if an episode brings hundreds.</summary>
+    public float RewardScale { get; init; } = 1;
+
     /// <summary>Start value for all random numbers except those of the weights.</summary>
     public int Seed { get; init; }
 }
 
 /// <summary>Remembers steps and hands out random ones. Neighboring steps are so similar that learning from them in order would not work.</summary>
 public sealed class ReplayBuffer {
-    private readonly List<(float[] State, int Action, float Reward, float[] Next, bool IsOver)> steps = [];
+    private readonly List<(float[] State, float[] Action, float Reward, float[] Next, bool IsOver)> steps = [];
     private readonly int capacity;
     private int oldest;
 
@@ -89,13 +92,21 @@ public sealed class ReplayBuffer {
     /// <summary>Number of remembered steps.</summary>
     public int Count => steps.Count;
 
-    /// <summary>Remembers a step.</summary>
+    /// <summary>Remembers a step with one of several actions.</summary>
     /// <param name="state">State before the action.</param>
     /// <param name="action">What was done.</param>
     /// <param name="reward">Reward for it.</param>
     /// <param name="next">State after the action.</param>
     /// <param name="isOver">The task ended with this step.</param>
-    public void Add(float[] state, int action, float reward, float[] next, bool isOver) {
+    public void Add(float[] state, int action, float reward, float[] next, bool isOver) => Add(state, [action], reward, next, isOver);
+
+    /// <summary>Remembers a step whose action is made of numbers.</summary>
+    /// <param name="state">State before the action.</param>
+    /// <param name="action">What was done. All actions in one memory have the same size.</param>
+    /// <param name="reward">Reward for it.</param>
+    /// <param name="next">State after the action.</param>
+    /// <param name="isOver">The task ended with this step.</param>
+    public void Add(float[] state, float[] action, float reward, float[] next, bool isOver) {
         if (steps.Count < capacity) {
             steps.Add((state, action, reward, next, isOver));
         } else {
@@ -107,19 +118,20 @@ public sealed class ReplayBuffer {
     /// <summary>Picks random steps. One can appear twice.</summary>
     /// <param name="count">Number of steps.</param>
     /// <param name="random">Random number source.</param>
-    /// <returns>States and next states [count, size], and actions, rewards and ends (1 or 0) [count].</returns>
+    /// <returns>States and next states [count, size], actions [count], or [count, size] if they have several numbers, and rewards and ends (1 or 0) [count].</returns>
     public (Tensor States, Tensor Actions, Tensor Rewards, Tensor Next, Tensor IsOver) Sample(int count, Random random) {
         if (steps.Count is 0) {
             throw new InvalidOperationException("Nothing is remembered yet.");
         }
-        (float[] State, int Action, float Reward, float[] Next, bool IsOver)[] chosen = [.. Enumerable.Range(0, count).Select(_ => steps[random.Next(steps.Count)])];
-        return (Agent.Rows(chosen.Select(step => step.State)), Tensor.FromArray(Array.ConvertAll(chosen, step => (float) step.Action), count), Tensor.FromArray(Array.ConvertAll(chosen, step => step.Reward), count),
-                Agent.Rows(chosen.Select(step => step.Next)), Tensor.FromArray(Array.ConvertAll(chosen, step => step.IsOver ? 1f : 0), count));
+        (float[] State, float[] Action, float Reward, float[] Next, bool IsOver)[] chosen = [.. Enumerable.Range(0, count).Select(_ => steps[random.Next(steps.Count)])];
+        Tensor actions = Playing.Rows(chosen.Select(step => step.Action));
+        return (Playing.Rows(chosen.Select(step => step.State)), actions.Size(1) is 1 ? actions.Squeeze(1) : actions, Tensor.FromArray(Array.ConvertAll(chosen, step => step.Reward), count),
+                Playing.Rows(chosen.Select(step => step.Next)), Tensor.FromArray(Array.ConvertAll(chosen, step => step.IsOver ? 1f : 0), count));
     }
 }
 
 /// <summary>A network that has learned to act.</summary>
-/// <remarks>Use it if there are no right answers to learn from, only a reward. Start with <c>TrainPpo</c>. If you have examples of right answers, normal training is far easier. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</remarks>
+/// <remarks>Use it if there are no right answers to learn from, only a reward. Start with <c>TrainPpo</c>. If an action is an amount, such as how far to steer, use <see cref="ContinuousAgent"/>. If you have examples of right answers, normal training is far easier. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="Agent" /></example>
 /// <param name="Network">Turns states [batch, size] into one score per action [batch, actions]. The action with the highest score is the best.</param>
 /// <param name="EpisodeRewards">Sum of the rewards of each finished episode during the training, in order. With random actions in between, so <see cref="Evaluate"/> gives better values.</param>
@@ -129,7 +141,7 @@ public sealed record Agent(Module Network, IReadOnlyList<double> EpisodeRewards)
     /// <returns>Number of the action.</returns>
     public int Act(float[] state) {
         using IDisposable pause = Autograd.NoGrad();
-        return Best(Network.Forward(Rows([state])).ToArray());
+        return Best(Network.Forward(Playing.Rows([state])).ToArray());
     }
 
     /// <summary>Plays without learning.</summary>
@@ -137,19 +149,7 @@ public sealed record Agent(Module Network, IReadOnlyList<double> EpisodeRewards)
     /// <param name="episodes">Number of episodes.</param>
     /// <param name="random">Random number source for the starts.</param>
     /// <returns>Mean sum of the rewards per episode.</returns>
-    public double Evaluate(IEnvironment environment, int episodes, Random random) {
-        double total = 0;
-        for (int episode = 0; episode < episodes; episode++) {
-            float[] state = environment.Reset(random);
-            StepResult result;
-            do {
-                result = environment.Step(Act(state));
-                state = result.State;
-                total += result.Reward;
-            } while (!result.IsOver && !result.IsCut);
-        }
-        return total / episodes;
-    }
+    public double Evaluate(IEnvironment environment, int episodes, Random random) => Playing.Evaluate(environment.Reset, state => environment.Step(Act(state)), episodes, random);
 
     /// <summary>Learns how much reward each action brings in the long run (deep Q-learning, with two networks against too high hopes). It needs few steps, but the results vary a lot between runs.</summary>
     /// <param name="environment">The task.</param>
@@ -160,7 +160,7 @@ public sealed record Agent(Module Network, IReadOnlyList<double> EpisodeRewards)
         options ??= new DqnOptions();
         Random random = new(options.Seed);
         float[] state = environment.Reset(random);
-        Module network = Build(createNetwork, environment, environment.ActionCount), slow = Build(createNetwork, environment, environment.ActionCount);
+        Module network = Playing.Build(createNetwork, environment.StateSize, environment.ActionCount), slow = Playing.Build(createNetwork, environment.StateSize, environment.ActionCount);
         Parameter[] weights = [.. network.Parameters()], slowWeights = [.. slow.Parameters()];
         if (weights.Intersect(slowWeights).Any()) {
             throw new ArgumentException("Each call must make a new network.", nameof(createNetwork));
@@ -214,92 +214,18 @@ public sealed record Agent(Module Network, IReadOnlyList<double> EpisodeRewards)
     /// <param name="options">Settings, or null for the usual ones.</param>
     /// <returns>The trained agent.</returns>
     public static Agent TrainPpo(Func<IEnvironment> createEnvironment, Func<int, Module> createNetwork, PpoOptions? options = null) {
-        options ??= new PpoOptions();
-        Random random = new(options.Seed);
-        int count = options.Environments, length = options.StepsPerRound, total = count * length, rounds = Math.Max(1, options.Steps / total);
-        IEnvironment[] environments = [.. Enumerable.Range(0, count).Select(_ => createEnvironment())];
-        float[][] states = Array.ConvertAll(environments, environment => environment.Reset(random));
-        int actionCount = environments[0].ActionCount;
-        Module policy = Build(() => createNetwork(actionCount), environments[0], actionCount), critic = Build(() => createNetwork(1), environments[0], 1);
-        Parameter[] weights = [.. policy.Parameters(), .. critic.Parameters()];
-        Adam optimizer = new(options.LearningRate);
-        List<double> episodes = [];
-        double[] running = new double[count];
-        for (int round = 0; round < rounds; round++) {
-            optimizer.LearningRate = options.LearningRate * (1 - (float) round / rounds);
-            // Everything is stored one environment after another, so each one has its steps in a row.
-            float[][] seen = new float[total][], after = new float[total][];
-            float[] actions = new float[total], rewards = new float[total], logChances = new float[total];
-            bool[] isOver = new bool[total], isLast = new bool[total];
-            using (Autograd.NoGrad()) {
-                for (int time = 0; time < length; time++) {
-                    float[] scores = Activations.LogSoftmax(policy.Forward(Rows(states))).ToArray();
-                    for (int i = 0; i < count; i++) {
-                        int place = i * length + time, action = 0;
-                        double draw = random.NextDouble();
-                        while (action < actionCount - 1 && (draw -= Math.Exp(scores[i * actionCount + action])) >= 0) {
-                            action++;
-                        }
-                        StepResult result = environments[i].Step(action);
-                        (seen[place], after[place], actions[place], rewards[place], logChances[place]) = (states[i], result.State, action, result.Reward, scores[i * actionCount + action]);
-                        (isOver[place], isLast[place]) = (result.IsOver, result.IsOver || result.IsCut || time == length - 1);
-                        running[i] += result.Reward;
-                        states[i] = result.State;
-                        if (result.IsOver || result.IsCut) {
-                            episodes.Add(running[i]);
-                            (running[i], states[i]) = (0, environments[i].Reset(random));
-                        }
-                    }
-                }
-            }
-            Learn(Rows(seen), Rows(after), actions, rewards, logChances, isOver, isLast);
-        }
+        IEnvironment first = createEnvironment();
+        bool isFirst = true;
+        (Module policy, List<double> episodes) = Ppo.Train(() => {
+            IEnvironment environment = isFirst ? first : createEnvironment();
+            isFirst = false;
+            return new Playing(environment.Reset, action => environment.Step((int) action[0]));
+        }, first.StateSize, new ChosenAction(first.ActionCount), createNetwork, options ?? new PpoOptions());
         return new Agent(policy, episodes);
-
-        void Learn(Tensor seen, Tensor after, float[] actions, float[] rewards, float[] logChances, bool[] isOver, bool[] isLast) {
-            float[] values, nextValues;
-            using (Autograd.NoGrad()) {
-                (values, nextValues) = (critic.Forward(seen).ToArray(), critic.Forward(after).ToArray());
-            }
-            float[] advantages = ReinforcementLearning.Gae(rewards, values, nextValues, isOver, isLast, options.Discount, options.Smoothing);
-            Tensor gains = Tensor.FromArray(advantages, total), returns = gains + Tensor.FromArray(values, total), chosen = Tensor.FromArray(actions, total), before = Tensor.FromArray(logChances, total);
-            int[] order = [.. Enumerable.Range(0, total)];
-            for (int epoch = 0; epoch < options.Epochs; epoch++) {
-                random.Shuffle(order);
-                foreach (int[] rows in order.Chunk(options.BatchSize)) {
-                    Tensor batch = Tensor.FromArray(Array.ConvertAll(rows, row => (float) row), rows.Length), inputs = seen.IndexSelect(0, batch), gain = gains.IndexSelect(0, batch);
-                    if (rows.Length > 1) {
-                        gain = (gain - gain.Mean()) / (MathOps.Std(gain, 0, unbiased: false) + 1e-8f);
-                    }
-                    Tensor scores = Activations.LogSoftmax(policy.Forward(inputs));
-                    Tensor loss = ReinforcementLearning.PpoLoss(Pick(scores, chosen.IndexSelect(0, batch)), before.IndexSelect(0, batch), gain, options.ClipRange)
-                                  + 0.5f * Losses.Mse(critic.Forward(inputs).Squeeze(1), returns.IndexSelect(0, batch)) + options.EntropyWeight * (scores.Exp() * scores).Sum(1).Mean();
-                    policy.ZeroGrad();
-                    critic.ZeroGrad();
-                    loss.Backward();
-                    Gradients.ClipGradNorm(weights, 0.5f);
-                    optimizer.Step(weights);
-                }
-            }
-        }
-    }
-
-    /// <summary>Puts states below each other.</summary>
-    internal static Tensor Rows(IEnumerable<float[]> states) {
-        float[][] rows = [.. states];
-        return Tensor.FromArray([.. rows.SelectMany(row => row)], rows.Length, rows[0].Length);
-    }
-
-    private static Module Build(Func<Module> create, IEnvironment environment, int outputs) {
-        Module network = create();
-        network.Build(Tensor.Zeros(1, environment.StateSize));
-        using IDisposable pause = Autograd.NoGrad();
-        int[] shape = network.Forward(Tensor.Zeros(1, environment.StateSize)).Shape;
-        return shape is [1, int width] && width == outputs ? network : throw new ArgumentException($"The network must give [batch, {outputs}], but gives [{string.Join(", ", shape)}] for one state.", nameof(create));
     }
 
     /// <summary>One value per row, from the column that is named for it.</summary>
-    private static Tensor Pick(Tensor table, Tensor columns) => table.Gather(1, columns.Unsqueeze(1)).Squeeze(1);
+    internal static Tensor Pick(Tensor table, Tensor columns) => table.Gather(1, columns.Unsqueeze(1)).Squeeze(1);
 
     private static int Best(float[] scores) => Array.IndexOf(scores, scores.Max());
 }
