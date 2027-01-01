@@ -73,13 +73,18 @@ internal static class Formulas {
     /// <param name="rotaryBase">Base of the rotary positions, or null for none. The two halves of a head are the real and the imaginary parts.</param>
     /// <param name="scale">Number to multiply the scores with, or null for 1 / sqrt(head size).</param>
     /// <param name="stretch">How much slower the rotary positions turn.</param>
-    public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null, double stretch = 1) {
-        int size = queries[0].Length / heads, half = size / 2;
+    /// <param name="limit">Largest score, or null for none.</param>
+    /// <param name="turned">How many numbers of each head are turned, or null for all.</param>
+    /// <param name="divisors">How much slower each pair turns, or null.</param>
+    /// <param name="growth">Factor for the turned numbers.</param>
+    public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null, double stretch = 1,
+                                    double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1) {
+        int size = queries[0].Length / heads, part = turned ?? size, half = part / 2;
         double[][] joined = [.. queries.Select(_ => new double[heads * size])];
         for (int head = 0; head < heads; head++) {
             int shared = head * groups / heads;
             for (int query = 0; query < queries.Length; query++) {
-                double[] weights = [.. keys.Select((_, key) => sees(head, query, key) is double extra ? Math.Exp(Score(head, shared, query, key) * (scale ?? 1 / Math.Sqrt(size)) + extra) : 0)];
+                double[] weights = [.. keys.Select((_, key) => sees(head, query, key) is double extra ? Math.Exp(Limit(Score(head, shared, query, key) * (scale ?? 1 / Math.Sqrt(size)), limit) + extra) : 0)];
                 for (int i = 0; i < size; i++) {
                     joined[query][head * size + i] = weights.Select((weight, key) => weight * values[key][shared * size + i]).Sum() / weights.Sum();
                 }
@@ -87,8 +92,11 @@ internal static class Formulas {
         }
         return joined;
 
-        double Score(int head, int shared, int query, int key) => rotaryBase is null ? Enumerable.Range(0, size).Sum(i => queries[query][head * size + i] * keys[key][shared * size + i]) : Enumerable.Range(0, half).Sum(pair => (Turned(queries[query], head, pair, query) * Complex.Conjugate(Turned(keys[key], shared, pair, key))).Real);
+        double Score(int head, int shared, int query, int key) => rotaryBase is null ? Enumerable.Range(0, size).Sum(i => queries[query][head * size + i] * keys[key][shared * size + i]) : Enumerable.Range(0, half).Sum(pair => (Turned(queries[query], head, pair, query) * Complex.Conjugate(Turned(keys[key], shared, pair, key))).Real) * growth * growth
+            + Enumerable.Range(part, size - part).Sum(i => queries[query][head * size + i] * keys[key][shared * size + i]);
         Complex Turned(double[] row, int head, int pair, int time)
-            => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time / stretch * Math.Pow(own, -2.0 * pair / size) : 0);
+            => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time / stretch / (divisors?[pair] ?? 1) * Math.Pow(own, -2.0 * pair / part) : 0);
     }
+
+    public static double Limit(double score, double? limit) => limit is double most ? most * Math.Tanh(score / most) : score;
 }

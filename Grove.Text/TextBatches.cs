@@ -190,8 +190,7 @@ public sealed class ChatTemplate {
     /// <param name="startReply">Add the assistant's role token, so the model answers next.</param>
     /// <returns>Token ids.</returns>
     public int[] Encode(IEnumerable<ChatMessage> messages, bool startReply = true) {
-        IEnumerable<int> ids = AllParts(messages).SelectMany(part => part.Ids);
-        return startReply ? [.. ids, .. Opening(Assistant)] : [.. ids];
+        return [.. AllParts(messages, startReply).SelectMany(part => part.Ids)];
     }
 
     /// <summary>Makes a training sample in which only the assistant's words count.</summary>
@@ -211,7 +210,7 @@ public sealed class ChatTemplate {
         return new Sample(Tensor.FromArray([.. tokens[..^1]], tokens.Count - 1), Tensor.FromArray([.. targets[1..]], tokens.Count - 1));
     }
 
-    private IEnumerable<(int[] Ids, bool Learn)> AllParts(IEnumerable<ChatMessage> messages) {
+    private IEnumerable<(int[] Ids, bool Learn)> AllParts(IEnumerable<ChatMessage> messages, bool startReply = false) {
         ChatMessage[] all = [.. messages];
         if (format?.UsualSystem is string usual && all is not [{ Role: System }, ..]) {
             all = [new ChatMessage(System, usual), .. all];
@@ -226,8 +225,28 @@ public sealed class ChatTemplate {
             others[last] = others[last] with { Text = general.Text + "\n\n" + others[last].Text };
             all = others;
         }
-        IEnumerable<(int[], bool)> parts = all.SelectMany(Parts);
+        IEnumerable<(int[], bool)> parts = format is { Mark: RoleMark.Text, OnlyAnswersEnd: true } ? TextParts(all, startReply) : startReply ? all.SelectMany(Parts).Append((Opening(Assistant), false)) : all.SelectMany(Parts);
         return format?.Beginning is string beginning && all.Length > 0 ? parts.Prepend(([tokenizer.SpecialId(beginning)], false)) : parts;
+    }
+
+    /// <summary>With marks of plain text, all between two end tokens is a single text. A line break at the end of a message may join the mark after it, so they are encoded together.</summary>
+    private IEnumerable<(int[] Ids, bool Learn)> TextParts(ChatMessage[] messages, bool startReply) {
+        string open = "";
+        foreach (ChatMessage message in messages) {
+            if (message.Role is Assistant) {
+                yield return (tokenizer.Encode(open + Mark(Assistant)), false);
+                yield return ([.. tokenizer.Encode(message.Text), EndId], true);
+                open = format!.AfterEnd;
+            } else {
+                open += Mark(message.Role) + message.Text + format!.AfterEnd;
+            }
+        }
+        open += startReply ? Mark(Assistant) : "";
+        if (open.Length > 0) {
+            yield return (tokenizer.Encode(open), false);
+        }
+
+        string Mark(string role) => format!.BeforeRole + (role is Assistant ? format.AssistantName ?? role : role) + format.AfterRole + format.BeforeText;
     }
 
     private IEnumerable<(int[] Ids, bool Learn)> Parts(ChatMessage message) {

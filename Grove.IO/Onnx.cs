@@ -258,6 +258,16 @@ public static class Onnx {
                     return Node(operation.Name, [Input(0)], ("axes", new[] { numbers[0] }), ("keepdims", numbers[1]));
                 case "ArgMax" or "ArgMin":
                     return Node("Cast", [Node(operation.Name, [Input(0)], ("axis", numbers[0]), ("keepdims", numbers[1]))], ("to", 1));
+                case "SortOrder": {
+                    // ONNX sorts by taking the largest or smallest of all values. Its second result says where they were.
+                    int size = operation.Inputs[0].Size(numbers[0]);
+                    if (size != twin.Inputs[0].Size(numbers[0])) {
+                        throw new NotSupportedException("sorting along the number of samples is not supported.");
+                    }
+                    string sorted = Unique("sorted"), places = Unique("places");
+                    nodes.Add(NodeMessage("TopK", [Input(0), List(size)], sorted, [("axis", numbers[0]), ("largest", numbers[1])], places));
+                    return Node("Cast", [places], ("to", 1));
+                }
                 case "Reshape":
                     return Node("Reshape", [Input(0), Sizes(numbers, others)]);
                 case "Expand":
@@ -379,13 +389,17 @@ public static class Onnx {
             return output;
         }
 
-        static Message NodeMessage(string kind, string[] inputs, string output, ReadOnlySpan<(string Name, object Value)> settings) {
+        static Message NodeMessage(string kind, string[] inputs, string output, ReadOnlySpan<(string Name, object Value)> settings, string? secondOutput = null) {
             const int WholeNumber = 2, WholeNumbers = 7;
             Message node = new();
             foreach (string input in inputs) {
                 node.Add(1, input);
             }
-            node.Add(2, output).Add(3, output).Add(4, kind);
+            node.Add(2, output);
+            if (secondOutput is not null) {
+                node.Add(2, secondOutput);
+            }
+            node.Add(3, output).Add(4, kind);
             foreach ((string name, object value) in settings) {
                 Message setting = new Message().Add(1, name);
                 if (value is int[] several) {

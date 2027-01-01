@@ -49,6 +49,26 @@ Gpt small = new(vocabularySize: 1000, new TransformerOptions { Layers = 6, Disti
 - Avoid `BatchNorm` in a shared block, because it mixes the statistics of all uses. Other norms are fine.
 - `Repeat` is the opposite: it stacks copies that each have their own weights.
 
+## Experts
+
+`MixtureOfExperts` holds many small networks, and a learned router picks a few of them for each token. Only those run, so the layer can have many weights and still be fast:
+
+```csharp
+MixtureOfExperts layer = new(expertCount: 4, topCount: 2, () => new Sequential(new Dense(128), new Gelu(), new Dense(64)));
+Tensor? balance = layer.AuxiliaryLoss;       // after a run: add a little of it to the loss, or few experts do all the work
+```
+
+A whole language model can have them in every layer:
+
+```csharp
+TransformerOptions options = new() { Details = new LayerDetails { Experts = new LayerExperts(Count: 8, PerToken: 2) } };
+Gpt model = new(vocabularySize: 1000, options, modern: true);
+```
+
+- With the sizes of OLMoE (64 experts, 8 for each token), one layer with `Int8` weights took 83 ms for one token instead of 676 ms with all experts, on an i5-1135G7. With 64 tokens at once it is only 1.2 to 1.6 times as fast, because together they need nearly all experts.
+- An expert that no token chose has no gradient after a step, and optimizers leave it alone.
+- An ONNX file holds the same steps for every input, so there all experts run.
+
 ## Several inputs and outputs
 
 Derive the model from `MultiModule` if it sees, for example, a photo and a table row, or gives more than one answer:

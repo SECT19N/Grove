@@ -360,6 +360,51 @@ public class ExpertAndBlockTests {
         Check.Close(0.01, auxiliaryLoss.Item());
     }
 
+    /// <summary>Running only the chosen experts gives the same as running all of them, also for the gradients.</summary>
+    [Theory]
+    [InlineData(1, true), InlineData(2, true), InlineData(2, false), InlineData(5, false)]
+    public void ChosenExpertsAreEnough(int topCount, bool sharesAddToOne) {
+        const int Count = 5, Tokens = 12, Size = 4;
+        Tensor.Seed(5);
+        Tensor input = Tensor.Randn(Tokens, Size), router = Tensor.Randn(Size, Count), target = Tensor.Randn(Tokens, Size);
+        Tensor[] weights = [.. Enumerable.Range(0, Count).Select(_ => Tensor.Randn(Size, Size))];
+        int[] rows = new int[Count];
+        (Tensor[] all, _) = Run(Experts.MoE);
+        Assert.All(rows, count => Assert.Equal(Tokens, count));
+        (Tensor[] few, float[] chosen) = Run(Experts.SparseMoE);
+        Assert.Equal(Tokens * topCount, rows.Sum());
+        Assert.Equal(chosen, rows.Select(count => (float) count));
+        foreach ((Tensor expected, Tensor found) in all.Zip(few)) {
+            Check.Close(expected.ToArray(), found, 1e-5);
+        }
+
+        (Tensor[], float[]) Run(Func<Tensor, Tensor, Func<Tensor, Tensor>[], int, float, bool, (Tensor, Tensor)> mix) {
+            Array.Clear(rows);
+            Parameter[] leaves = [.. new[] { input, router }.Concat(weights).Select(value => new Parameter { Value = value })];
+            Func<Tensor, Tensor>[] experts = [.. Enumerable.Range(0, Count).Select(i => (Func<Tensor, Tensor>) (part => {
+                rows[i] += part.Size(0);
+                return part.MatMul(leaves[i + 2].Value).Tanh();
+            }))];
+            (Tensor output, Tensor loss) = mix(leaves[0].Value, leaves[1].Value, experts, topCount, 0.1f, sharesAddToOne);
+            ((output * target).Sum() + loss).Backward();
+            (_, Tensor picked) = input.MatMul(router).TopK(topCount, -1);
+            float[] counts = [.. Enumerable.Range(0, Count).Select(i => (float) picked.ToArray().Count(expert => (int) expert == i))];
+            return ([output, loss, .. leaves.Select(leaf => leaf.Grad ?? Tensor.Zeros(leaf.Value.Shape))], counts);
+        }
+    }
+
+    /// <summary>Experts that no token chose have weights from the first run on, and training goes on without a gradient for them.</summary>
+    [Fact]
+    public void IdleExpertsAreReadyAndLeftAlone() {
+        Tensor.Seed(6);
+        MixtureOfExperts layer = new(8, 1, () => new Dense(4));
+        Tensor output = layer.Forward(Tensor.Randn(1, 1, 4));
+        Assert.Equal(1 + 8 * 2, layer.Parameters().Count());
+        output.Sum().Backward();
+        Assert.Equal(7 * 2, layer.Parameters().Count(parameter => parameter.Grad is null));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MixtureOfExperts(4, 5, () => new Dense(4)));
+    }
+
     /// <summary>The input is added to the layer output.</summary>
     [Fact] public void Residual() => Check.Close([3], Blocks.Residual(Tensor.Ones(1), Twice));
 

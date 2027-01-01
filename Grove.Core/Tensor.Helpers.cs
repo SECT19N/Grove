@@ -253,7 +253,7 @@ public sealed partial class Tensor {
                 }
             }
         });
-        return new Tensor(order, shape);
+        return OperationTrace.Add("SortOrder", new Tensor(order, shape), this, dim, descending ? 1 : 0);
     }
 
     private (Tensor Values, Tensor Indices) Largest(int count, int dim) {

@@ -86,6 +86,7 @@ sealed class ModelReader {
     private readonly KvCache[]? caches;
     private int start;                      // tokens before this no longer fit in the model
     private int read;                       // tokens before this are in the caches
+    private bool isLong;                    // the caches belong to a text beyond the border of the model
 
     /// <summary>Creates the reader.</summary>
     /// <param name="model">Model to run.</param>
@@ -112,6 +113,11 @@ sealed class ModelReader {
             // Keep the newer half. Dropping one token at a time would mean starting over at every step.
             start = tokens.Count - Math.Max(count, model.MaxLength / 2);
             Forget(0);
+        }
+        if (caches is not null && model.CacheBorder is int border && tokens.Count - start > border != isLong) {
+            // All positions turn in another way from here on, so the earlier tokens must be read again.
+            Forget(0);
+            isLong = !isLong;
         }
         int first = caches is null ? start : Math.Max(read, start);
         float[] ids = [.. tokens.Skip(first).Select(token => (float) token)];

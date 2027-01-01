@@ -155,6 +155,16 @@ public class OptimizerTests {
 
 /// <summary>Tests for gradient processing.</summary>
 public class GradientTests {
+    /// <summary>A weight without a gradient, such as that of an expert that no token chose, is left alone.</summary>
+    [Fact]
+    public void SkipsWeightsWithoutGradient() {
+        Parameter used = Check.Param([0], [3], 1), idle = new() { Value = Tensor.Ones(1) };
+        Check.Close(3, Gradients.ClipGradNorm([idle, used], 1));
+        Gradients.ClipGradValue([idle, used], 0.5f);
+        Check.Close([0.5f], used.Grad);
+        Assert.Null(idle.Grad);
+    }
+
     /// <summary>Gradients are scaled to the largest norm.</summary>
     [Fact]
     public void ClipByNorm() {

@@ -54,10 +54,27 @@ public sealed class GgufFile : IDisposable {
     /// <summary>Reads one weight.</summary>
     /// <param name="name">Name in the file.</param>
     /// <returns>The weight as 32-bit floats.</returns>
-    public Tensor Load(string name) {
-        if (!tensors.TryGetValue(name, out GgufTensor? tensor)) {
-            throw new ArgumentException($"The file has no weight called '{name}'.", nameof(name));
+    public Tensor Load(string name) => Load(Find(name));
+
+    /// <summary>Reads one part of a weight that holds several of the same shape. Files of models with experts keep those of all experts together.</summary>
+    /// <param name="name">Name in the file.</param>
+    /// <param name="index">Place along the first dimension.</param>
+    /// <returns>The part as 32-bit floats, without the first dimension.</returns>
+    public Tensor LoadPart(string name, int index) {
+        GgufTensor whole = Find(name);
+        if (whole.Shape.Length < 2) {
+            throw new ArgumentException($"'{name}' has only one dimension, so it has no parts.", nameof(name));
         }
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, whole.Shape[0]);
+        // Packed numbers never reach over the end of a row, so each part has its own bytes.
+        long size = whole.Size / whole.Shape[0];
+        return Load(whole with { Shape = whole.Shape[1..], Start = whole.Start + index * size, Size = size });
+    }
+
+    private GgufTensor Find(string name) => tensors.TryGetValue(name, out GgufTensor? tensor) ? tensor : throw new ArgumentException($"The file has no weight called '{name}'.", nameof(name));
+
+    private Tensor Load(GgufTensor tensor) {
         Format format = Format.Of(tensor);
         byte[] bytes = new byte[tensor.Size];
         file.Position = tensor.Start;

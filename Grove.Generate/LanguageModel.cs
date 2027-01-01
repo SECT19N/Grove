@@ -11,7 +11,7 @@ namespace Grove.Generate;
 /// <summary>A published language model with its tokenizer, ready to write or to be trained further.</summary>
 /// <remarks>
 /// <para>Use it to chat or to write with a published model on your own computer. It also is the starting point for teaching one new facts with <c>Adapters</c>.</para>
-/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3, SmolLM2 and 3, Gemma 3 (text), Phi-3, OLMo 2, Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3 (also with experts), SmolLM2 and 3, Gemma 2 and 3 (text), Phi-3, Phi-4 mini, OLMo 2, OLMoE, Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModel" /></example>
 public sealed partial class LanguageModel {
@@ -74,14 +74,15 @@ public sealed partial class LanguageModel {
     }
 
     /// <summary>Weights are created only to be replaced. One token is enough for that. They are packed at once, and so are the real ones as they arrive.</summary>
-    static Gpt CreateNetwork(DecoderPlan plan, NumberType? type) => Compression.CreateEmpty(type, name => !name.EndsWith(".scale", StringComparison.Ordinal) && !name.EndsWith("Bias", StringComparison.Ordinal), () => {
+    static Gpt CreateNetwork(DecoderPlan plan, NumberType? type) => Compression.CreateEmpty(type, name => !name.EndsWith(".scale", StringComparison.Ordinal) && !name.EndsWith("Bias", StringComparison.Ordinal) && !name.EndsWith("routerWeights", StringComparison.Ordinal), () => {
         Gpt network = plan.CreateNetwork();
         network.Build(Tensor.Zeros(1, 1));
         return network;
     });
 
     static LanguageModel Create(Gpt network, JsonTokenizer tokenizer, string? template, IEnumerable<int> stops) {
-        ChatFormat? format = FindFormat(tokenizer, template);
+        stops = [.. stops];
+        ChatFormat? format = FindFormat(tokenizer, template, stops);
         ChatTemplate? chat = format is null ? null : new ChatTemplate(tokenizer, format);
         return new LanguageModel(network, tokenizer, chat, [.. stops.Concat(chat is null ? [] : [chat.EndId]).Distinct()]);
     }
@@ -158,7 +159,7 @@ public sealed partial class LanguageModel {
         return all;
     }
 
-    static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template) {
+    static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template, IEnumerable<int> stops) {
         // Later versions of Mistral have the same tokens, but write no space after them or have others for instructions.
         if (tokenizer.HasSpecial("[INST]") && tokenizer.HasSpecial("[/INST]")) {
             return (template is null || template.Contains("[INST] ")) && !tokenizer.HasSpecial("[SYSTEM_PROMPT]") ? ChatFormat.Mistral : null;
@@ -177,7 +178,10 @@ public sealed partial class LanguageModel {
         }
         // OLMo 2 also has the tokens of ChatML, but its template does not use them.
         if (template is not null && template.Contains("<|user|>") && !template.Contains("<|im_start|>")) {
-            return tokenizer.HasSpecial("<|endoftext|>") && !tokenizer.HasSpecial("<|user|>") ? ChatFormat.Olmo2 : null;
+            // OLMoE has the token of OLMo 2 as well, but ends its texts with another one, and starts them with it too.
+            string?[] ends = [.. stops.Select(tokenizer.SpecialName).Where(name => name is not null)];
+            string end = ends.Length is 0 || ends.Contains(ChatFormat.Olmo2.End) ? ChatFormat.Olmo2.End : ends[0]!;
+            return tokenizer.HasSpecial(end) && !tokenizer.HasSpecial("<|user|>") ? ChatFormat.Olmo2 with { Beginning = end, End = end } : null;
         }
         if (!tokenizer.HasSpecial("<|im_start|>") || !tokenizer.HasSpecial("<|im_end|>")) {
             return null;

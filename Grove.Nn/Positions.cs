@@ -11,15 +11,34 @@ public sealed record RotaryScaling(float Factor) {
     /// <summary>Rotations that turn more often than this many times in <see cref="OriginalLength"/> positions stay as they are. Between the two limits, the change grows step by step.</summary>
     public float HighFactor { get; init; } = 4;
 
-    /// <summary>Longest text that the model first learned from. Only used together with <see cref="LowFactor"/>.</summary>
+    /// <summary>Longest text that the model first learned from. Only used together with <see cref="LowFactor"/> or <see cref="LongDivisors"/>.</summary>
     public int OriginalLength { get; init; } = 8192;
 
+    /// <summary>How many times slower each pair turns in texts up to <see cref="OriginalLength"/>, as in Phi-4 mini (longrope). Together with <see cref="LongDivisors"/> this replaces <see cref="Factor"/>. Null leaves both out.</summary>
+    public IReadOnlyList<float>? ShortDivisors { get; init; }
+
+    /// <summary>How many times slower each pair turns in longer texts. All positions of a text use the same list, so nothing can be kept from the time when it was shorter.</summary>
+    public IReadOnlyList<float>? LongDivisors { get; init; }
+
+    /// <summary>Makes the turned queries and keys larger by this factor. Models with two lists were trained with one.</summary>
+    public float SizeFactor { get; init; } = 1;
+
+    /// <summary>Longest text for the first of two lists, or null if there is only one way to turn.</summary>
+    internal int? Border => LongDivisors is null ? null : OriginalLength;
+
     /// <summary>The factors for all rotations of a head.</summary>
-    /// <param name="headSize">Features per head.</param>
+    /// <param name="headSize">Features per head that are turned.</param>
     /// <param name="theta">Base of the rotation frequencies.</param>
+    /// <param name="length">Length of the whole text. It only matters with two lists.</param>
     /// <returns>One factor for each pair of features.</returns>
-    public float[] Factors(int headSize, float theta) {
+    public float[] Factors(int headSize, float theta, int length = 0) {
         float[] factors = new float[headSize / 2];
+        if ((length > OriginalLength ? LongDivisors : ShortDivisors) is IReadOnlyList<float> divisors) {
+            if (divisors.Count != factors.Length) {
+                throw new ArgumentException($"There are {divisors.Count} divisors for {factors.Length} pairs of features.", nameof(headSize));
+            }
+            return [.. divisors.Select(divisor => 1 / divisor)];
+        }
         for (int pair = 0; pair < factors.Length; pair++) {
             double turns = OriginalLength * Math.Pow(theta, -2.0 * pair / headSize) / (2 * Math.PI);
             double kept = LowFactor is float low ? Math.Clamp((turns - low) / (HighFactor - low), 0, 1) : 0;
@@ -58,12 +77,16 @@ public static class Positions {
     /// <param name="theta">Base of the rotation frequencies.</param>
     /// <param name="offset">Positions already in the KV cache.</param>
     /// <param name="scaling">Slows the rotations down for longer texts, or null.</param>
+    /// <param name="turned">Turn only this many features at the start of each head, as Phi-4 mini does, or null for all.</param>
     /// <returns>The rotated tensor.</returns>
-    public static Tensor Rope(Tensor input, float theta = 10000f, int offset = 0, RotaryScaling? scaling = null) {
+    public static Tensor Rope(Tensor input, float theta = 10000f, int offset = 0, RotaryScaling? scaling = null, int? turned = null) {
+        if (turned < input.Size(-1)) {
+            return Tensor.Cat(-1, Rope(input.Slice(-1, 0, turned.Value), theta, offset, scaling), input.Slice(-1, turned.Value, input.Size(-1)));
+        }
         int time = input.Size(-2), headSize = input.Size(-1), half = headSize / 2;
         Tensor inverseFrequency = (Tensor.Arange(half) * (-2f / headSize * MathF.Log(theta))).Exp();
         if (scaling is not null) {
-            inverseFrequency = inverseFrequency * Tensor.FromArray(scaling.Factors(headSize, theta), half);
+            inverseFrequency = inverseFrequency * Tensor.FromArray(scaling.Factors(headSize, theta, offset + time), half);
         }
         Tensor positions = (Tensor.Arange(time) + offset).Unsqueeze(1);              // [time, 1]
         Tensor angles = positions * inverseFrequency.Unsqueeze(0);                   // [time, half]
@@ -71,7 +94,8 @@ public static class Positions {
         Tensor sines = Tensor.Cat(-1, angles.Sin(), angles.Sin());
         Tensor firstHalf = input.Slice(-1, 0, half);
         Tensor secondHalf = input.Slice(-1, half, headSize);
-        return input * cosines + Tensor.Cat(-1, -secondHalf, firstHalf) * sines;
+        Tensor result = input * cosines + Tensor.Cat(-1, -secondHalf, firstHalf) * sines;
+        return scaling is null or { SizeFactor: 1 } ? result : result * scaling.SizeFactor;
     }
 
     /// <summary>Sorts the distances between positions into groups, as T5 and MPNet do. Short distances have a group of their own, longer ones share one, and each direction has half of the groups.</summary>

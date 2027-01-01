@@ -48,12 +48,10 @@ internal static class GgufFamilies {
     public static IReadOnlyDictionary<string, GgufFamily> All { get; } = new Dictionary<string, GgufFamily> {
         ["llama"] = new("llama") { Restore = TurnedPairs }, ["qwen2"] = new("qwen2"), ["qwen3"] = new("qwen3"), ["smollm3"] = new("smollm3") { Restore = TurnedPairs },
         ["granite"] = new("granite") { Restore = TurnedPairs, Complete = Granite }, ["olmo2"] = new("olmo2") { Complete = Olmo2 },
+        ["olmoe"] = new("olmoe") { Complete = Experts }, ["qwen3moe"] = new("qwen3_moe") { Complete = Qwen3Experts },
         ["phi3"] = new("phi3") { Complete = Phi3, Names = [("\\.ffn_up\\.", ".mlp.gate_up_proj.")] },
-        ["gemma3"] = new("gemma3_text") {
-            Complete = Gemma3, Names = [("\\.ffn_norm\\.", ".pre_feedforward_layernorm.")],
-            // The published file holds how far each scale is from 1.
-            Restore = (_, name, weight) => name.EndsWith("norm.weight", StringComparison.Ordinal) ? weight - 1f : weight
-        },
+        ["gemma2"] = new("gemma2") { Complete = Gemma2, Names = [("\\.ffn_norm\\.", ".pre_feedforward_layernorm.")], Restore = GemmaNorms },
+        ["gemma3"] = new("gemma3_text") { Complete = Gemma3, Names = [("\\.ffn_norm\\.", ".pre_feedforward_layernorm.")], Restore = GemmaNorms },
         ["gpt2"] = new("gpt2") {
             Complete = Gpt2, Restore = (_, name, weight) => name.Contains(".c_") && name.EndsWith(".weight", StringComparison.Ordinal) ? weight.T : weight,
             Names = [("^token_embd\\.", "wte."), ("^position_embd\\.", "wpe."), ("^output_norm\\.", "ln_f."), ("^blk\\.", "h."), ("\\.attn_norm\\.", ".ln_1."), ("\\.ffn_norm\\.", ".ln_2."),
@@ -65,8 +63,12 @@ internal static class GgufFamilies {
     public static (string Pattern, string? Replacement)[] UsualNames { get; } = [
         ("^token_embd\\.", "model.embed_tokens."), ("^output_norm\\.", "model.norm."), ("^output\\.", "lm_head."), ("^blk\\.", "model.layers."),
         ("\\.attn_norm\\.", ".input_layernorm."), ("\\.ffn_norm\\.", ".post_attention_layernorm."), ("\\.post_attention_norm\\.", ".post_attention_layernorm."), ("\\.post_ffw_norm\\.", ".post_feedforward_layernorm."),
-        ("\\.attn_(q|k)_norm\\.", ".self_attn.$1_norm."), ("\\.attn_(q|k|v|qkv)\\.", ".self_attn.$1_proj."), ("\\.attn_output\\.", ".self_attn.o_proj."), ("\\.ffn_(gate|up|down)\\.", ".mlp.$1_proj.")
+        ("\\.attn_(q|k)_norm\\.", ".self_attn.$1_norm."), ("\\.attn_(q|k|v|qkv)\\.", ".self_attn.$1_proj."), ("\\.attn_output\\.", ".self_attn.o_proj."), ("\\.ffn_(gate|up|down)\\.", ".mlp.$1_proj."),
+        ("\\.ffn_gate_inp\\.", ".mlp.gate."), ("\\.ffn_(gate|up|down)_exps\\.", $".mlp.experts.{EachExpert}.$1_proj.")
     ];
+
+    /// <summary>Stands for the number of the expert in the name of a weight that holds those of all experts.</summary>
+    const string EachExpert = "*";
 
     /// <summary>Reads the settings under their names in a config.json.</summary>
     /// <param name="settings">Settings of the file.</param>
@@ -84,10 +86,13 @@ internal static class GgufFamilies {
             ["num_hidden_layers"] = settings.Node("block_count"), ["intermediate_size"] = settings.Node("feed_forward_length"), ["max_position_embeddings"] = settings.Node("context_length"),
             ["rms_norm_eps"] = settings.Node("attention.layer_norm_rms_epsilon"), ["rope_theta"] = settings.Node("rope.freq_base"), ["head_dim"] = settings.Node("attention.key_length")
         };
-        if (settings["rope.scaling.type"] is string scaling and not "none") {
+        if (file.Tensors.ContainsKey("rope_factors_long.weight") && file.Tensors.ContainsKey("rope_factors_short.weight")) {
+            config["rope_scaling"] = new JsonObject {
+                ["rope_type"] = "longrope", ["long_factor"] = Numbers("rope_factors_long.weight"), ["short_factor"] = Numbers("rope_factors_short.weight"), ["attention_factor"] = settings.Node("rope.scaling.attn_factor"),
+                ["original_max_position_embeddings"] = settings.Node("rope.scaling.original_context_length")
+            };
+        } else if (settings["rope.scaling.type"] is string scaling and not "none") {
             config["rope_scaling"] = new JsonObject { ["rope_type"] = scaling, ["factor"] = settings.Node("rope.scaling.factor") };
-        } else if (file.Tensors.ContainsKey("rope_factors_long.weight")) {
-            config["rope_scaling"] = new JsonObject { ["rope_type"] = "longrope" };
         }
         if (file.Tensors.ContainsKey("rope_freqs.weight")) {
             // The file holds only the finished factors. All published models of this kind share the other settings, and the comparison makes sure.
@@ -101,6 +106,8 @@ internal static class GgufFamilies {
         }
         family.Complete?.Invoke(settings, config);
         return config;
+
+        JsonArray Numbers(string name) => new([.. file.Load(name).ToArray().Select(number => (JsonNode) number)]);
     }
 
     /// <summary>Lists the weights under their published names. Each is read and restored only when it is needed.</summary>
@@ -112,6 +119,13 @@ internal static class GgufFamilies {
         Dictionary<string, WeightSource> weights = [];
         foreach ((string own, GgufTensor tensor) in settings.File.Tensors) {
             if (rename(own) is not string name) {
+                continue;
+            }
+            if (name.Contains($".{EachExpert}.")) {
+                for (int i = 0; i < tensor.Shape[0]; i++) {
+                    int expert = i;
+                    weights.Add(name.Replace($".{EachExpert}.", $".{i}."), new WeightSource(tensor.Shape[1..], () => settings.File.LoadPart(own, expert)));
+                }
                 continue;
             }
             // The shape is known without reading the numbers. Only GPT-2 has matrices that come out turned.
@@ -129,6 +143,9 @@ internal static class GgufFamilies {
         return groups is 0 ? weight : weight.Reshape(groups, rows / groups / 2, 2, -1).Transpose(1, 2).Reshape(rows, -1);
     }
 
+    /// <summary>The published files of Gemma hold how far each scale is from 1.</summary>
+    static Tensor GemmaNorms(GgufSettings settings, string name, Tensor weight) => name.EndsWith("norm.weight", StringComparison.Ordinal) ? weight - 1f : weight;
+
     static void Granite(GgufSettings settings, JsonObject config) {
         config["embedding_multiplier"] = settings.Node("embedding_scale");
         config["residual_multiplier"] = settings.Node("residual_scale");
@@ -142,11 +159,35 @@ internal static class GgufFamilies {
     /// <summary>OLMo 3 has the same name, but most of its layers see only near tokens.</summary>
     static void Olmo2(GgufSettings settings, JsonObject config) => config["use_sliding_window"] = settings.Whole("attention.sliding_window") > 0;
 
+    static void Experts(GgufSettings settings, JsonObject config) {
+        config["num_experts"] = settings.Node("expert_count");
+        config["num_experts_per_tok"] = settings.Node("expert_used_count");
+        config["moe_intermediate_size"] = settings.Node("expert_feed_forward_length");
+    }
+
+    /// <summary>That the shares add up to 1 is not in the file, because llama.cpp knows it by heart.</summary>
+    static void Qwen3Experts(GgufSettings settings, JsonObject config) {
+        Experts(settings, config);
+        config["norm_topk_prob"] = true;
+    }
+
+    /// <summary>Only the largest model divides the scores by another number than the size of a head.</summary>
+    static void Gemma2(GgufSettings settings, JsonObject config) {
+        const int LayersOfLargest = 46;
+        foreach (string limit in new[] { "attn_logit_softcapping", "final_logit_softcapping" }) {
+            if (settings.Node(limit) is JsonNode own) {
+                config[limit] = own;                                                        // null would stand for no limit
+            }
+        }
+        config["query_pre_attn_scalar"] = settings.Whole("block_count") is LayersOfLargest ? settings.Whole("embedding_length") / settings.Whole("attention.head_count") : settings.Whole("attention.key_length");
+        config["sliding_window"] = settings.Whole("attention.sliding_window") ?? 4096;
+    }
+
     static void Phi3(GgufSettings settings, JsonObject config) {
         // 0 stands for no window.
         config["sliding_window"] = settings.Whole("attention.sliding_window") is int window and > 0 ? window : null;
-        int size = (settings.Whole("embedding_length") ?? 0) / Math.Max(1, settings.Whole("attention.head_count") ?? 1);
-        config["partial_rotary_factor"] = settings.Whole("rope.dimension_count") is int turned && turned != size ? (float) turned / size : null;
+        int size = settings.Whole("attention.key_length") ?? (settings.Whole("embedding_length") ?? 0) / Math.Max(1, settings.Whole("attention.head_count") ?? 1);
+        config["partial_rotary_factor"] = settings.Whole("rope.dimension_count") is int turned && turned != size && size > 0 ? (float) turned / size : null;
     }
 
     /// <summary>Much of what makes Gemma 3 is not in the file, because llama.cpp knows it by heart. The rest comes from the defaults in <see cref="DecoderFamilies"/>.</summary>
