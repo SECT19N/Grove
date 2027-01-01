@@ -206,7 +206,7 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
 - Shorter vectors are cut, and get the length 1 again if the model gives them that. The page of Nomic also norms them before that, which Grove does not do.
 - Qwen3-Embedding-0.6B as `Int8` takes 600 MB. Its similarities then differed by up to 0.04 in a few examples.
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
-- The sample `similar` searches in ten sentences, or in the lines of your own file.
+- To keep the vectors and search in many texts, see [Searching](search.md). The sample `similar` does so with ten sentences, or with the lines of your own file.
 
 ### Teaching it your own words
 

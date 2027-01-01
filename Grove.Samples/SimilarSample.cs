@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Grove.Core;
 using Grove.Generate;
+using Grove.Search;
 
 namespace Grove.Samples;
 
@@ -13,29 +14,45 @@ static class SimilarSample {
     ];
 
     /// <summary>Shows the sentences that fit a question best.</summary>
-    /// <param name="arguments">A question, and a text file with one sentence per line. Both optional. With "sort" as one of them, a second model reads the best finds again together with the question.</param>
+    /// <param name="arguments">A question, and a text file with one sentence per line. Both optional. The vectors of the file are kept next to it, so only new lines are read the next time. With "words" as one of them, it also searches by words and joins both. With "sort", a second model reads the best finds again together with the question.</param>
     public static void Run(string[] arguments) {
-        bool sorts = arguments.Contains("sort");
-        arguments = [.. arguments.Where(argument => argument is not "sort")];
+        bool sorts = arguments.Contains("sort"), usesWords = arguments.Contains("words");
+        arguments = [.. arguments.Where(argument => argument is not ("sort" or "words"))];
         string[] questions = arguments.Length > 0 ? [arguments[0]] : ["animals", "problems with a computer", "I hurt myself during a holiday", "public transport in winter"];
         string[] sentences = arguments.Length > 1 ? [.. File.ReadLines(arguments[1]).Where(line => !string.IsNullOrWhiteSpace(line))] : Sentences;
         TextEncoder encoder = TextEncoder.Load(MiniLm());
         TextScorer? scorer = sorts ? TextScorer.Load(Reranker()) : null;
         Stopwatch watch = Stopwatch.StartNew();
-        Tensor vectors = encoder.Embed(sentences);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sentences.Length} sentences read in {watch.Elapsed.TotalMilliseconds:F0} ms\n"));
-        float[][] scores = [.. TextEncoder.Similarity(encoder.Embed(questions), vectors).ToArray().Chunk(sentences.Length)];
-        foreach ((int question, string text) in questions.Index()) {
+        VectorIndex index = Read(sentences, encoder, arguments.Length > 1 ? arguments[1] + ".index" : Path.Combine(Download.DefaultFolder("models"), "similar.index"), out int added);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{added} new sentences read in {watch.Elapsed.TotalMilliseconds:F0} ms, {index.Count} in the index\n"));
+        WordIndex? words = usesWords ? new WordIndex() : null;
+        words?.Add([.. index.Ids.Select(index.TextOf)], [.. index.Ids]);
+        IReadOnlyList<IReadOnlyList<SearchHit>> all = index.SearchAll(encoder.Embed(questions), sorts || usesWords ? 20 : 2);
+        foreach ((string text, IReadOnlyList<SearchHit> near) in questions.Zip(all)) {
             Console.WriteLine(text);
-            IEnumerable<(float Score, string Sentence)> best = scores[question].Zip(sentences).OrderByDescending(entry => entry.First).Take(sorts ? 20 : 2);
-            if (scorer is not null) {
-                string[] found = [.. best.Select(entry => entry.Sentence)];
-                best = scorer.Score(text, found).Zip(found).OrderByDescending(entry => entry.First).Take(2);
-            }
-            foreach ((float score, string sentence) in best) {
+            IReadOnlyList<SearchHit> found = words is null ? near : SearchHits.Combine(20, near, words.Search(text, 20));
+            IEnumerable<(float Score, string Sentence)> best = scorer is null ? found.Select(result => (result.Score, result.Text))
+                : scorer.Score(text, [.. found.Select(result => result.Text)]).Zip(found.Select(result => result.Text)).OrderByDescending(entry => entry.First);
+            foreach ((float score, string sentence) in best.Take(2)) {
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {score:F2}  {sentence}"));
             }
         }
+    }
+
+    /// <summary>Loads the index of an earlier run, adds the sentences that are new, and removes those that are gone.</summary>
+    static VectorIndex Read(string[] sentences, TextEncoder encoder, string path, out int added) {
+        VectorIndex index = File.Exists(path) ? VectorIndex.Load(path) : new VectorIndex(encoder.Embed(["a"]).Size(1));
+        HashSet<string> wanted = [.. sentences];
+        foreach (int id in index.Ids.Where(id => !wanted.Remove(index.TextOf(id))).ToArray()) {
+            index.Remove(id);
+        }
+        string[] missing = [.. wanted];
+        if (missing.Length > 0) {
+            index.Add(missing, encoder.Embed(missing));
+        }
+        index.Save(path);
+        added = missing.Length;
+        return index;
     }
 
     /// <summary>ms-marco-MiniLM-L6-v2 (Apache 2.0), 91 MB.</summary>

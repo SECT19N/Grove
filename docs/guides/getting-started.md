@@ -95,6 +95,7 @@ Tensor scores = loaded.Predict(images);
 | `Grove.IO` | Checkpoints in the safetensors format, reading and writing ONNX, `.npy` and GGUF files |
 | `Grove.Models` | CNNs, U-Net, transformers, GAN, diffusion, trees, k-means and other classic models, unusual rows |
 | `Grove.Generate` | Published language models, text encoders and speech recognition, text generation, beam search, speculative decoding |
+| `Grove.Search` | Saves vectors and texts, and finds the nearest ones, by meaning and by words |
 | `Grove.Diagnostics` | Model summary, gradient report, loss landscape, heatmaps for vision models |
 
 ## Limits
