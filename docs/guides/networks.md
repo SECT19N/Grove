@@ -69,6 +69,26 @@ Gpt model = new(vocabularySize: 1000, options, modern: true);
 - An expert that no token chose has no gradient after a step, and optimizers leave it alone.
 - An ONNX file holds the same steps for every input, so there all experts run.
 
+## Attention over long texts
+
+A transformer with rotary positions can treat longer texts in another way than short ones. These blocks can be combined freely:
+
+```csharp
+TransformerOptions options = new() {
+    Layers = 2, MaxLength = 8192, RotaryScaling = new YarnScaling(4) { OriginalLength = 2048 },     // stretches the positions of all layers
+    LayerAttentions = [
+        new LayerAttention(Window: 512, RotaryBase: 10000),                                         // sees only near tokens. With a base of its own, it does not stretch
+        new LayerAttention()                                                                        // sees everything, stretched
+    ],
+    Details = new LayerDetails { QueryGrowth = new QueryGrowth(0.1f, Every: 2048) }                 // later tokens get larger queries
+};
+Gpt model = new(vocabularySize: 1000, options, modern: true);
+```
+
+- `LayerAttention.RotaryScaling` gives a single layer a recipe of its own.
+- `MultiHeadAttention` takes the same blocks, for networks that you build yourself.
+- All recipes, and how to write one, are in the guide on [language models](language.md#long-texts).
+
 ## Several inputs and outputs
 
 Derive the model from `MultiModule` if it sees, for example, a photo and a table row, or gives more than one answer:

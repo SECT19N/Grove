@@ -27,6 +27,7 @@ Start from what you have and what you want to know. Every name links to its page
 | Texts | one class per text | <xref:Grove.Models.TextClassifier> | <xref:Grove.Nn.CrossEntropyLoss> | <xref:Grove.Metrics.Accuracy> |
 | A question | an answer in words | <xref:Grove.Generate.LanguageModel> | | |
 | A GGUF file, as for llama.cpp | an answer in words | <xref:Grove.Generate.LanguageModel> (`LoadGguf`), see [which models](language.md#published-language-models) | | |
+| Texts longer than a language model was made for | an answer in words | <xref:Grove.Generate.LanguageModel> with a [recipe for long texts](language.md#long-texts), such as <xref:Grove.Nn.YarnScaling> | | |
 | A game or simulation | good decisions | <xref:Grove.Train.Agent> | | its rewards |
 | Images | new images like them | <xref:Grove.Models.Diffusion> | its own | your eyes |
 

@@ -70,7 +70,7 @@ Most language models turn the numbers of each token by an angle that depends on 
 |---|---|---|---|
 | `LinearScaling` | `linear` | Gemma 3 | slows all pairs of numbers down alike |
 | `Llama3Scaling` | `llama3` | Llama 3.1 and later | slows only the slow pairs down |
-| `YarnScaling` | `yarn` | OLMo 3, Ministral 3, Qwen 2.5 and 3 for long texts | the same with another change in between, and with larger queries and keys |
+| `YarnScaling` | `yarn` | OLMo 3, Ministral 3, Qwen 2.5 and 3 for long texts | the same with another change in between, and usually with larger queries and keys |
 | `LongRopeScaling` | `longrope`, `su` | Phi-4 mini, Phi-3 with 128k tokens | one list of factors for short texts and one for long ones |
 | `DynamicScaling` | `dynamic` | some older models | slows down more and more as the text grows |
 | `ProportionalScaling` | `proportional` | none that Grove loads so far | turns only the fastest pairs, and the others know no places |
@@ -83,7 +83,7 @@ A model whose files name no recipe can be stretched while loading. This also wor
 LanguageModel model = LanguageModel.Load("Qwen2.5-0.5B-Instruct", scaling: new YarnScaling(4) { OriginalLength = 32768 });     // up to 131072 tokens
 ```
 
-- Without training, `yarn` usually works best. Turn it on only if your texts are long, because short ones get a little worse. `LinearScaling` is a bad choice here. In a small trial, SmolLM2-135M found a word in a text of 324 tokens with `yarn`, but wrote only nonsense with `linear`.
+- Without training, `yarn` usually works best. Turn it on only if your texts are long, because short ones get a little worse. `LinearScaling` is a bad choice here. In a small trial with a text of 324 tokens, which SmolLM2-135M can also read without a recipe, it still found a word with `yarn`, but wrote only nonsense with `linear`.
 - A longer text also needs more memory and time. Set `maxLength` if you want to allow less than the recipe does.
 - With `longrope` and `dynamic`, all positions turn in another way once a text grows past a limit. `LanguageModel` and `Generator` then read the whole text again, so this one token takes longer. For `longrope` that happens once. `dynamic` does it every 1024 tokens, where the published formula does it with each token. So its scores differ a little from other programs. `Step = 1` gives the exact formula and is very slow.
 - If you run the network with caches of your own, ask `Gpt.KeepsCache` whether they are still valid.
