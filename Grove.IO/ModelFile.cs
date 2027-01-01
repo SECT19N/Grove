@@ -26,7 +26,7 @@ public static class ModelFile {
     const string NotePrefix = "note.";
     const string NamesKey = "names";
     const string LayersKey = "layers";
-    static readonly JsonSerializerOptions Json = new() { TypeInfoResolver = JsonSettings.Resolver, Converters = { new JsonStringEnumConverter() }, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+    static readonly JsonSerializerOptions Json = new() { TypeInfoResolver = JsonSettings.Resolver, Converters = { new JsonStringEnumConverter(), new RecipeConverter() }, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals, IgnoreReadOnlyProperties = true };
 
     /// <summary>Saves structure and weights. An existing file is replaced only once the new one is complete.</summary>
     /// <param name="path">File to create or replace.</param>
@@ -105,7 +105,7 @@ public static class ModelFile {
             if (known.TryGetValue(module, out int earlier)) {
                 return new JsonObject { ["same"] = earlier };        // a layer that is used in two places
             }
-            JsonObject result = new() { ["id"] = known.Count, ["type"] = $"{module.GetType().FullName}, {module.GetType().Assembly.GetName().Name}" };
+            JsonObject result = new() { ["id"] = known.Count, ["type"] = NameOf(module.GetType()) };
             known.Add(module, known.Count);
             JsonObject settings = [];
             if (module is Sequential chain) {
@@ -136,7 +136,7 @@ public static class ModelFile {
                     return function.Method.DeclaringType == typeof(Activations) && function.Target is null ? new JsonObject { ["function"] = function.Method.Name }
                         : throw new NotSupportedException($"The setting '{name}' of {owner.GetType().Name} is a function of your own, which a file cannot hold. Use one from Activations, or write a layer for it.");
                 default:
-                    return JsonSerializer.SerializeToNode(value, value.GetType(), Json);
+                    return JsonSerializer.SerializeToNode(value, value is RotaryScaling ? typeof(RotaryScaling) : value.GetType(), Json);
             }
         }
     }
@@ -150,7 +150,7 @@ public static class ModelFile {
                 return known[earlier.GetValue<int>()];
             }
             JsonObject settings = node["settings"]!.AsObject();
-            Type type = FindType(node["type"]!.GetValue<string>());
+            Type type = FindType(node["type"]!.GetValue<string>(), typeof(Module));
             Module module;
             if (type == typeof(Sequential)) {
                 module = Sequential.Named([.. settings[NamesKey]!.AsArray().Zip(settings[LayersKey]!.AsArray(), (name, layer) => (name!.GetValue<string>(), Create(layer!)))]);
@@ -189,17 +189,41 @@ public static class ModelFile {
         }
 
         Module[] Modules(JsonNode node) => [.. node.AsArray().Select(entry => Create(entry!))];
+    }
 
-        /// <summary>Only modules can be made, and only from Grove or from code that already runs in this program.</summary>
-        static Type FindType(string name) {
-            string[] parts = name.Split(", ");
-            Assembly? assembly = parts.Length is not 2 ? null : Array.Find(AppDomain.CurrentDomain.GetAssemblies(), loaded => loaded.GetName().Name == parts[1]);
-            if (assembly is null && parts is [_, "Grove.Nn" or "Grove.Models" or "Grove.Train"]) {
-                assembly = Assembly.Load(parts[1]);
-            }
-            Type? type = assembly?.GetType(parts[0]);
-            return type is { IsAbstract: false } && type.IsAssignableTo(typeof(Module)) ? type
-                : throw new FormatException($"There is no layer '{name}' in this program. If it is your own, the program that loads the file needs it too.");
+    static string NameOf(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
+
+    /// <summary>Finds a type by its name. Only modules and recipes can be made, and only from Grove or from code that already runs in this program.</summary>
+    /// <param name="name">Name from <see cref="NameOf"/>.</param>
+    /// <param name="wanted">What it must be.</param>
+    static Type FindType(string name, Type wanted) {
+        string[] parts = name.Split(", ");
+        Assembly? assembly = parts.Length is not 2 ? null : Array.Find(AppDomain.CurrentDomain.GetAssemblies(), loaded => loaded.GetName().Name == parts[1]);
+        if (assembly is null && parts is [_, "Grove.Nn" or "Grove.Models" or "Grove.Train"]) {
+            assembly = Assembly.Load(parts[1]);
+        }
+        Type? type = assembly?.GetType(parts[0]);
+        return type is { IsAbstract: false } && type.IsAssignableTo(wanted) ? type
+            : throw new FormatException($"There is no {(wanted == typeof(Module) ? "layer" : "recipe")} '{name}' in this program. If it is your own, the program that loads the file needs it too.");
+    }
+
+    /// <summary>Writes the type of a recipe for rotary positions next to its settings, so that recipes of other programs work too.</summary>
+    sealed class RecipeConverter : JsonConverter<RotaryScaling> {
+        const string TypeKey = "type";
+
+        public override void Write(Utf8JsonWriter writer, RotaryScaling value, JsonSerializerOptions options) {
+            JsonObject settings = JsonSerializer.SerializeToNode(value, value.GetType(), options)!.AsObject();
+            settings.Insert(0, TypeKey, NameOf(value.GetType()));
+            settings.WriteTo(writer, options);
+        }
+
+        public override RotaryScaling? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) {
+            JsonObject settings = JsonNode.Parse(ref reader)!.AsObject();
+            Type type = settings[TypeKey] is JsonNode name ? FindType(name.GetValue<string>(), typeof(RotaryScaling))
+                // Older files have one kind with the settings of all recipes.
+                : settings["LongDivisors"] is not null ? typeof(LongRopeScaling) : settings["LowFactor"] is not null ? typeof(Llama3Scaling) : typeof(LinearScaling);
+            settings.Remove(TypeKey);
+            return (RotaryScaling?) settings.Deserialize(type, options);
         }
     }
 }

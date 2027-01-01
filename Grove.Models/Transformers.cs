@@ -5,9 +5,12 @@ namespace Grove.Models;
 
 /// <summary>How the attention of one layer differs from that of the others.</summary>
 /// <param name="Window">How many positions each one sees on each side, including itself, or null for all.</param>
-/// <param name="RotaryBase">Base of its rotary positions, or null for that of the model. With a base of its own, a layer does not stretch its positions.</param>
+/// <param name="RotaryBase">Base of its rotary positions, or null for that of the model. With a base of its own, a layer stretches its positions only if it has a <see cref="RotaryScaling"/>.</param>
 /// <param name="Rotary">False leaves the positions out in this layer, as SmolLM3 does in every fourth one.</param>
-public sealed record LayerAttention(int? Window = null, float? RotaryBase = null, bool Rotary = true);
+public sealed record LayerAttention(int? Window = null, float? RotaryBase = null, bool Rotary = true) {
+    /// <summary>How this layer stretches its positions, or null for the way of the model. A layer with a base of its own then does not stretch them.</summary>
+    public RotaryScaling? RotaryScaling { get; init; }
+}
 
 /// <summary>How a transformer knows the places of its tokens.</summary>
 public enum PositionKind {
@@ -44,7 +47,7 @@ public sealed record TransformerOptions {
     /// <summary>Base of the rotary positions of a modern <see cref="Gpt"/> or of a <see cref="Bert"/> with <see cref="Rotary"/>.</summary>
     public float RotaryBase { get; init; } = 10000;
 
-    /// <summary>Slows the rotary positions of a modern <see cref="Gpt"/> down for longer texts, as Llama 3.1 does, or null.</summary>
+    /// <summary>Slows the rotary positions of a modern <see cref="Gpt"/>, or of a <see cref="Bert"/> with <see cref="Rotary"/>, down for longer texts, or null.</summary>
     public RotaryScaling? RotaryScaling { get; init; }
 
     /// <summary>Size of the queries, keys and values of each head of a <see cref="Gpt"/> or <see cref="Bert"/>, or null to share the features among the heads.</summary>
@@ -174,6 +177,7 @@ public sealed class Gpt : TokenEncoder {
     private readonly float tokenFactor;
     private readonly float scoreFactor;
     private readonly float? scoreLimit;
+    private readonly RotaryScaling[] scalings;
 
     /// <summary>Creates the network.</summary>
     /// <param name="vocabularySize">Number of token ids.</param>
@@ -189,7 +193,7 @@ public sealed class Gpt : TokenEncoder {
         tokenFactor = options.TokenFactor;
         scoreFactor = options.ScoreFactor;
         scoreLimit = options.ScoreLimit;
-        CacheBorder = options.RotaryScaling is { LongDivisors: not null } scaling ? scaling.OriginalLength : null;
+        scalings = modern ? [.. Enumerable.Range(0, options.Layers).Where(layer => TransformerParts.IsRotary(options, layer)).Select(layer => TransformerParts.ScalingOf(options, layer)).OfType<RotaryScaling>().Distinct()] : [];
         VocabularySize = vocabularySize;
         MaxLength = options.MaxLength;
         table = AddParameter("tokens", Initializers.Normal([vocabularySize, options.Features], 0, 0.02f));
@@ -210,8 +214,11 @@ public sealed class Gpt : TokenEncoder {
     /// <summary>Longest sequence.</summary>
     public int MaxLength { get; }
 
-    /// <summary>Length at which the caches stop being valid, or null. A few models, such as Phi-4 mini, turn all positions in another way in longer texts. A text that grows past this length must be read again from its start, with empty caches. <c>Generator</c> does it by itself.</summary>
-    public int? CacheBorder { get; }
+    /// <summary>Whether caches stay valid when a text grows or shrinks. A few models, such as Phi-4 mini, turn all positions in another way in longer texts. Such a text must be read again from its start, with empty caches. <c>Generator</c> does it by itself.</summary>
+    /// <param name="from">Length of the text when the caches were filled.</param>
+    /// <param name="to">Its new length.</param>
+    /// <returns>False if the text must be read again.</returns>
+    public bool KeepsCache(int from, int to) => Array.TrueForAll(scalings, scaling => scaling.Stage(from) == scaling.Stage(to));
 
     /// <summary>Whether it has a table of its own for writing tokens.</summary>
     public bool HasSeparateOutput => output != table;
@@ -583,7 +590,7 @@ static class TransformerParts {
 
     public static float BaseOf(TransformerOptions options, int layer) => AttentionOf(options, layer)?.RotaryBase ?? options.RotaryBase;
 
-    public static RotaryScaling? ScalingOf(TransformerOptions options, int layer) => AttentionOf(options, layer)?.RotaryBase is null ? options.RotaryScaling : null;
+    public static RotaryScaling? ScalingOf(TransformerOptions options, int layer) => AttentionOf(options, layer) is LayerAttention own ? own.RotaryScaling ?? (own.RotaryBase is null ? options.RotaryScaling : null) : options.RotaryScaling;
 
     /// <summary>Details of one layer. Null if nothing is special, so that saved models look as before.</summary>
     /// <param name="options">Sizes.</param>

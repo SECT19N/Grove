@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Grove.IO;
 using Grove.Models;
+using Grove.Nn;
 using Grove.Text;
 
 namespace Grove.Generate.Tests;
@@ -103,11 +104,11 @@ public sealed class DecoderFamilyTests : IDisposable {
     }
 
     private double[][] Attention(double[][] rows, int layer, int groups, bool isNear = false, double? rotaryBase = 5000, double? scale = null, Func<double[][], string, double[][]>? norm = null,
-                                 double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1) {
+                                 double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1, Func<int, double>? ofQuery = null) {
         string start = $"model.layers.{layer}.self_attn.";
         double[][] queries = Formulas.Dense(rows, Of(start + "q_proj")), keys = Formulas.Dense(rows, Of(start + "k_proj"));
         return Formulas.Dense(Formulas.Attend(norm?.Invoke(queries, start + "q_norm") ?? queries, norm?.Invoke(keys, start + "k_norm") ?? keys, Formulas.Dense(rows, Of(start + "v_proj")), Heads, groups,
-                                              (_, query, key) => key <= query && (!isNear || query - key < Near) ? 0 : null, rotaryBase, scale, 1, limit, turned, divisors, growth), Of(start + "o_proj"));
+                                              (_, query, key) => key <= query && (!isNear || query - key < Near) ? 0 : null, rotaryBase, scale, 1, limit, turned, divisors, growth, ofQuery), Of(start + "o_proj"));
     }
 
     private double[][] FeedForward(double[][] rows, int layer, Func<double, double> activation, string inside = "") {
@@ -272,7 +273,112 @@ public sealed class DecoderFamilyTests : IDisposable {
         double[][] expected = Formulas.Dense(Rms(x, "model.norm"), Of("lm_head"));
         Compare(Load(config), expected);
         Compare(LoadGguf("olmo2", config), expected);
-        Assert.Contains("sliding_window", Assert.Throws<NotSupportedException>(() => LoadGguf("olmo2", config, ("attention.sliding_window", 4))).Message);        // OLMo 3
+    }
+
+    /// <summary>OLMo 3 is OLMo 2 with a window in three of four layers. Only the others stretch their positions, and their queries and keys grow.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void Olmo3MatchesTheFormulas(bool isUsual) {
+        const int Groups = 2, Head = 8;
+        bool[] isNear = isUsual ? [true, true, true, false] : [true, false, false, true];
+        Dictionary<string, object> config = WriteLlama("olmo3", Groups, Head, isTied: false);
+        config["sliding_window"] = Near;
+        config["rope_scaling"] = new { rope_type = "yarn", factor = 8.0, original_max_position_embeddings = 30, beta_fast = 4.0, beta_slow = 0.01, attention_factor = 1.25 };
+        if (!isUsual) {
+            config["layer_types"] = isNear.Select(near => near ? "sliding_attention" : "full_attention");
+        }
+        double[] divisors = Formulas.YarnDivisors(Head, 5000, 8, 30, 4, 0.01);
+        Assert.Contains(divisors, divisor => divisor is > 1.01 and < 7.99);                                 // the test would mean little with only the two ends
+        double[][] x = Formulas.Rows(Of("model.embed_tokens"), Text);
+        for (int layer = 0; layer < Layers; layer++) {
+            string start = $"model.layers.{layer}.";
+            tensors.Remove(start + "input_layernorm.weight");
+            Norm(start + "post_feedforward_layernorm");
+            Norm(start + "self_attn.q_norm", Heads * Head);
+            Norm(start + "self_attn.k_norm", Groups * Head);
+            x = Formulas.Add(x, Rms(Attention(x, layer, Groups, isNear[layer], norm: Rms, divisors: isNear[layer] ? null : divisors, growth: isNear[layer] ? 1 : 1.25), start + "post_attention_layernorm"));
+            x = Formulas.Add(x, Rms(FeedForward(x, layer, Formulas.Silu), start + "post_feedforward_layernorm"));
+        }
+        double[][] expected = Formulas.Dense(Rms(x, "model.norm"), Of("lm_head"));
+        Compare(Load(config), expected);
+        (string, object)[] settings = [("attention.sliding_window", Near), ("attention.key_length", Head), ("rope.scaling.type", "yarn"), ("rope.scaling.factor", 8f), ("rope.scaling.original_context_length", 30), ("rope.scaling.yarn_beta_fast", 4f), ("rope.scaling.yarn_beta_slow", 0.01f)];
+        settings = isUsual ? settings : [.. settings, ("attention.sliding_window_pattern", isNear)];
+        // Older files hold the size under another name.
+        Compare(LoadGguf("olmo2", config, [.. settings, ("rope.scaling.yarn_attn_factor", 1.25f)]), expected);
+        Compare(LoadGguf("olmo2", config, [.. settings, ("rope.scaling.attn_factor", 1.25f), ("rope.freq_base_swa", 5000f)]), expected);
+        Assert.Contains("yarn_ext_factor", Assert.Throws<NotSupportedException>(() => LoadGguf("olmo2", config, [.. settings, ("rope.scaling.yarn_ext_factor", 0.5f)])).Message);
+    }
+
+    /// <summary>Ministral 3 stretches with yarn without larger keys, and its queries grow in each block of the original length. The published files also hold a network for pictures.</summary>
+    [Theory]
+    [InlineData(""), InlineData("language_model."), InlineData("model.language_model.")]
+    public void Ministral3MatchesTheFormulas(string inside) {
+        const int Groups = 2, Head = 8, Original = 3;
+        Dictionary<string, object> config = WriteLlama("ministral3", Groups, Head, isTied: true);
+        config.Remove("rope_theta");
+        config["rope_parameters"] = new { type = "yarn", rope_type = "yarn", rope_theta = 5000.0, factor = 16.0, original_max_position_embeddings = Original, beta_fast = 0.4, beta_slow = 0.02, mscale = 1.0, mscale_all_dim = 1.0, llama_4_scaling_beta = 0.5 };
+        config["sliding_window"] = null!;
+        double[] divisors = Formulas.YarnDivisors(Head, 5000, 16, Original, 0.4, 0.02);
+        Assert.Contains(divisors, divisor => divisor is > 1.01 and < 15.9);
+        double[][] x = Formulas.Rows(Of("model.embed_tokens"), Text);
+        for (int layer = 0; layer < Layers; layer++) {
+            string start = $"model.layers.{layer}.";
+            x = Formulas.Add(x, Attention(Rms(x, start + "input_layernorm"), layer, Groups, divisors: divisors, ofQuery: place => 1 + 0.5 * Math.Log(1 + Math.Floor(place / (double) Original))));
+            x = Formulas.Add(x, FeedForward(Rms(x, start + "post_attention_layernorm"), layer, Formulas.Silu));
+        }
+        double[][] expected = Formulas.Dense(Rms(x, "model.norm"), Of("model.embed_tokens"));
+        if (inside is "") {
+            Compare(Load(config), expected);
+            Compare(LoadGguf("mistral3", config, ("attention.key_length", Head), ("attention.temperature_scale", 0.5f), ("rope.scaling.type", "yarn"), ("rope.scaling.factor", 16f), ("rope.scaling.original_context_length", Original),
+                ("rope.scaling.yarn_beta_fast", 0.4f), ("rope.scaling.yarn_beta_slow", 0.02f), ("rope.scaling.yarn_log_multiplier", 1f)), expected);
+            // Mistral Small 3 has the same name in GGUF, without the growth and without yarn.
+            LanguageModel older = LoadGguf("mistral3", config, ("attention.key_length", Head));
+            config["model_type"] = "mistral";
+            config["rope_theta"] = 5000;
+            config.Remove("rope_parameters", out object? rotary);
+            Tensor input = Tensor.FromArray([.. Text.Select(token => (float) token)], 1, Text.Length);
+            Check.Close(Load(config).Network.Forward(input).ToArray(), older.Network.Forward(input), 1e-5);
+            config["rope_parameters"] = rotary!;
+            config["model_type"] = "llama";
+            Assert.Contains("llama_4_scaling_beta", Assert.Throws<NotSupportedException>(() => Load(config)).Message);
+            return;
+        }
+        foreach ((string name, Tensor value) in tensors.ToArray()) {
+            tensors.Remove(name);
+            tensors[inside is "language_model." ? inside + name : name.Replace("model.", inside)] = value;
+        }
+        tensors[(inside is "language_model." ? "" : "model.") + "vision_tower.patch_conv.weight"] = Tensor.Ones(2);
+        tensors[(inside is "language_model." ? "" : "model.") + "multi_modal_projector.norm.weight"] = Tensor.Ones(2);
+        config["vocab_size"] = Words;
+        Dictionary<string, object> whole = new() { ["model_type"] = "mistral3", ["text_config"] = config, ["vision_config"] = new { model_type = "pixtral" } };
+        Compare(Load(whole), expected);
+        whole["quantization_config"] = new { quant_method = "fp8" };
+        Assert.Contains("quantization_config", Assert.Throws<NotSupportedException>(() => Load(whole)).Message);
+        whole.Remove("quantization_config");
+        config["model_type"] = "mistral";
+        Assert.Contains("text_config", Assert.Throws<NotSupportedException>(() => Load(whole)).Message);
+    }
+
+    /// <summary>A model whose files say nothing about long texts can be stretched while loading. The result is the same as with the recipe in its settings.</summary>
+    [Fact]
+    public void AnyRotaryModelCanBeStretched() {
+        Dictionary<string, object> config = WriteLlama("llama", 2, 8, isTied: true);
+        LanguageModel usual = Load(config), stretched = LanguageModel.Load(folder, scaling: new YarnScaling(4) { OriginalLength = 32 });
+        Assert.Equal((64, 128), (usual.Network.MaxLength, stretched.Network.MaxLength));
+        Assert.Equal(50, LanguageModel.Load(folder, maxLength: 50).Network.MaxLength);
+        LoadGguf("llama", config, ("attention.key_length", 8));
+        LanguageModel fromGguf = LanguageModel.LoadGguf(Path.Combine(folder, "model.gguf"), scaling: new YarnScaling(4) { OriginalLength = 32 }, maxLength: 100);
+        Assert.Equal(100, fromGguf.Network.MaxLength);
+        config["rope_scaling"] = new { type = "yarn", factor = 4.0, original_max_position_embeddings = 32 };
+        float[] expected = Scores(Load(config));
+        Assert.Equal(expected, Scores(stretched));
+        Check.Close(expected, Tensor.FromArray(Scores(fromGguf), 1, Text.Length, Words), 1e-5);
+        Assert.NotEqual(expected, Scores(usual));
+        config["rope_scaling"] = new { type = "dynamic", factor = 3.0 };
+        Assert.Equal(192, Load(config).Network.MaxLength);
+        Assert.Throws<ArgumentOutOfRangeException>(() => LanguageModel.Load(folder, maxLength: 0));
+
+        static float[] Scores(LanguageModel model) => model.Network.Forward(Tensor.FromArray([.. Text.Select(token => (float) token)], 1, Text.Length)).ToArray();
     }
 
     /// <summary>Gemma 3 has four norms per layer whose scales are stored as the distance from 1, and layers with a window have another rotary base. Both ways to write the settings give the same.</summary>
@@ -389,7 +495,7 @@ public sealed class DecoderFamilyTests : IDisposable {
         ggufOnly["rope_factors_short.weight"] = Tensor.FromArray([.. shorter.Select(value => (float) value)], 3);
         ggufOnly["rope_factors_long.weight"] = Tensor.FromArray([.. longer.Select(value => (float) value)], 3);
         Gpt network = (isGguf ? LoadGguf("phi3", config, ("attention.key_length", Head), ("rope.dimension_count", Turned), ("rope.scaling.original_context_length", Border), ("rope.scaling.attn_factor", (float) growth), ("attention.sliding_window", 0)) : Load(config)).Network;
-        Assert.Equal(Border, network.CacheBorder);
+        Assert.Equal((true, false, true), (network.KeepsCache(1, Border), network.KeepsCache(Border, Border + 1), network.KeepsCache(Border + 1, 60)));
         Tensor input = Check.Of([.. Text.Select(token => (float) token)], 1, Text.Length);
         Close(whole, network.Forward(input));
         Close(start, network.Forward(input.Slice(1, 0, Border)));
@@ -656,7 +762,7 @@ public sealed class DecoderFamilyTests : IDisposable {
         DecoderPlan plan = DecoderFamilies.All["gemma3"](new ModelSettings(config.RootElement, "config.json"));
         TransformerOptions options = plan.Options;
         Assert.Equal((262208, 4, 8, 256, 2560, 34, 131072), (plan.VocabularySize, plan.KeyValueHeads, options.Heads, options.HeadSize, options.Features, options.Layers, options.MaxLength));
-        Assert.Equal((1_000_000f, 8f, 1 / 16f), (options.RotaryBase, options.RotaryScaling!.Factor, options.Details!.AttentionScale));
+        Assert.Equal((1_000_000f, 8f, 1 / 16f), (options.RotaryBase, Assert.IsType<LinearScaling>(options.RotaryScaling).Factor, options.Details!.AttentionScale));
         Assert.Equal((new LayerAttention(1024, 10000), new LayerAttention()), (options.LayerAttentions![0], options.LayerAttentions[5]));
         Assert.Equal(new PictureMarks(255999, 262144, 256000, 256), plan.Pictures!.Marks);
         Assert.Equal((27, 16, 1152, 4304, 896, 14), (plan.Pictures.Options.Layers, plan.Pictures.Options.Heads, plan.Pictures.Options.Features, plan.Pictures.Options.HiddenSize, plan.Pictures.Options.ImageSize, plan.Pictures.Options.PatchSize));

@@ -13,7 +13,7 @@ namespace Grove.Generate;
 /// <summary>A published language model with its tokenizer, ready to write or to be trained further.</summary>
 /// <remarks>
 /// <para>Use it to chat or to write with a published model on your own computer. It also is the starting point for teaching one new facts with <c>Adapters</c>.</para>
-/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3 (also with experts), SmolLM2 and 3, Gemma 2 and 3 (text), Phi-3, Phi-4 mini, OLMo 2, OLMoE, Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
+/// <para>It reads Llama, Mistral, Qwen 2, 2.5 and 3 (also with experts), SmolLM2 and 3, Gemma 2 and 3 (text), Phi-3, Phi-4 mini, OLMo 2 and 3, OLMoE, Ministral 3 (text), Granite 3 and GPT-2. They lie in a folder with config.json, tokenizer.json and safetensors files, as on Hugging Face. More in the <see href="https://sect19n.github.io/Grove/guides/language.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="LanguageModel" /></example>
 /// <example><code source="Grove.Examples.Tests/TextExamples.cs" region="PictureQuestions" /></example>
@@ -48,11 +48,13 @@ public sealed partial class LanguageModel {
     /// <summary>Loads a model.</summary>
     /// <param name="folder">Folder with config.json, tokenizer.json and one or several safetensors files.</param>
     /// <param name="type">Number type to keep the weights in, or null for 32-bit floats. Smaller types save memory, and only the parts around them can still be trained, for example with LoRA.</param>
+    /// <param name="scaling">Recipe to stretch the positions with, instead of that of the file, or null. With it, a model can read longer texts than it was made for.</param>
+    /// <param name="maxLength">Longest text, or null for what the recipe or the file says.</param>
     /// <returns>The model.</returns>
-    public static LanguageModel Load(string folder, NumberType? type = null) {
+    public static LanguageModel Load(string folder, NumberType? type = null, RotaryScaling? scaling = null, int? maxLength = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = Read(configPath);
-        DecoderPlan plan = ReadPlan(config.RootElement, configPath);
+        DecoderPlan plan = ReadPlan(config.RootElement, configPath, scaling, maxLength);
         Gpt network = CreateNetwork(plan, type);
         Dictionary<string, WeightSource> tensors = Tensors(folder);
         WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, folder, outputsFirst: true);
@@ -70,15 +72,17 @@ public sealed partial class LanguageModel {
     /// <summary>Loads a model from a GGUF file, the format of llama.cpp. It holds the settings, the tokenizer and the weights.</summary>
     /// <param name="path">File to read. The same families are supported as for <see cref="Load"/>.</param>
     /// <param name="type">Number type for the weights, or null for 32-bit floats. The packed numbers of the file are unpacked first, so packing them again loses a little.</param>
+    /// <param name="scaling">Recipe to stretch the positions with, instead of that of the file, or null. With it, a model can read longer texts than it was made for.</param>
+    /// <param name="maxLength">Longest text, or null for what the recipe or the file says.</param>
     /// <returns>The model.</returns>
-    public static LanguageModel LoadGguf(string path, NumberType? type = null) {
+    public static LanguageModel LoadGguf(string path, NumberType? type = null, RotaryScaling? scaling = null, int? maxLength = null) {
         using GgufFile file = new(path);
         GgufSettings settings = new(file, path);
         if (!GgufFamilies.All.TryGetValue(settings.Kind, out GgufFamily? family)) {
             throw new NotSupportedException($"{path} holds a model of the type '{settings.Kind}'. Supported are {string.Join(", ", GgufFamilies.All.Keys.Order(StringComparer.Ordinal))}.");
         }
         using JsonDocument config = JsonDocument.Parse(GgufFamilies.Config(settings, family, path).ToJsonString());
-        DecoderPlan plan = ReadPlan(config.RootElement, path);
+        DecoderPlan plan = ReadPlan(config.RootElement, path, scaling, maxLength);
         Gpt network = CreateNetwork(plan, type);
         Dictionary<string, WeightSource> tensors = GgufFamilies.Weights(settings, family);
         WeightMap.Load(plan.Prepare?.Invoke(tensors) ?? tensors, network, plan.Rename, path, outputsFirst: true);
@@ -174,12 +178,12 @@ public sealed partial class LanguageModel {
     /// <param name="config">Content of config.json.</param>
     /// <param name="source">Where it comes from, for error messages.</param>
     /// <returns>The plan.</returns>
-    static DecoderPlan ReadPlan(JsonElement config, string source) {
+    static DecoderPlan ReadPlan(JsonElement config, string source, RotaryScaling? scaling, int? maxLength) {
         ModelSettings settings = new(config, source);
         DecoderPlan plan = settings.Choose(DecoderFamilies.All)(settings);
         settings.Refuse(plan.Options.BothDirections, "attention in both directions (use_bidirectional_attention). Such a model cannot write, but TextEncoder can load it");
         settings.Check();
-        return plan;
+        return plan with { Options = RotaryRecipes.Stretch(plan.Options, plan.IsModern, scaling, maxLength) };
     }
 
     /// <summary>Reads all weights. Large models are spread over several files, and an index names them.</summary>

@@ -1,4 +1,5 @@
 using Grove.Diagnostics;
+using Grove.Generate;
 
 namespace Grove.Examples.Tests;
 
@@ -233,6 +234,32 @@ public class ModelExamples : Example {
         Tensor scores = model.Forward(Tensor.Zeros(1, 10));  // [1, 10, 100]: at each place, a score for every possible next token
         #endregion
         Assert.Equal([1, 10, 100], scores.Shape);
+    }
+
+    [Fact]
+    public void LongTexts() {
+        #region RotaryScaling
+        // Made for 32 tokens, and now for 128. The weights of a trained model stay the same.
+        RotaryScaling recipe = new YarnScaling(4) { OriginalLength = 32 };
+        Gpt model = new(vocabularySize: 100, new TransformerOptions { Features = 64, Layers = 2, MaxLength = 128, RotaryScaling = recipe }, modern: true);
+        Tensor scores = model.Forward(Tensor.Zeros(1, 100));  // [1, 100, 100]
+        #endregion
+        Assert.Equal([1, 100, 100], scores.Shape);
+    }
+
+    [Fact]
+    public void OwnRecipe() {
+        #region RotaryRecipes
+        // Models whose config.json says "rope_type": "halves" now load.
+        RotaryRecipes.Register("halves", settings => settings.Factor is float factor ? new HalvesScaling(factor) : null);
+        #endregion
+        Assert.Contains("halves", RotaryRecipes.Names);
+        Assert.Equal([1, 0.25f], new HalvesScaling(4).Factors(new RotaryHead(4, 10000), 1));
+    }
+
+    /// <summary>Slows the slower half of the pairs down and leaves the faster one.</summary>
+    public sealed record HalvesScaling(float Factor) : RotaryScaling {
+        public override float[] Factors(RotaryHead head, int length) => [.. Enumerable.Range(0, head.Pairs).Select(pair => pair < head.Pairs / 2 ? 1 : 1 / Factor)];
     }
 
     [Fact]

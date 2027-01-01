@@ -87,6 +87,9 @@ public sealed record LayerDetails {
     /// <summary>Turn only this many numbers at the start of each head by their position, as Phi-4 mini does, or null for all. Must be even.</summary>
     public int? RotarySize { get; init; }
 
+    /// <summary>Make the queries of later tokens larger, as Ministral 3 does, or null.</summary>
+    public QueryGrowth? QueryGrowth { get; init; }
+
     /// <summary>Put several feed-forward blocks in the layer, of which each token uses only a few, as OLMoE does, or null for a single one.</summary>
     public LayerExperts? Experts { get; init; }
 }
@@ -131,6 +134,7 @@ public sealed class MultiHeadAttention : Module {
     private readonly bool jointQueryNorms;
     private readonly float? scoreLimit;
     private readonly int? rotarySize;
+    private readonly QueryGrowth? queryGrowth;
 
     /// <summary>Creates the layer.</summary>
     /// <param name="features">Size of each input vector. Must divide by the number of heads.</param>
@@ -149,9 +153,10 @@ public sealed class MultiHeadAttention : Module {
     /// <param name="jointQueryNorms">With queryNormEpsilon, norm all heads together instead of each one, as OLMo 2 does.</param>
     /// <param name="scoreLimit">Bend the scores, so that none is further from 0 than this, as Gemma 2 does, or null.</param>
     /// <param name="rotarySize">With rotary, turn only this many numbers at the start of each head, or null for all.</param>
+    /// <param name="queryGrowth">Make the queries of later tokens larger, as Ministral 3 does, or null. Only for self-attention.</param>
     public MultiHeadAttention(int features, int heads, bool causal = false, int? keyValueHeads = null, bool rotary = false, bool useBias = false, bool skipOutputBias = false, float rotaryBase = 10000,
                               RotaryScaling? rotaryScaling = null, int? headSize = null, float? queryNormEpsilon = null, int? window = null, float? scoreScale = null, bool jointQueryNorms = false,
-                              float? scoreLimit = null, int? rotarySize = null) {
+                              float? scoreLimit = null, int? rotarySize = null, QueryGrowth? queryGrowth = null) {
         if (window is < 1) {
             throw new ArgumentOutOfRangeException(nameof(window), "A position must at least see itself.");
         }
@@ -160,6 +165,7 @@ public sealed class MultiHeadAttention : Module {
         this.jointQueryNorms = jointQueryNorms;
         this.scoreLimit = scoreLimit;
         this.rotarySize = rotarySize;
+        this.queryGrowth = queryGrowth;
         this.rotaryScaling = rotaryScaling;
         this.headSize = headSize;
         this.queryNormEpsilon = queryNormEpsilon;
@@ -240,11 +246,14 @@ public sealed class MultiHeadAttention : Module {
         contextCache?.Stored = (keys, values);
         int past = cache?.Length ?? 0, time = input.Size(1);
         if (rotary && context is null) {
-            if (past > 0 && past <= rotaryScaling?.Border && past + time > rotaryScaling.Border) {
-                throw new InvalidOperationException($"From {rotaryScaling.Border + 1} tokens on, this model turns all positions in another way, so the {past} in the cache no longer fit. Start again with an empty cache and the whole text.");
+            if (past > 0 && rotaryScaling is not null && rotaryScaling.Stage(past) != rotaryScaling.Stage(past + time)) {
+                throw new InvalidOperationException($"With {past + time} tokens, this model turns all positions in another way, so the {past} in the cache no longer fit. Start again with an empty cache and the whole text.");
             }
             queries = Positions.Rope(queries, rotaryBase, past, rotaryScaling, rotarySize);
             keys = Positions.Rope(keys, rotaryBase, past, rotaryScaling, rotarySize);
+        }
+        if (context is null && queryGrowth is not null && past + time > queryGrowth.Every) {
+            queries = queries * Tensor.FromArray(queryGrowth.Factors(past, time), time, 1);
         }
         if (cache is not null) {
             (keys, values) = cache.Append(keys, values);
@@ -441,7 +450,7 @@ public sealed class TransformerEncoderLayer : Module {
         placement = normsLast ? NormPlacement.AfterSum : details.Placement;
         outputFactor = details.OutputFactor;
         attention = AddChild(new MultiHeadAttention(features, heads, causal, keyValueHeads, rotary, attentionBias, skipOutputBias, rotaryBase, rotaryScaling, headSize, queryNorms ? epsilon ?? 1e-6f : null,
-                                                    details.Window, details.AttentionScale, details.JointQueryNorms, details.ScoreLimit, details.RotarySize), "attention");
+                                                    details.Window, details.AttentionScale, details.JointQueryNorms, details.ScoreLimit, details.RotarySize, details.QueryGrowth), "attention");
         feedForward = AddChild(details.Experts is LayerExperts experts ? new MixtureOfExperts(experts.Count, experts.PerToken, CreateFeedForward, experts.SharesAddToOne) : CreateFeedForward(), "feedForward");
         attentionNorm = details.SkipAttentionNorm ? null : AddChild<Module>(CreateNorm(), "attentionNorm");
         feedForwardNorm = AddChild<Module>(CreateNorm(), "feedForwardNorm");
