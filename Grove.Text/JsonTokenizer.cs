@@ -237,6 +237,11 @@ public sealed partial class JsonTokenizer : ITokenizer {
     /// <returns>True if <see cref="SpecialId"/> would find it.</returns>
     public bool HasSpecial(string name) => specialIds.ContainsKey(name);
 
+    /// <summary>Name of a special token, the opposite of <see cref="SpecialId"/>.</summary>
+    /// <param name="id">Token id.</param>
+    /// <returns>Its name, or null if this is not a special token.</returns>
+    public string? SpecialName(int id) => id >= 0 && id < tokens.Length && specialIds.TryGetValue(tokens[id], out int found) && found == id ? tokens[id] : null;
+
     /// <summary>Encodes text without any added tokens in it.</summary>
     private void EncodePart(string text, bool isFirst, List<int> result) {
         text = cleaner.Clean(text);

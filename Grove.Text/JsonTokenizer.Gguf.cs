@@ -7,6 +7,9 @@ namespace Grove.Text;
 public sealed partial class JsonTokenizer {
     const string Words = @"[^\r\n\p{L}\p{N}]?\p{L}+", Rest = @" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", Endings = "(?i:'s|'t|'re|'ve|'m|'ll|'d)";
 
+    /// <summary>Words that are also cut where a small letter is followed by a capital one, as for GPT-4o and Phi-4 mini.</summary>
+    const string Capitals = $@"[^\r\n\p{{L}}\p{{N}}]?[\p{{Lu}}\p{{Lt}}\p{{Lm}}\p{{Lo}}\p{{M}}]*[\p{{Ll}}\p{{Lm}}\p{{Lo}}\p{{M}}]+{Endings}?|[^\r\n\p{{L}}\p{{N}}]?[\p{{Lu}}\p{{Lt}}\p{{Lm}}\p{{Lo}}\p{{M}}]+[\p{{Ll}}\p{{Lm}}\p{{Lo}}\p{{M}}]*{Endings}?";
+
     /// <summary>Kinds of tokens in GGUF.</summary>
     private enum GgufToken { Normal = 1, Unknown, Control, Added, Unused, Byte }
 
@@ -44,7 +47,7 @@ public sealed partial class JsonTokenizer {
         if (joinsBytes) {
             model["merges"] = new JsonArray([.. List("tokenizer.ggml.merges").Select(merge => (JsonNode) (string) merge)]);
             model["ignore_merges"] = isLlama3;
-            normalizer = rules is "qwen2" ? new JsonObject { ["type"] = "NFC" } : null;
+            normalizer = rules is "qwen2" or "olmo" ? new JsonObject { ["type"] = "NFC" } : null;
         } else {
             int unknown = Id("unknown") ?? Array.IndexOf(kinds, GgufToken.Unknown);
             model["merges"] = MergesOf(tokens, kinds, [.. List("tokenizer.ggml.scores").Select(Convert.ToSingle)]);
@@ -74,11 +77,12 @@ public sealed partial class JsonTokenizer {
     private static JsonObject CutterOf(string rules) {
         return rules switch {
             // llama.cpp cuts "refact" before each digit, but the published tokenizers with this name do not. It matters for signs such as "①".
-            "gpt-2" or "gpt2" or "refact" => Bytes(true),
+            "gpt-2" or "gpt2" or "refact" or "olmo" => Bytes(true),
             "smollm" => Sequence(new JsonObject { ["type"] = "Digits", ["individual_digits"] = true }, Bytes(true)),
             "llama-bpe" or "llama3" or "llama-v3" or "dbrx" or "smaug-bpe" => Sequence(Split($@"{Endings}|{Words}|\p{{N}}{{1,3}}|{Rest}"), Bytes(false)),
             "qwen2" => Sequence(Split($@"{Endings}|{Words}|\p{{N}}|{Rest}"), Bytes(false)),
-            _ => throw new NotSupportedException($"The file cuts text by the rules '{rules}'. Known are gpt-2, smollm, refact, llama-bpe, dbrx, smaug-bpe and qwen2.")
+            "gpt-4o" => Sequence(Split($@"{Capitals}|\p{{N}}{{1,3}}| ?[^\s\p{{L}}\p{{N}}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"), Bytes(false)),
+            _ => throw new NotSupportedException($"The file cuts text by the rules '{rules}'. Known are gpt-2, olmo, smollm, refact, llama-bpe, dbrx, smaug-bpe, qwen2 and gpt-4o.")
         };
 
         static JsonObject Bytes(bool cuts) => new() { ["type"] = "ByteLevel", ["add_prefix_space"] = false, ["use_regex"] = cuts };

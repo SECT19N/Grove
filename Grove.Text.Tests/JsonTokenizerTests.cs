@@ -303,6 +303,21 @@ public class JsonTokenizerTests {
         Assert.Equal([0, 1, 2, 3], JsonTokenizer.FromGguf(file).Encode(" ①"));
     }
 
+    /// <summary>The rules "gpt-4o" also cut before a capital letter inside a word, and those of OLMo are the ones of GPT-2 with joined accents.</summary>
+    [Fact]
+    public void KnowsTheRulesOfPhi4AndOlmo() {
+        string[] tokens = ["a", "B", "aB", "Ã", "©", "Ã©"];
+        Dictionary<string, object> file = new() {
+            ["tokenizer.ggml.model"] = "gpt2", ["tokenizer.ggml.pre"] = "gpt-4o", ["tokenizer.ggml.tokens"] = tokens, ["tokenizer.ggml.token_type"] = tokens.Select(_ => (object) 1).ToArray(), ["tokenizer.ggml.merges"] = new object[] { "a B", "Ã ©" }
+        };
+        Assert.Equal([0, 1], JsonTokenizer.FromGguf(file).Encode("aB"));
+        file["tokenizer.ggml.pre"] = "olmo";
+        Assert.Equal([2, 5], JsonTokenizer.FromGguf(file).Encode("aB\u00e9"));
+        file["tokenizer.ggml.tokens"] = tokens = ["e", "Ì", "ģ", "Ã", "©", "Ã©"];
+        file["tokenizer.ggml.merges"] = new object[] { "Ã ©" };
+        Assert.Equal([5], JsonTokenizer.FromGguf(file).Encode("e\u0301"));
+    }
+
     /// <summary>The tokens around a text are read from all three ways to write them down.</summary>
     [Fact]
     public void KnowsTokensAroundText() {
