@@ -17,14 +17,24 @@ public static class Attention {
     /// <param name="keys">What each position offers, [..., contextTime, features].</param>
     /// <param name="mask">Added to the scores: 0 keeps, minus infinity blocks.</param>
     /// <param name="scale">Number to multiply the scores with, or null for 1 / sqrt(features).</param>
+    /// <param name="limit">Bends large scores, so that none is further from 0 than this, as in Gemma 2. Null leaves them.</param>
     /// <returns>Shares shaped [..., time, contextTime]. Each row adds up to 1.</returns>
-    public static Tensor Weights(Tensor queries, Tensor keys, Tensor? mask = null, float? scale = null) {
+    public static Tensor Weights(Tensor queries, Tensor keys, Tensor? mask = null, float? scale = null, float? limit = null) {
         Tensor scores = scale is float factor ? queries.MatMul(keys.T) * factor : queries.MatMul(keys.T) / MathF.Sqrt(queries.Size(-1));
+        if (limit is float most) {
+            scores = Limit(scores, most);
+        }
         if (mask is not null) {
             scores = scores + mask;
         }
         return Activations.Softmax(scores, -1);
     }
+
+    /// <summary>Bends large scores, so that none is further from 0 than a limit: limit * tanh(scores / limit). Small ones hardly change.</summary>
+    /// <param name="scores">Any scores.</param>
+    /// <param name="limit">The limit, above 0.</param>
+    /// <returns>The bent scores.</returns>
+    public static Tensor Limit(Tensor scores, float limit) => (scores / limit).Tanh() * limit;
 
     /// <summary>Compares contents with distances: how well each query fits the distance to each key, plus how well each key fits the distance to each query, as DeBERTa does.</summary>
     /// <param name="queries">What each position is looking for, [batch, heads, time, headSize].</param>
