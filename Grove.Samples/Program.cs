@@ -1,4 +1,4 @@
-﻿using Grove.Samples;
+using Grove.Samples;
 
 // Run with: dotnet run -c Release --project Grove.Samples -- <name> [arguments]
 Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
@@ -23,7 +23,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["bikes"] = ("[svg file]                 predicts rented bikes, with and without knowing the holidays (downloads 0.3 MB once, about a minute)", BikeSample.Run),
     ["unusual"] = ("                       finds broken machines without knowing any (seconds)", _ => UnusualSample.Run()),
     ["cartpole"] = ("[runs]                learns to balance a pole by trying (about 2 minutes)", CartPoleSample.Run),
-    ["draw"] = ("[image file] [updates] [data folder] learns to draw digits (downloads 12 MB once, about 10 minutes)", DrawSample.Run),
+    ["draw"] = ("[image file] [updates] [data folder] learns to draw the digits that are asked for (downloads 12 MB once, about 10 minutes)", DrawSample.Run),
     ["lora"] = ("[data folder]            adapts a finished model to a new task with a small file (LoRA and DoRA)", AdapterSample.Run),
     ["compress"] = ("[data folder] [photo folder] size, speed and accuracy of models in smaller number types", CompressionSample.Run),
     ["order"] = ("[data folder] [epochs]   a photo and a table row in, two answers out", SeveralInputsSample.Run),
