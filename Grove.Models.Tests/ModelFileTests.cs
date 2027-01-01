@@ -106,7 +106,7 @@ public class ModelFileTests {
     /// <summary>A new layer must be added to the list above. The others need special inputs or cannot be saved.</summary>
     [Fact]
     public void NoModuleIsForgotten() {
-        Type[] special = [typeof(Lambda), typeof(Siglip), typeof(Seq2Seq), typeof(Gan), typeof(TimeConditioned), typeof(MaskDetector)];
+        Type[] special = [typeof(Lambda), typeof(Siglip), typeof(Seq2Seq), typeof(Gan), typeof(TimeConditioned), typeof(MaskDetector), typeof(ClassConditioned)];
         IEnumerable<string> all = ((Assembly[]) [typeof(Module).Assembly, typeof(Networks).Assembly, typeof(Trainer).Assembly]).SelectMany(assembly => assembly.GetExportedTypes())
             .Where(type => type.IsSubclassOf(typeof(Module)) && !type.IsAbstract).Except(special).Select(type => type.Name);
         Assert.Empty(all.Except(Examples.Select(example => example.Module.GetType().Name)));
@@ -124,6 +124,20 @@ public class ModelFileTests {
         foreach ((string name, Tensor expected) in model.Forward(photo)) {
             Assert.Equal(expected.ToArray(), loaded.Forward(photo)[name].ToArray());
         }
+    }
+
+    /// <summary>A model that takes wishes draws the same after loading.</summary>
+    [Fact]
+    public void KeepsModelsWithWishes() {
+        Tensor.Seed(1);
+        ClassConditioned model = new(new TimeConditioned(new UNet(1, filters: 4, depth: 1, groupNorm: true), 4), 3, 6);
+        model.Build(Tensor.Zeros(1, 1, 8, 8));
+        ClassConditioned loaded = Assert.IsType<ClassConditioned>(Reload(model));
+        float[] Drawn(ClassConditioned own) {
+            Tensor.Seed(2);
+            return new Diffusion(own.Forward, 10).Sample([3, 1, 8, 8], wish: Tensor.FromArray([0, 1, 2], 3), strength: 2).ToArray();
+        }
+        Assert.Equal(Drawn(model), Drawn(loaded));
     }
 
     /// <summary>Models with named inputs, notes, and smaller number types.</summary>

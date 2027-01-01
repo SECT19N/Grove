@@ -38,6 +38,31 @@ sealed class Corridor : IEnvironment {
 }
 #endregion
 
+#region IContinuousEnvironment
+// Heat a room to 20 degrees. The action is how much to heat: -1 is off, and 1 is full power.
+sealed class Room : IContinuousEnvironment {
+    private float warmth;
+    private int steps;
+
+    public int StateSize => 1;
+    public int ActionSize => 1;
+
+    public float[] Reset(Random random) {
+        (warmth, steps) = (10 + 15 * random.NextSingle(), 0);
+        return State();
+    }
+
+    public StepResult Step(float[] action) {
+        float power = (action[0] + 1) / 2;
+        warmth += 4 * power - 0.1f * warmth;  // the heater, and what is lost through the walls
+        steps++;
+        return new StepResult(State(), -Math.Abs(warmth - 20) / 10, IsOver: false, IsCut: steps is 20);
+    }
+
+    private float[] State() => [(warmth - 20) / 10];  // numbers around 0 are easier to learn from
+}
+#endregion
+
 public class TrainingExamples : Example {
     private readonly TensorDataset points = SyntheticData.Blobs(new Random(1), pointsPerClass: 60, classes: 3);
 
@@ -372,6 +397,21 @@ public class TrainingExamples : Example {
         #endregion
         Check.Close(0.7, reward, 0.01);
         Assert.Equal(1, action);
+    }
+
+    [Fact]
+    public void AgentsWithAmounts() {
+        Tensor.Seed(1);
+        #region ContinuousAgent
+        // Room is a task of our own. Its code is the example of IContinuousEnvironment.
+        ContinuousAgent agent = ContinuousAgent.TrainSac(new Room(), outputs => new Sequential(new Dense(32, Activations.Relu), new Dense(outputs)),
+            new SacOptions { Steps = 3000, WarmupSteps = 300 });
+
+        double reward = agent.Evaluate(new Room(), episodes: 20, new Random(1));  // about -0.5: a few steps until the room is warm, then it stays so
+        float[] action = agent.Act([0]);  // close to 0: half the power keeps 20 degrees
+        #endregion
+        Assert.InRange(reward, -1.5, 0);
+        Assert.InRange(action[0], -0.15, 0.15);
     }
 
     [Fact]

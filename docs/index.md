@@ -31,8 +31,8 @@ Tensor scores = loaded.Predict(images);
 - [Adapters and smaller models](guides/smaller-models.md): LoRA, DoRA and quantization
 - [Working with other programs](guides/other-programs.md): ONNX files, also with 8 bits, and weights from elsewhere
 - [Using the graphics chip](guides/graphics-chip.md): what gets faster, and what does not
-- [Learning by trying](guides/learning-by-trying.md): reinforcement learning with PPO and DQN
-- [Drawing new images](guides/drawing-images.md): diffusion models
+- [Learning by trying](guides/learning-by-trying.md): reinforcement learning with PPO, DQN and SAC, with choices or amounts as actions
+- [Drawing new images](guides/drawing-images.md): diffusion models, asking for a class, and changing images
 
 ## More
 

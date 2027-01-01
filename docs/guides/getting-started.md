@@ -46,6 +46,7 @@ dotnet run -c Release --project Grove.Samples -- forecast
 dotnet run -c Release --project Grove.Samples -- bikes
 dotnet run -c Release --project Grove.Samples -- unusual
 dotnet run -c Release --project Grove.Samples -- cartpole
+dotnet run -c Release --project Grove.Samples -- pendulum
 dotnet run -c Release --project Grove.Samples -- draw digits.png
 ```
 

@@ -77,3 +77,68 @@ public sealed class CartPole : IEnvironment {
 
     private float[] State() => [(float) position, (float) speed, (float) angle, (float) turning];
 }
+
+/// <summary>A task that is learned by trying, where an action is made of amounts: how far to steer, how much to heat, how strong to push.</summary>
+/// <remarks>Train a <see cref="ContinuousAgent"/> on it. If there are only a few possible actions, use <see cref="IEnvironment"/>. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</remarks>
+/// <example><code source="Grove.Examples.Tests/TrainingExamples.cs" region="IContinuousEnvironment" /></example>
+public interface IContinuousEnvironment {
+    /// <summary>How many numbers describe a state.</summary>
+    int StateSize { get; }
+
+    /// <summary>How many numbers make one action, such as 2 for steering and gas.</summary>
+    int ActionSize { get; }
+
+    /// <summary>Starts a new episode.</summary>
+    /// <param name="random">Random number source for the start.</param>
+    /// <returns>The first state. Every state is an array of its own.</returns>
+    float[] Reset(Random random);
+
+    /// <summary>Does something.</summary>
+    /// <param name="action">Numbers from -1 to 1. The task turns them into its own units.</param>
+    /// <returns>What happened. After the end of an episode, call <see cref="Reset"/> first.</returns>
+    StepResult Step(float[] action);
+}
+
+/// <summary>A pendulum hangs on a motor that is too weak to lift it. It has to be swung higher and higher, and then kept upright with as little force as possible.</summary>
+/// <remarks>
+/// <para>Use it to check that a method works before trying your own task. An agent that does nothing gets about -1200 per episode, and a good one about -150. It is never 0, because the swinging takes time.</para>
+/// <para>The classic task with the usual constants. The action is the force of the motor, where 1 is the largest. The state is the cosine and sine of the angle and the speed. Each episode is cut off after 200 steps. More in the <see href="https://sect19n.github.io/Grove/guides/learning-by-trying.html">guide</see>.</para>
+/// </remarks>
+public sealed class Pendulum : IContinuousEnvironment {
+    const double Gravity = 10, Mass = 1, Length = 1, Seconds = 0.05, LargestForce = 2, LargestSpeed = 8;
+
+    private readonly int longest;
+    private double angle, speed;
+    private int steps;
+
+    /// <summary>Creates the task.</summary>
+    /// <param name="longest">Steps after which an episode is cut off.</param>
+    public Pendulum(int longest = 200) => this.longest = longest;
+
+    /// <inheritdoc/>
+    public int StateSize => 3;
+
+    /// <inheritdoc/>
+    public int ActionSize => 1;
+
+    /// <inheritdoc/>
+    public float[] Reset(Random random) {
+        (angle, speed, steps) = ((2 * random.NextDouble() - 1) * Math.PI, 2 * random.NextDouble() - 1, 0);
+        return State();
+    }
+
+    /// <inheritdoc/>
+    public StepResult Step(float[] action) {
+        if (action is not [>= -1 and <= 1]) {
+            throw new ArgumentException($"The action is one number from -1 to 1, not [{string.Join(", ", action)}].", nameof(action));
+        }
+        double force = LargestForce * action[0], lean = Math.IEEERemainder(angle, 2 * Math.PI);                 // 0 is upright
+        double cost = lean * lean + 0.1 * speed * speed + 0.001 * force * force;
+        speed = Math.Clamp(speed + Seconds * (3 * Gravity / (2 * Length) * Math.Sin(angle) + 3 / (Mass * Length * Length) * force), -LargestSpeed, LargestSpeed);
+        angle += Seconds * speed;
+        steps++;
+        return new StepResult(State(), (float) -cost, IsOver: false, IsCut: steps >= longest);
+    }
+
+    private float[] State() => [(float) Math.Cos(angle), (float) Math.Sin(angle), (float) speed];
+}

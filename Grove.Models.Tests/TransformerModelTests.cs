@@ -245,6 +245,113 @@ public class TransformerModelTests {
         Assert.Equal([2, 3, 8, 8], new Diffusion(images.Forward, 5).Sample([2, 3, 8, 8], noise: 1).Shape);
     }
 
+    /// <summary>Two classes with known bell curves, and a perfect model for them. The class decides where the samples end up, and the model gets "no wish" and a strength of 1 as they are meant.</summary>
+    [Fact]
+    public void WishesReachTheModel() {
+        Tensor.Seed(6);
+        const float Spread = 0.2f;
+        List<float[]> asked = [];
+        Diffusion? process = null;
+        process = new Diffusion((noisy, times, wish) => {
+            asked.Add(wish.ToArray());
+            float kept = (float) process!.AlphaBar[(int) times.ToArray()[0]];
+            return MathF.Sqrt(1 - kept) * (noisy - MathF.Sqrt(kept) * wish.Reshape(-1, 1)) / (kept * Spread * Spread + 1 - kept);
+        }, 500);
+        // The class is the center here. So "no wish" has the center -1, and strength 3 gives the center -1 + 3 * (c + 1).
+        Tensor wanted = Tensor.Cat(0, Tensor.Zeros(2000), Tensor.Full(2, 2000));
+        foreach ((float strength, float first, float second) in new[] { (1f, 0f, 2f), (3f, 2f, 8f), (0f, -1f, -1f) }) {
+            asked.Clear();
+            Tensor samples = process.Sample([4000, 1], 100, clip: false, wish: wanted, strength: strength);
+            Assert.Equal(first, samples.Slice(0, 0, 2000).Mean().Item(), 0.03);
+            Assert.Equal(second, samples.Slice(0, 2000, 4000).Mean().Item(), 0.03);
+            Assert.Equal(strength is 1 ? 100 : 200, asked.Count);
+        }
+        asked.Clear();
+        Assert.Equal(-1, process.Sample([2000, 1], 50, clip: false).Mean().Item(), 0.03);
+        Assert.All(asked, row => Assert.All(row, value => Assert.Equal(-1, value)));
+    }
+
+    /// <summary>Some wishes are left out while learning, whole rows at a time. Wishes can have several numbers.</summary>
+    [Fact]
+    public void WishesAreForgotten() {
+        Tensor.Seed(6);
+        Tensor seen = Tensor.Zeros(1);
+        Diffusion process = new((noisy, _, wish) => {
+            seen = wish;
+            return noisy;
+        }, 10, noWish: Tensor.FromArray([7, 8], 2));
+        process.Loss(Tensor.Randn(1000, 3), new Random(1), Tensor.Zeros(1000, 2), forget: 0.3);
+        float[][] rows = [.. seen.ToArray().Chunk(2)];
+        Assert.All(rows, row => Assert.True(row is [0, 0] or [7, 8]));
+        Assert.InRange(rows.Count(row => row[0] is 7), 250, 350);
+        process.Loss(Tensor.Randn(4, 3), new Random(1));
+        Assert.Equal([7, 8, 7, 8, 7, 8, 7, 8], seen.ToArray());
+    }
+
+    /// <summary>A model learns two classes, and draws the wanted one.</summary>
+    [Fact]
+    public void DrawsTheWantedClass() {
+        Tensor.Seed(7);
+        Random random = new(7);
+        ClassConditioned model = new(new TimeConditioned(Networks.Mlp([64, 64], 1)), 2, 4);
+        Diffusion process = new(model.Forward, 50);
+        Train(model, new AdamW(0.003f), 800, () => {
+            Tensor classes = RandomIds(random, 0, 2, 128);
+            return process.Loss(classes.Reshape(128, 1) * 1.6f - 0.8f, random, classes);
+        });
+        foreach (float strength in (float[]) [1, 2]) {
+            float[] samples = process.Sample([200, 1], wish: Tensor.Cat(0, Tensor.Zeros(100), Tensor.Ones(100)), strength: strength).ToArray();
+            Assert.True(samples.Index().Count(sample => MathF.Abs(sample.Item - (sample.Index < 100 ? -0.8f : 0.8f)) < 0.25f) > 190, "nearly all samples should show the wanted class");
+        }
+        Assert.InRange(process.Sample([200, 1]).ToArray().Count(value => value > 0), 50, 150);
+    }
+
+    /// <summary>The kept part stays exactly the same, the rest changes, and a change of 0 does nothing.</summary>
+    [Fact]
+    public void RedrawKeepsTheRest() {
+        Tensor.Seed(8);
+        ClassConditioned network = new(new TimeConditioned(new UNet(1, filters: 4, depth: 1), 4), 3, 4);
+        Diffusion process = new(network.Forward, 20);
+        Tensor image = Tensor.Rand(2, 1, 8, 8) * 2f - 1f, mask = Tensor.Cat(2, Tensor.Zeros(1, 1, 4, 8), Tensor.Ones(1, 1, 4, 8));
+        foreach ((double change, double noise, Tensor? wish) in new[] { (1, 0, null), (0.5, 1, Tensor.FromArray([0, 2], 2)) }) {
+            Tensor changed = process.Redraw(image, change, mask, sampleSteps: 10, noise: noise, wish: wish, strength: 2);
+            Assert.Equal(image.Slice(2, 0, 4).ToArray(), changed.Slice(2, 0, 4).ToArray());
+            Assert.True((image - changed).Slice(2, 4, 8).Abs().Mean().Item() > 0.05f);
+        }
+        Assert.Equal(image.ToArray(), process.Redraw(image, 0).ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => process.Redraw(image, 1.5));
+    }
+
+    /// <summary>The smaller the change, the closer the result stays to the image. For a perfect model, a formula says how close.</summary>
+    [Fact]
+    public void SmallChangesStayClose() {
+        Tensor.Seed(9);
+        Diffusion? process = null;
+        process = new Diffusion((noisy, times) => {
+            float kept = (float) process!.AlphaBar[(int) times.ToArray()[0]];
+            return MathF.Sqrt(1 - kept) * noisy / (kept * 0.25f + 1 - kept);                         // for samples with middle 0 and width 0.5
+        }, 200, cosine: true);
+        Tensor image = Tensor.Randn(2000, 1) * 0.5f;
+        foreach ((double change, int step) in new[] { (0.1, 19), (0.4, 79), (0.7, 139), (1, 199) }) {
+            // Without new noise, removing it only shrinks the noisy samples back to the width 0.5.
+            double kept = process.AlphaBar[step], shrink = 0.5 / Math.Sqrt(0.25 * kept + 1 - kept);
+            double expected = Math.Sqrt(0.25 * Math.Pow(1 - shrink * Math.Sqrt(kept), 2) + (1 - kept) * shrink * shrink);
+            Assert.Equal(expected, (process.Redraw(image, change, clip: false) - image).Square().Mean().Sqrt().Item(), 0.03);
+        }
+    }
+
+    /// <summary>Wishes that do not fit give an error that says why.</summary>
+    [Fact]
+    public void WrongWishesAreRefused() {
+        TimeConditioned plain = new(Networks.Mlp([4], 1));
+        Assert.Contains("takes no wish", Assert.Throws<ArgumentException>(() => new Diffusion(plain.Forward, 5).Sample([2, 1], wish: Tensor.Zeros(2))).Message);
+        ClassConditioned model = new(new TimeConditioned(Networks.Mlp([4], 1)), 3);
+        Diffusion process = new(model.Forward, 5);
+        Assert.Throws<ArgumentException>(() => process.Sample([2, 1], wish: Tensor.Zeros(3)));
+        Assert.Throws<ArgumentException>(() => process.Loss(Tensor.Zeros(2, 1), new Random(1), Tensor.Zeros(2, 1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => process.Sample([2, 1], wish: Tensor.Full(3, 2)));
+    }
+
     /// <summary>Distances have the groups of the published formula of T5: exact up to 7, then wider and wider, and 16 more for later positions.</summary>
     [Fact]
     public void SortsDistances() {
