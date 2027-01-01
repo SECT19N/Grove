@@ -24,6 +24,8 @@ dotnet run -c Release --project Grove.Samples -- images C:\my\images 64 20
 dotnet run -c Release --project Grove.Samples -- finetune C:\my\images
 dotnet run -c Release --project Grove.Samples -- recognize photo.jpg
 dotnet run -c Release --project Grove.Samples -- heatmap photo.jpg
+dotnet run -c Release --project Grove.Samples -- detect masks
+dotnet run -c Release --project Grove.Samples -- cells
 dotnet run -c Release --project Grove.Samples -- table houses.csv price
 dotnet run -c Release --project Grove.Samples -- sounds
 dotnet run -c Release --project Grove.Samples -- speech

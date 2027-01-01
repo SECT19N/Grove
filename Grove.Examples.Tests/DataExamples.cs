@@ -319,6 +319,22 @@ public class DataExamples : Example {
     }
 
     [Fact]
+    public void CountObjects() {
+        #region ObjectNumbers
+        // Two objects, 1 and 2, that touch each other.
+        Tensor numbers = Tensor.FromArray([1, 1, 1, 2, 2, 2,
+                                           1, 1, 1, 2, 2, 2], 2, 6);
+        Tensor classes = ObjectNumbers.WithBorders(numbers);  // 1 1 2 2 1 1: train a U-Net with these three classes
+
+        // After training, number the areas in its answer. Without the border, they no longer touch.
+        Tensor areas = ObjectNumbers.Separate(classes);  // 1 1 0 0 2 2
+        int count = (int) areas.Max().Item();  // 2
+        #endregion
+        Assert.Equal(2, count);
+        Assert.Equal([1, 1, 0, 0, 2, 2], areas.ToArray()[..6]);
+    }
+
+    [Fact]
     public void PreparedOnce() {
         WritePhotos("images/cats", 3);
         #region PackedDataset

@@ -281,6 +281,35 @@ public sealed class Chart {
         return new Chart(title, svg, Width, 36 + (images.Count + perRow - 1) / perRow * rowHeight + 6, []);
     }
 
+    /// <summary>The colors of the charts, as red, green and blue.</summary>
+    static readonly (int Red, int Green, int Blue)[] AreaColors = [(37, 125, 224), (244, 114, 48), (0, 184, 148), (242, 166, 0), (238, 127, 172), (0, 138, 23), (106, 76, 226), (236, 70, 71)];
+
+    /// <summary>Number of different colors for areas.</summary>
+    internal static int AreaColorCount => AreaColors.Length;
+
+    /// <summary>Lays a color over areas of a picture, such as the classes of a mask or the shapes of single objects. Use the result with <see cref="Images"/> or <see cref="Frames"/>.</summary>
+    /// <param name="image">Picture shaped [1 or 3, height, width] with values from 0 to 1. It becomes gray, so that the colors stand out.</param>
+    /// <param name="numbers">A number per pixel, [height, width]. Each number has a color, and 0 and below have none. After eight numbers, the colors start again.</param>
+    /// <param name="strength">0 shows only the picture, and 1 only the colors.</param>
+    /// <returns>Picture shaped [3, height, width].</returns>
+    public static Tensor Paint(Tensor image, Tensor numbers, float strength = 0.55f) {
+        if (image.Rank is not 3 || image.Size(0) is not (1 or 3) || !numbers.Shape.AsSpan().SequenceEqual(image.Shape.AsSpan(1))) {
+            throw new ArgumentException($"The picture must be [1 or 3, height, width] and the numbers [height, width], not [{string.Join(", ", image.Shape)}] and [{string.Join(", ", numbers.Shape)}].", nameof(numbers));
+        }
+        int channels = image.Size(0), area = numbers.Size(0) * numbers.Size(1);
+        float[] pixels = image.ToArray(), marks = numbers.ToArray(), painted = new float[3 * area];
+        for (int i = 0; i < area; i++) {
+            float gray = channels is 1 ? pixels[i] : 0.299f * pixels[i] + 0.587f * pixels[area + i] + 0.114f * pixels[2 * area + i];
+            int index = (int) marks[i];
+            (int red, int green, int blue) = index > 0 ? AreaColors[(index - 1) % AreaColors.Length] : default;
+            float own = index > 0 ? strength : 0;
+            painted[i] = gray + own * (red / 255f - gray);
+            painted[area + i] = gray + own * (green / 255f - gray);
+            painted[2 * area + i] = gray + own * (blue / 255f - gray);
+        }
+        return Tensor.FromArray(painted, 3, image.Size(1), image.Size(2));
+    }
+
     /// <summary>Pictures with frames around objects.</summary>
     /// <param name="title">Heading.</param>
     /// <param name="images">Images shaped [channels, height, width] with 1 or 3 channels and values from 0 to 1.</param>

@@ -126,8 +126,11 @@ static class BatchMixing {
 /// <param name="Image">Tensor shaped [channels, height, width].</param>
 /// <param name="Boxes">Left, top, right and bottom of each object in pixels, [boxes, 4], or null.</param>
 /// <param name="Labels">Class of each box, or null.</param>
-/// <param name="Mask">Class of each pixel, [height, width], or null.</param>
+/// <param name="Mask">Class of each pixel, [height, width], or null. See also <see cref="IsMaskOfBoxes"/>.</param>
 public sealed record AnnotatedImage(Tensor Image, Tensor? Boxes = null, int[]? Labels = null, Tensor? Mask = null) {
+    /// <summary>The mask does not hold classes, but the row of the box that each pixel belongs to, counted from 1, or 0. If boxes disappear, the others get new numbers.</summary>
+    public bool IsMaskOfBoxes { get; init; }
+
     /// <summary>Changes the image and moves the boxes and the mask along.</summary>
     /// <param name="transform">Any image transform. Pipelines and random choices work too.</param>
     /// <param name="random">Random number source.</param>
@@ -152,8 +155,13 @@ public sealed record AnnotatedImage(Tensor Image, Tensor? Boxes = null, int[]? L
             return result;
         }
         (Tensor boxes, int[] kept) = geometry.ApplyToBoxes(Boxes);
-        return result with { Boxes = boxes, Labels = Labels is null ? null : Array.ConvertAll(kept, row => Labels[row]) };
+        return result with {
+            Boxes = boxes, Labels = Labels is null ? null : Array.ConvertAll(kept, row => Labels[row]),
+            Mask = result.Mask is Tensor mask && IsMaskOfBoxes ? Renumber(mask, number => Array.IndexOf(kept, number - 1) + 1) : result.Mask
+        };
     }
+
+    static Tensor Renumber(Tensor mask, Func<int, int> change) => Tensor.FromArray(Array.ConvertAll(mask.ToArray(), number => number > 0 ? (float) change((int) number) : 0), mask.Shape);
 
     /// <summary>Joins four images around a random point, each shrunk to fit its corner.</summary>
     /// <param name="images">Exactly four images with the same channels.</param>
@@ -174,13 +182,17 @@ public sealed record AnnotatedImage(Tensor Image, Tensor? Boxes = null, int[]? L
             parts[part] = images[part].Apply(Geometry.Rectangle(0, 0, image.Size(2), image.Size(1), partHeight, partWidth));
             if (parts[part].Boxes is Tensor own) {
                 int left = part % 2 is 0 ? 0 : splitX, top = part < 2 ? 0 : splitY;
+                int before = boxes.Sum(box => box.Size(0));
+                if (parts[part] is { IsMaskOfBoxes: true, Mask: Tensor mask }) {
+                    parts[part] = parts[part] with { Mask = Renumber(mask, number => number + before) };
+                }
                 boxes.Add(own + Tensor.FromArray([left, top, left, top], 4));
             }
         }
         Tensor Join(Func<AnnotatedImage, Tensor> choose) => Tensor.Cat(-2, Tensor.Cat(-1, choose(parts[0]), choose(parts[1])), Tensor.Cat(-1, choose(parts[2]), choose(parts[3])));
         return new AnnotatedImage(Join(part => part.Image), boxes.Count is 0 ? null : Tensor.Cat(0, [.. boxes]),
                                   parts.Any(part => part.Labels is null) ? null : [.. parts.SelectMany(part => part.Labels!)],
-                                  parts.Any(part => part.Mask is null) ? null : Join(part => part.Mask!));
+                                  parts.Any(part => part.Mask is null) ? null : Join(part => part.Mask!)) { IsMaskOfBoxes = parts.All(part => part.IsMaskOfBoxes) };
     }
 
     private AnnotatedImage Bend(ElasticDeform elastic, Random random) {

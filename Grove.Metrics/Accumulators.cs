@@ -20,6 +20,18 @@ public abstract class Metric {
     public abstract double Compute();
 }
 
+/// <summary>A score that sees all outputs of a model with several, and all targets at once.</summary>
+/// <remarks>Derive from it if a score needs more than one output. To score a single one, wrap a usual metric in an <see cref="OutputMetric"/>.</remarks>
+public abstract class NamedMetric : Metric {
+    /// <summary>Adds a batch.</summary>
+    /// <param name="predictions">Model outputs by name.</param>
+    /// <param name="targets">True values by name.</param>
+    public abstract void Update(IReadOnlyDictionary<string, Tensor> predictions, IReadOnlyDictionary<string, Tensor> targets);
+
+    /// <inheritdoc/>
+    public override void Update(Tensor prediction, Tensor target) => throw new NotSupportedException($"The metric '{Name}' needs a model with named outputs.");
+}
+
 /// <summary>Mean of a value per sample or element.</summary>
 public abstract class MeanMetric : Metric {
     private double sum;

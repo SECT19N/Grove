@@ -97,15 +97,24 @@ public static class VisionMetrics {
     /// <param name="truths">Real objects of all images. Their score is not used.</param>
     /// <param name="overlap">Smallest overlap that counts as a hit.</param>
     /// <returns>Score from 0 to 1.</returns>
-    public static double MeanAveragePrecision(IEnumerable<Detection> detections, IEnumerable<Detection> truths, float overlap = 0.5f) {
+    public static double MeanAveragePrecision(IEnumerable<Detection> detections, IEnumerable<Detection> truths, float overlap = 0.5f)
+        => MeanAveragePrecision(detections, truths, (found, truth) => BoxIou(found.Box, truth.Box), overlap);
+
+    /// <summary>Mean average precision with any way to compare two objects, such as the overlap of their masks.</summary>
+    /// <param name="detections">Found objects of all images.</param>
+    /// <param name="truths">Real objects of all images. Their score is not used.</param>
+    /// <param name="measure">Gets a found and a real object of the same image, and returns their overlap from 0 to 1.</param>
+    /// <param name="overlap">Smallest overlap that counts as a hit.</param>
+    /// <returns>Score from 0 to 1.</returns>
+    public static double MeanAveragePrecision(IEnumerable<Detection> detections, IEnumerable<Detection> truths, Func<Detection, Detection, float> measure, float overlap = 0.5f) {
         ILookup<int, Detection> found = detections.ToLookup(detection => detection.Class);
         double[] scores = [.. truths.GroupBy(truth => truth.Class).Select(group => {
             Dictionary<int, List<Detection>> open = group.GroupBy(truth => truth.Image).ToDictionary(image => image.Key, image => image.ToList());
             bool[] hits = [.. found[group.Key].OrderByDescending(detection => detection.Score).Select(detection => {
                 // Each real box can be found only once, so repeats count as mistakes.
                 List<Detection> candidates = open.GetValueOrDefault(detection.Image, []);
-                Detection? best = candidates.MaxBy(truth => BoxIou(detection.Box, truth.Box));
-                return best is not null && BoxIou(detection.Box, best.Box) >= overlap && candidates.Remove(best);
+                Detection? best = candidates.MaxBy(truth => measure(detection, truth));
+                return best is not null && measure(detection, best) >= overlap && candidates.Remove(best);
             })];
             return AveragePrecision(hits, group.Count());
         })];
@@ -118,4 +127,10 @@ public static class VisionMetrics {
 /// <param name="Class">Class id.</param>
 /// <param name="Score">How sure the model is.</param>
 /// <param name="Box">Left, top, right and bottom.</param>
-public sealed record Detection(int Image, int Class, float Score, float[] Box);
+public sealed record Detection(int Image, int Class, float Score, float[] Box) {
+    /// <summary>1 for each pixel that belongs to the object and 0 for all others, [height, width], or null if only the box is known.</summary>
+    public Tensor? Mask { get; init; }
+
+    /// <summary>Number of a real object in a picture that holds an object number per pixel, or 0 if there is none.</summary>
+    public int Number { get; init; }
+}

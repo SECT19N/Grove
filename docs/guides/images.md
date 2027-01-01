@@ -162,7 +162,53 @@ foreach (Detection found in model.Find(validation.First().Input)) {
 - `map50` counts a box as right if it overlaps the real one by half. `map` also asks for exact boxes.
 - `TransformExtensions.Mosaic` sometimes joins four photos into one, which helps with small datasets.
 - With `Examples` in `HtmlReport`, the report shows the photos with their boxes.
-- The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.91 for `map50` and 0.51 for `map` after 20 epochs, in about 8 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+- The sample `detect` finds pedestrians after training on 136 street photos. On 34 others it reached 0.94 for `map50` and 0.49 for `map` after 20 epochs, in about 5 minutes. These photos show mostly large, clearly visible people. Small objects in crowded scenes are harder and were not tested.
+
+## The shape of each object
+
+`UNet` says which pixels belong to a person, but two people who touch become one area. `Detector` tells them apart, but gives only boxes. A `MaskDetector` gives a box and a mask for each object:
+
+```csharp
+DetectionDataset photos = DetectionDataset.FromMasks("photos", "masks", "person").WithMasks();              // or FromCoco(...).WithMasks()
+DataLoader training = new(photos, 8, shuffle: true, transform: augment.OnBoxes(), collate: Collate.Boxes, workers: 4);      // the same as for boxes
+
+MaskDetector model = new(new Detector(backbone, photos.Classes.Length));
+Trainer trainer = new(model, new MaskDetectionLoss(), new AdamW(0.001f), new TrainingOptions {
+    Epochs = 20, ClipNorm = 10, Metrics = [new OutputMetric("objects", DetectionPrecision.AtHalf()), MaskPrecision.AtHalf(), MaskPrecision.Strict()]
+});
+trainer.Fit(training, validation);
+
+foreach (Detection found in model.Find(image)) {
+    Console.WriteLine($"{found.Score:P0}: {found.Mask!.Sum().Item()} pixels");                             // the mask is as large as the image
+}
+```
+
+The network draws 32 basic masks for the whole image, and each object says how to mix them into its own. This is the idea of YOLACT.
+
+The samples `detect` and `detect masks` train on the same 136 street photos and are measured on the same 34 others, with 20 epochs on an i5-1135G7:
+
+| | Boxes, half overlap | Boxes, strict | Masks, half overlap | Masks, strict | Time |
+|---|---|---|---|---|---|
+| `Detector` | 0.94 | 0.49 | | | 5 min |
+| `MaskDetector` | 0.95 | 0.53 | 0.91 | 0.52 | 8 min |
+
+This is one run each. With so few photos, differences of a few hundredths mean nothing.
+
+- The outlines in COCO files work as polygons and as runs of pixels. YOLO files with boxes have no shapes.
+- Each pixel belongs to only one object in the training data. Where objects overlap in a COCO file, the smaller one gets it.
+- With `Examples` in `HtmlReport`, the report shows the real shapes next to those of the model. `Chart.Paint` colors any picture with object numbers.
+
+### Counting with a U-Net
+
+For round things that touch but do not overlap, such as cells, there is a simpler way. The network learns a third class, the border between two objects. Without the borders, the objects are separate areas that can be numbered:
+
+```csharp
+Tensor classes = ObjectNumbers.WithBorders(numbers, reach: 2);                                              // training target: 0 background, 1 inside, 2 border
+Tensor areas = ObjectNumbers.Separate(answer, leastArea: 8);                                                // a number for each area in the answer of the network
+int count = (int) areas.Max().Item();
+```
+
+The sample `cells` counts 4 to 14 made-up cells per image, most of which touch another one. A U-Net without borders was off by 6.5 cells on average and never right. With borders, all 100 counts were right, after 22 seconds of training. Real photos from a microscope are harder than these clean images and were not tested.
 
 ## Seeing where a model looks
 

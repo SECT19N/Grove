@@ -21,9 +21,16 @@ public static class Collate {
         => Join(samples, tensors => PadAll(tensors, inputValue), tensors => PadAll(tensors, targetValue));
 
     /// <summary>Joins images of one size with their objects from a <see cref="DetectionDataset"/>. Rows of class -1 fill up images with fewer objects.</summary>
-    /// <param name="samples">Images and rows of class, left, top, right and bottom.</param>
-    /// <returns>Images shaped [batch, channels, height, width] and objects shaped [batch, most objects, 5].</returns>
+    /// <param name="samples">Images and rows of class, left, top, right and bottom. Samples from <see cref="DetectionDataset.WithMasks"/> work too.</param>
+    /// <returns>Images shaped [batch, channels, height, width] and objects shaped [batch, most objects, 5]. With masks also those, [batch, height, width].</returns>
     public static Sample Boxes(IReadOnlyList<Sample> samples) {
+        if (samples[0] is MultiSample) {
+            MultiSample[] named = [.. samples.Cast<MultiSample>()];
+            Sample plain = Boxes([.. named.Select(sample => new Sample(sample.Inputs[DetectionDataset.ImageName], sample.Targets[DetectionDataset.ObjectsName]))]);
+            return new MultiSample(new Dictionary<string, Tensor> { [DetectionDataset.ImageName] = plain.Input }, new Dictionary<string, Tensor> {
+                [DetectionDataset.ObjectsName] = plain.Target, [DetectionDataset.MasksName] = Tensor.Stack(0, Array.ConvertAll(named, sample => sample.Targets[DetectionDataset.MasksName]))
+            });
+        }
         int most = Math.Max(1, samples.Max(sample => sample.Target.Size(0)));
         float[] rows = new float[samples.Count * most * DetectionDataset.ObjectSize];
         Array.Fill(rows, DetectionDataset.NoObject);

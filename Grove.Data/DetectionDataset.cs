@@ -8,6 +8,7 @@ namespace Grove.Data;
 /// <summary>Photos with boxes around objects. The input of each sample is the photo, and each row of its target is one object: class, left, top, right and bottom in pixels.</summary>
 /// <remarks>
 /// <para>Use it to find objects and where they are. Train a <c>Detector</c> on it.</para>
+/// <para>With <see cref="WithMasks"/>, each sample also has the shapes of its objects.</para>
 /// <para>Use <see cref="TransformExtensions.OnBoxes"/> to resize and augment, and <see cref="Collate.Boxes"/> to join photos with different numbers of objects. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="DetectionDataset" /></example>
@@ -18,19 +19,35 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
     /// <summary>Class of rows that only fill up a batch.</summary>
     public const int NoObject = -1;
 
+    /// <summary>Name of the photo in samples with masks.</summary>
+    public const string ImageName = "image";
+
+    /// <summary>Name of the rows of objects in samples with masks.</summary>
+    public const string ObjectsName = "objects";
+
+    /// <summary>Name of the object numbers per pixel in samples with masks.</summary>
+    public const string MasksName = "masks";
+
+    /// <summary>Returns the number of the object in each pixel for a photo of the given height and width, [height, width]. The first object has the number 1.</summary>
+    private delegate Tensor MaskReader(int height, int width);
+
     /// <summary>Returns the rows of all objects for a photo of the given height and width.</summary>
     private delegate float[] ObjectReader(int height, int width);
 
     private readonly (string Image, ObjectReader Objects)[] entries;
     private readonly string source;
+    private readonly MaskReader[]? masks;
+    private readonly Func<DetectionDataset>? withMasks;
 
-    private DetectionDataset(IEnumerable<string> classes, List<(string Image, ObjectReader Objects)> entries, string source) {
+    private DetectionDataset(IEnumerable<string> classes, List<(string Image, ObjectReader Objects)> entries, string source, List<MaskReader>? masks = null, Func<DetectionDataset>? withMasks = null) {
         if (entries.Count is 0) {
             throw new ArgumentException($"There are no photos with boxes in {source}.");
         }
         Classes = [.. classes];
         this.entries = [.. entries];
         this.source = source;
+        this.masks = masks?.ToArray();
+        this.withMasks = withMasks;
     }
 
     /// <summary>Names of the classes.</summary>
@@ -44,12 +61,24 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
         get {
             Tensor photo = ImageFile.Read(entries[index].Image, 3);
             float[] objects = entries[index].Objects(photo.Size(1), photo.Size(2));
-            return new Sample(photo, Tensor.FromArray(objects, objects.Length / ObjectSize, ObjectSize));
+            Tensor rows = Tensor.FromArray(objects, objects.Length / ObjectSize, ObjectSize);
+            if (masks is null) {
+                return new Sample(photo, rows);
+            }
+            Tensor numbers = masks[index](photo.Size(1), photo.Size(2));
+            return numbers.Shape.AsSpan().SequenceEqual(photo.Shape.AsSpan(1)) ? new MultiSample(new Dictionary<string, Tensor> { [ImageName] = photo }, new Dictionary<string, Tensor> { [ObjectsName] = rows, [MasksName] = numbers })
+                : throw new InvalidDataException($"{entries[index].Image} has {photo.Size(1)} x {photo.Size(2)} pixels, but its mask {numbers.Size(0)} x {numbers.Size(1)}.");
         }
     }
 
+    /// <summary>The same photos, together with the shape of each object. Train a <c>MaskDetector</c> on them.</summary>
+    /// <returns>A dataset of <see cref="MultiSample"/> with the input "image" and the targets "objects" and "masks". In the masks, [height, width], each pixel holds the row of its object, counted from 1, or 0. Where objects overlap, a pixel belongs to only one of them.</returns>
+    /// <exception cref="InvalidOperationException">The data has only boxes, as YOLO files do.</exception>
+    public DetectionDataset WithMasks() => masks is not null ? this
+        : withMasks?.Invoke() ?? throw new InvalidOperationException("This data has only boxes and no shapes. Use FromMasks, or FromCoco with outlines.");
+
     /// <inheritdoc/>
-    public string Version => $"boxes|{source}|{string.Join(',', Classes)}|" + string.Join('|', entries.Select(entry => $"{entry.Image}:{Stamp(entry.Image)}"));
+    public string Version => $"{(masks is null ? "boxes" : "masks")}|{source}|{string.Join(',', Classes)}|" + string.Join('|', entries.Select(entry => $"{entry.Image}:{Stamp(entry.Image)}"));
 
     /// <summary>Reads the format of YOLO: one text file per photo with a line per object, "class centerX centerY width height", as shares of the photo.</summary>
     /// <param name="images">Folder with the photos.</param>
@@ -93,13 +122,16 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
     /// <param name="images">Folder with the photos.</param>
     /// <param name="annotations">The JSON file. Its class numbers may have gaps. Entries that mark a whole crowd are left out.</param>
     /// <returns>The dataset, with the photos that the file names.</returns>
-    public static DetectionDataset FromCoco(string images, string annotations) {
+    public static DetectionDataset FromCoco(string images, string annotations) => FromCoco(images, annotations, withMasks: false);
+
+    private static DetectionDataset FromCoco(string images, string annotations, bool withMasks) {
         try {
             using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(annotations));
             JsonElement root = document.RootElement;
             (long Id, string Name)[] categories = [.. root.GetProperty("categories").EnumerateArray().Select(entry => (entry.GetProperty("id").GetInt64(), entry.GetProperty("name").GetString()!)).OrderBy(entry => entry.Item1)];
             Dictionary<long, int> classes = categories.Index().ToDictionary(entry => entry.Item.Id, entry => entry.Index);
             Dictionary<long, List<float[]>> objects = [];
+            Dictionary<long, List<Outline>> outlines = [];
             foreach (JsonElement entry in root.GetProperty("annotations").EnumerateArray()) {
                 if (entry.TryGetProperty("iscrowd", out JsonElement crowd) && crowd.ToString() is "1" or "True") {
                     continue;
@@ -110,13 +142,24 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
                     objects[image] = own = [];
                 }
                 own.Add([classes[entry.GetProperty("category_id").GetInt64()], box[0], box[1], box[0] + box[2], box[1] + box[3]]);
+                if (withMasks) {
+                    if (!outlines.TryGetValue(image, out List<Outline>? shapes)) {
+                        outlines[image] = shapes = [];
+                    }
+                    shapes.Add(entry.TryGetProperty("segmentation", out JsonElement segmentation) ? Outline.Read(segmentation)
+                        : throw new InvalidDataException($"{annotations} has an object without a \"segmentation\", so only its box is known."));
+                }
             }
             List<(string, ObjectReader)> entries = [];
+            List<MaskReader> masks = [];
             foreach (JsonElement image in root.GetProperty("images").EnumerateArray()) {
-                List<float[]> own = objects.GetValueOrDefault(image.GetProperty("id").GetInt64(), []);
+                long id = image.GetProperty("id").GetInt64();
+                List<float[]> own = objects.GetValueOrDefault(id, []);
+                List<Outline> shapes = outlines.GetValueOrDefault(id, []);
+                masks.Add((height, width) => Outline.Draw(shapes, height, width));
                 entries.Add((Path.Combine(images, image.GetProperty("file_name").GetString()!), (height, width) => [.. own.SelectMany(row => Row(row[0], row[1], row[2], row[3], row[4], height, width))]));
             }
-            return new DetectionDataset(categories.Select(entry => entry.Name), entries, $"{annotations}|{Stamp(annotations)}");
+            return new DetectionDataset(categories.Select(entry => entry.Name), entries, $"{annotations}|{Stamp(annotations)}", withMasks ? masks : null, () => FromCoco(images, annotations, withMasks: true));
         } catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or IndexOutOfRangeException) {
             throw new InvalidDataException($"{annotations} is not a COCO file: {error.Message}", error);
         }
@@ -128,17 +171,21 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
     /// <param name="name">Name of the only class.</param>
     /// <param name="maskEnding">What the name of a mask has more than that of its photo.</param>
     /// <returns>The dataset, with the photos that have a mask.</returns>
-    public static DetectionDataset FromMasks(string images, string masks, string name, string maskEnding = "") {
+    public static DetectionDataset FromMasks(string images, string masks, string name, string maskEnding = "") => FromMasks(images, masks, name, maskEnding, withMasks: false);
+
+    private static DetectionDataset FromMasks(string images, string masks, string name, string maskEnding, bool withMasks) {
         List<(string, ObjectReader)> entries = [];
+        List<MaskReader> readers = [];
         StringBuilder version = new(masks);
         foreach (string image in ImagesIn(images)) {
             string mask = Path.Combine(masks, Path.ChangeExtension(Path.GetRelativePath(images, image), null) + maskEnding + ".png");
             if (File.Exists(mask)) {
                 version.Append(Stamp(mask));
                 entries.Add((image, (_, _) => BoxesAround(ImageFile.ReadNumbers(mask))));
+                readers.Add((_, _) => InOrder(ImageFile.ReadNumbers(mask)));
             }
         }
-        return new DetectionDataset([name], entries, version.ToString());
+        return new DetectionDataset([name], entries, version.ToString(), withMasks ? readers : null, () => FromMasks(images, masks, name, maskEnding, withMasks: true));
     }
 
     /// <summary>The smallest box around the pixels of each number above 0, as class 0.</summary>
@@ -154,6 +201,13 @@ public sealed class DetectionDataset : IDataset<Sample>, IVersioned {
             }
         }
         return [.. boxes.Values.SelectMany(box => (float[]) [0, box.Left, box.Top, box.Right, box.Bottom])];
+    }
+
+    /// <summary>Numbers the objects from 1 without gaps, in the order of their boxes.</summary>
+    static Tensor InOrder(Tensor numbers) {
+        float[] values = numbers.ToArray();
+        Dictionary<float, int> places = values.Where(value => value > 0).Distinct().Order().Index().ToDictionary(entry => entry.Item, entry => entry.Index + 1);
+        return Tensor.FromArray(Array.ConvertAll(values, value => value > 0 ? (float) places[value] : 0), numbers.Shape);
     }
 
     /// <summary>One object, cut off at the edges of the photo.</summary>

@@ -43,8 +43,8 @@ sealed class Answers {
 
     /// <summary>The loss of these answers.</summary>
     public Tensor Loss(Loss loss) {
-        if (loss is MultiLoss several) {
-            return several.Compute(named ?? throw new ArgumentException("MultiLoss needs a model with named outputs. Derive the model from MultiModule."), Named(batch).Targets);
+        if (loss is NamedLoss several) {
+            return several.Compute(named ?? throw new ArgumentException($"{loss.GetType().Name} needs a model with named outputs. Derive the model from MultiModule."), Named(batch).Targets);
         }
         return named is { Count: > 1 } ? throw new ArgumentException($"The model has the outputs {string.Join(", ", named.Keys)}. Use MultiLoss to say how much each one counts.")
             : loss.Compute(main, batch.Target);
@@ -52,11 +52,9 @@ sealed class Answers {
 
     /// <summary>Adds these answers to a metric.</summary>
     public void AddTo(Metric metric) {
-        if (metric is OutputMetric { Output: string output }) {
-            if (named is null || !named.TryGetValue(output, out Tensor? prediction) || !Named(batch).Targets.TryGetValue(output, out Tensor? target)) {
-                throw new ArgumentException($"The metric '{metric.Name}' needs a model output and a target called '{output}'.");
-            }
-            metric.Update(prediction.Detach(), target);
+        if (metric is NamedMetric several) {
+            IReadOnlyDictionary<string, Tensor> outputs = named ?? throw new ArgumentException($"The metric '{metric.Name}' needs a model with named outputs. Derive the model from MultiModule.");
+            several.Update(outputs.ToDictionary(entry => entry.Key, entry => entry.Value.Detach()), Named(batch).Targets);
         } else if (named is { Count: > 1 }) {
             throw new ArgumentException($"The model has the outputs {string.Join(", ", named.Keys)}. Wrap the metric '{metric.Name}' in an OutputMetric to choose one.");
         } else {
