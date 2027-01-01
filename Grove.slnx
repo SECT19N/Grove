@@ -28,6 +28,8 @@
   <Project Path="Grove.Reports.Tests/Grove.Reports.Tests.csproj" />
   <Project Path="Grove.Reports/Grove.Reports.csproj" />
   <Project Path="Grove.Samples/Grove.Samples.csproj" />
+  <Project Path="Grove.Search.Tests/Grove.Search.Tests.csproj" />
+  <Project Path="Grove.Search/Grove.Search.csproj" />
   <Project Path="Grove.Text.Tests/Grove.Text.Tests.csproj" />
   <Project Path="Grove.Text/Grove.Text.csproj" />
   <Project Path="Grove.Train.Tests/Grove.Train.Tests.csproj" />

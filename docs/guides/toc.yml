@@ -8,6 +8,8 @@
   href: sound.md
 - name: Language models and texts
   href: language.md
+- name: Searching
+  href: search.md
 - name: Tables and forecasts
   href: tables.md
 - name: Training and reports
