@@ -8,7 +8,22 @@ namespace Grove.IO;
 /// <summary>A weight that is read only when it is needed, so that a large file never has to be in memory as a whole.</summary>
 /// <param name="Shape">Size of each dimension.</param>
 /// <param name="Read">Reads the numbers.</param>
-public sealed record WeightSource(int[] Shape, Func<Tensor> Read);
+public sealed record WeightSource(int[] Shape, Func<Tensor> Read) {
+    /// <summary>What this weight was made from, the first row of it there, and how to undo what was done to its numbers. Null for a weight as it is in the file.</summary>
+    internal (WeightSource Source, int Start, Func<Tensor, Tensor> Back)? From { get; private init; }
+
+    /// <summary>Takes some rows of this weight as one of their own. <see cref="WeightMap.Export"/> can put them back.</summary>
+    /// <param name="start">First row.</param>
+    /// <param name="count">Number of rows.</param>
+    /// <returns>The part.</returns>
+    public WeightSource Rows(int start, int count) => new([count, .. Shape[1..]], () => Read().Slice(0, start, start + count)) { From = (this, start, values => values) };
+
+    /// <summary>Changes the numbers of this weight one by one, in a way that <see cref="WeightMap.Export"/> can undo.</summary>
+    /// <param name="change">What to do with the numbers.</param>
+    /// <param name="back">How to undo it.</param>
+    /// <returns>The changed weight.</returns>
+    public WeightSource Change(Func<Tensor, Tensor> change, Func<Tensor, Tensor> back) => new(Shape, () => change(Read())) { From = (this, 0, back) };
+}
 
 /// <summary>Loads weights that another program saved under its own names.</summary>
 /// <remarks>Use it for published weights of an architecture that you rebuilt. For files from PyTorch, set <c>outputsFirst: true</c>. More in the <see href="https://sect19n.github.io/Grove/guides/other-programs.html">guide</see>.</remarks>
@@ -73,6 +88,76 @@ public static class WeightMap {
         }
     }
 
+    /// <summary>The way back: the tensors of a published file, with the numbers that the model has now. So a model that was trained further can be saved for the program that it came from. <see cref="Module.Adapters"/> are worked into the weights.</summary>
+    /// <param name="published">All tensors of the file that the model was loaded from.</param>
+    /// <param name="model">The model.</param>
+    /// <param name="rename">The function that was used for loading.</param>
+    /// <param name="outputsFirst">As for loading.</param>
+    /// <param name="prepare">What was done with the tensors before loading, such as <see cref="Split(IReadOnlyDictionary{string, WeightSource}, string, string[])"/>, or null. Cuts and changes must come from <see cref="WeightSource.Rows"/> and <see cref="WeightSource.Change"/>, so that there is a way back.</param>
+    /// <returns>Tensors by their published names. Those that the model does not use are left out, so copy these from the old file if you need them.</returns>
+    public static Dictionary<string, Tensor> Export(Dictionary<string, WeightSource> published, Module model, Func<string, string?> rename, bool outputsFirst = false,
+                                                    Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>>? prepare = null) {
+        using IDisposable pause = Autograd.NoGrad();
+        Dictionary<string, WeightAdapter> adapters = model.Adapters().ToDictionary(entry => entry.Name, entry => entry.Adapter);
+        Dictionary<string, (Func<Tensor> Value, bool IsTurned)> own = model.NamedParameters().Where(entry => !adapters.Keys.Any(name => entry.Name.StartsWith(name + ".", StringComparison.Ordinal)))
+            .ToDictionary(entry => entry.Name, entry => ((Func<Tensor>) (() => Current(entry.Name, entry.Value)), outputsFirst && entry.Value.OutputsLast));
+        foreach ((string name, Buffer buffer) in model.NamedBuffers()) {
+            own[name] = (() => buffer.Value, false);
+        }
+        Dictionary<WeightSource, string> names = new(published.Select(entry => KeyValuePair.Create(entry.Value, entry.Key)), ReferenceEqualityComparer.Instance);
+        Dictionary<string, float[]> before = [], after = [];
+        foreach ((string foreign, WeightSource source) in prepare?.Invoke(published) ?? published) {
+            if (rename(foreign) is not string name) {
+                continue;
+            }
+            if (!own.Remove(name, out (Func<Tensor> Value, bool IsTurned) entry)) {
+                throw new InvalidDataException($"The model has no weight {name} (from {foreign}).");
+            }
+            Tensor value = entry.Value();
+            value = entry.IsTurned ? value.T : value;
+            if (!WithoutOnes(value.Shape).SequenceEqual(WithoutOnes(source.Shape))) {
+                throw new InvalidDataException($"{foreign} is [{string.Join(", ", source.Shape)}], but {name} is now [{string.Join(", ", value.Shape)}].");
+            }
+            WeightSource root = source;
+            int start = 0;
+            while (root.From is (WeightSource larger, int first, Func<Tensor, Tensor> back)) {
+                value = back(value);
+                start += first;
+                root = larger;
+            }
+            if (!names.TryGetValue(root, out string? whole)) {
+                throw new NotSupportedException($"{foreign} was changed while loading, and the way back is not known. So this kind of model cannot be saved in its published form.");
+            }
+            if (!after.TryGetValue(whole, out float[]? numbers)) {
+                before[whole] = published[whole].Read().ToArray();
+                after[whole] = numbers = [.. before[whole]];
+            }
+            value.ToArray().CopyTo(numbers, start * (source.Shape.Length is 0 ? 1 : source.Shape[1..].Aggregate(1, (product, size) => product * size)));
+        }
+        if (own.Count > 0) {
+            throw new InvalidDataException($"The published file has no place for {string.Join(", ", own.Keys)}.");
+        }
+        Dictionary<string, Tensor> result = [];
+        foreach ((string name, WeightSource source) in published) {
+            if (!after.TryGetValue(name, out float[]? numbers) && after.Keys.Where(other => published[other].Shape.AsSpan().SequenceEqual(source.Shape)).ToArray() is { Length: > 0 } alike) {
+                // Some files hold the same weight under two names, and both have to change.
+                float[] unused = source.Read().ToArray();
+                numbers = alike.FirstOrDefault(other => unused.AsSpan().SequenceEqual(before[other])) is string twin ? after[twin] : null;
+            }
+            if (numbers is not null) {
+                result[name] = Tensor.FromArray(numbers, source.Shape);
+            }
+        }
+        return result;
+
+        Tensor Current(string name, Parameter parameter) {
+            if (parameter.Packed is not null) {
+                throw new NotSupportedException($"{name} is packed as {parameter.Packed.Type}, which loses digits. Load the model with 32-bit floats to save it. To keep only what was trained, use Adapters.Save.");
+            }
+            return adapters.TryGetValue(name, out WeightAdapter? adapter) ? adapter.Apply(parameter.Value) : parameter.Value;
+        }
+    }
+
     /// <summary>Makes a function for <see cref="Load(string, Module, Func{string, string}, bool)"/> from patterns that are applied one after the other.</summary>
     /// <param name="rules">Regular expressions and what to put in their place. Null as replacement leaves out every tensor that matches.</param>
     /// <returns>The function.</returns>
@@ -112,7 +197,7 @@ public static class WeightMap {
             }
             int size = value.Shape[0] / replacements.Length;
             foreach ((int position, string replacement) in replacements.Index()) {
-                result.Add(Regex.Replace(name, pattern, replacement), new WeightSource([size, .. value.Shape[1..]], () => value.Read().Slice(0, position * size, (position + 1) * size)));
+                result.Add(Regex.Replace(name, pattern, replacement), value.Rows(position * size, size));
             }
         }
         return result;

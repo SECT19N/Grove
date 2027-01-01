@@ -78,6 +78,7 @@ public sealed class EncoderFamilyTests : IDisposable {
             type is "xlm-roberta" ? null : around);
 
         TextEncoder encoder = TextEncoder.Load(folder);
+        SavedCopy.Check(folder);
         Assert.Equal(Positions - offset, encoder.MaxLength);
         Assert.Equal(encoder.MaxLength, encoder.Encode(string.Join(' ', Enumerable.Repeat("sun", 50))).Length);
         const string Text = "The dogs. a cat the rain the sun . . dogs a a";
@@ -123,6 +124,7 @@ public sealed class EncoderFamilyTests : IDisposable {
         double[] mean = [.. Enumerable.Range(0, Size).Select(i => expected.Average(row => row[i]))];
         double length = Math.Sqrt(mean.Sum(value => value * value));
         TextEncoder encoder = TextEncoder.Load(folder);
+        SavedCopy.Check(folder);
         Check.Close([.. mean.Select(value => (float) (value / length))], encoder.Embed([Sentence, Sentence + longer]).Slice(0, 0, 1), 1e-4);
         return encoder;
     }
@@ -413,6 +415,7 @@ public sealed class EncoderFamilyTests : IDisposable {
         }
         WriteFiles(config, new { type = "BertProcessing", sep = new object[] { "</s>", 2 }, cls = new object[] { "<s>", 0 } });
         TextEncoder encoder = TextEncoder.Load(folder);
+        SavedCopy.Check(folder);
         const string Text = "The dogs. a cat the rain the sun . . dogs a a";
         int[] tokens = encoder.Encode(Text);
         double[][] x = Normed(Formulas.Rows(tensors["model.embeddings.tok_embeddings.weight"], tokens), "model.embeddings.norm");

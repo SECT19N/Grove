@@ -249,8 +249,8 @@ internal static class EncoderFamilies {
         int unused = (settings.Whole("pad_token_id") ?? 1) + 1;
         return plan with {
             PaddingId = unused - 1, Options = plan.Options with { MaxLength = plan.Options.MaxLength - unused }, Around = ("<s>", "</s>"),
-            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("embeddings.position_embeddings.weight", StringComparison.Ordinal) && entry.Value.Shape is [int rows, int size] && rows > unused
-                ? new WeightSource([rows - unused, size], () => entry.Value.Read().Slice(0, unused, rows)) : entry.Value)
+            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("embeddings.position_embeddings.weight", StringComparison.Ordinal) && entry.Value.Shape is [int rows, _] && rows > unused
+                ? entry.Value.Rows(unused, rows - unused) : entry.Value)
         };
     }
 

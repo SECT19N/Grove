@@ -15,6 +15,7 @@ Dictionary<string, (string Help, Action<string[]> Run)> samples = new() {
     ["chat-finetune"] = ("[epochs] [number type] teaches the language model new facts with LoRA (downloads 271 MB once)", ChatSamples.RunFinetune),
     ["compare"] = ("<folder or GGUF file> <reference file> [number type] checks a published model against the numbers of another program", CompareSample.Run),
     ["similar"] = ("[question] [text file] [sort]   finds sentences by their meaning, and sorts them again with \"sort\" (downloads 91 MB once for each)", SimilarSample.Run),
+    ["similar-finetune"] = ("[folder with C# code] [epochs] teaches a text encoder the names of functions and what they do (downloads 91 MB once)", EncoderTrainingSample.Run),
     ["transcribe"] = ("<file> [language]   writes down the speech in a WAV, FLAC or MP3 file (downloads 151 MB once)", TranscribeSample.Run),
     ["recognize"] = ("[network|all] <image> ... names what is in photos (downloads 15 to 102 MB once)", PretrainedSamples.Recognize),
     ["cells"] = ("[epochs] [SVG file]    counts cells that touch each other, on made-up images (about 2 minutes)", CellSample.Run),

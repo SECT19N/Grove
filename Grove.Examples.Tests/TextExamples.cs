@@ -147,6 +147,27 @@ public class TextExamples : Example {
         #endregion
     }
 
+    static void Teaching(IReadOnlyList<(string, string)> questions, IReadOnlyList<(string, string)> others) {
+        #region TrainTextEncoder
+        TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");
+        encoder.Train([("How do I reset it?", "Hold the button for ten seconds."), ("Is it waterproof?", "It survives rain, but no swimming."), .. questions],
+                      new TrainingOptions { Epochs = 3, Callbacks = [new ProgressBar()] }, validation: others);
+        encoder.Save("my-encoder");                                       // TextEncoder.Load("my-encoder") reads it, and so do other programs
+        #endregion
+    }
+
+    static void TeachingLarge(TextEncoder encoder, IReadOnlyList<(string, string)> questions) {
+        #region TextPairs
+        Adapters.Add(encoder.Network, name => name.Contains("attention"), rank: 8);          // trains only small additions
+        TextPairs pairs = new(encoder, questions);
+        DataLoader loader = new(pairs, batchSize: 64, shuffle: true, dropLast: true, collate: pairs.Join);
+        Trainer trainer = new(new TextPairNetwork(encoder.Vectors), new TextPairLoss(temperature: 0.05f), new AdamW(),
+                              new TrainingOptions { Epochs = 3, ClipNorm = 1, Schedule = Schedulers.WarmupCosine(0.0005, 100) });
+        trainer.Fit(loader);
+        encoder.Vectors.SetTraining(false);
+        #endregion
+    }
+
     static void Languages() {
         #region TextEncoderLanguages
         TextEncoder encoder = TextEncoder.Load("multilingual-e5-small");  // about 100 languages

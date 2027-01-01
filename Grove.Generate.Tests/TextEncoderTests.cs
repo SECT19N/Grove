@@ -3,6 +3,7 @@ using Grove.IO;
 using Grove.Models;
 using Grove.Nn;
 using Grove.Optim;
+using Grove.Train;
 
 namespace Grove.Generate.Tests;
 
@@ -180,5 +181,80 @@ public sealed class TextEncoderTests : IDisposable {
         Assert.Contains("'deberta'", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
         WriteConfig(activation: "silu");
         Assert.Contains("hidden_act", Assert.Throws<NotSupportedException>(() => TextEncoder.Load(folder)).Message);
+    }
+
+    /// <summary>A pooling step, a dense layer and the length 1, as Sentence Transformers stores them.</summary>
+    private void WriteSteps() {
+        WritePooling("pooling_mode_max_tokens");
+        Write("modules.json", new[] { new { path = "", type = "x.Transformer" }, new { path = "1_Pooling", type = "x.Pooling" }, new { path = "2_Dense", type = "x.Dense" }, new { path = "3_Normalize", type = "x.Normalize" } });
+        Directory.CreateDirectory(Path.Combine(folder, "2_Dense"));
+        Write("2_Dense/config.json", new { in_features = 8, out_features = 5, bias = true, activation_function = "torch.nn.modules.activation.Tanh" });
+        Safetensors.Save(Path.Combine(folder, "2_Dense", "model.safetensors"), new Dictionary<string, Tensor> { ["linear.weight"] = Tensor.Randn(5, 8), ["linear.bias"] = Tensor.Randn(5) });
+    }
+
+    static readonly (string, string)[] Pairs = [("cat", "the sun"), ("dog", "a rain ."), ("cats", "the sun"), ("dogs", "a rain ."), ("sun", "dogs . dogs"), ("rain", "a dog the")];
+
+    static int[] Found(TextEncoder encoder) => [.. TextEncoder.Similarity(encoder.Embed([.. Pairs.Select(pair => pair.Item1)]), encoder.Embed([.. Pairs.Select(pair => pair.Item2)])).Argmax(-1).ToArray().Select(row => (int) row)];
+
+    /// <summary>All parts are trained, also the dense layer after the network, and the saved model gives the same vectors.</summary>
+    [Fact]
+    public void LearnsPairsAndSavesThem() {
+        WriteModel("bert.");
+        WriteSteps();
+        SavedCopy.Check(folder);
+        TextEncoder encoder = TextEncoder.Load(folder);
+        float[][] before = [.. encoder.Vectors.Parameters().Select(parameter => parameter.Value.ToArray())];
+        List<EpochResult> epochs = encoder.Train(Pairs, new TrainingOptions { Epochs = 300, Schedule = (_, _) => 0.003 }, batchSize: 6, validation: Pairs);
+        Assert.True(epochs[^1].TrainingLoss < 0.2 && epochs[^1].ValidationLoss < 0.2, $"{epochs[^1]}");
+        Assert.False(encoder.Vectors.IsTraining);
+        Assert.Equal(Pairs.Select(pair => pair.Item2), Found(encoder).Select(row => Pairs[row].Item2));
+        Assert.All(encoder.Vectors.Steps[0].Parameters().Concat(encoder.Network.NamedParameters().Where(entry => entry.Name is "tokens").Select(entry => entry.Value)),
+            parameter => Assert.DoesNotContain(before, values => values.SequenceEqual(parameter.Value.ToArray())));
+        string[] texts = ["cats . the", "a"];
+        Tensor vectors = encoder.Embed(texts);
+        string target = Path.Combine(folder, "trained");
+        encoder.Save(target);
+        Assert.Equal(vectors.ToArray(), TextEncoder.Load(target).Embed(texts).ToArray());
+        encoder.Save(folder);                                                     // in the place of the old one
+        Assert.Equal(vectors.ToArray(), TextEncoder.Load(folder).Embed(texts).ToArray());
+    }
+
+    /// <summary>With adapters, only these learn. The saved model has them worked in, and the one in memory keeps them.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void AdaptersAreWorkedIntoTheSavedModel(bool learnLength) {
+        WriteModel();
+        TextEncoder encoder = TextEncoder.Load(folder);
+        IReadOnlyList<string> adapted = Adapters.Add(encoder.Network, name => name.Contains("attention") || name.Contains("feedForward"), rank: 4, learnLength: learnLength);
+        float[] tokens = encoder.Network.NamedParameters().First(entry => entry.Name is "tokens").Value.Value.ToArray();
+        List<EpochResult> epochs = encoder.Train(Pairs, new TrainingOptions { Epochs = 60, Schedule = (_, _) => 0.005 }, batchSize: 6);
+        Assert.True(epochs[^1].TrainingLoss < epochs[0].TrainingLoss / 2, $"{epochs[0].TrainingLoss} {epochs[^1].TrainingLoss}");
+        Assert.Equal(tokens, encoder.Network.NamedParameters().First(entry => entry.Name is "tokens").Value.Value.ToArray());
+        encoder.Save(Path.Combine(folder, "merged"));
+        Assert.Equal(adapted.Count, encoder.Network.Adapters().Count());
+        TextEncoder merged = TextEncoder.Load(Path.Combine(folder, "merged"));
+        Assert.Empty(merged.Network.Adapters());
+        Check.Close(encoder.Embed(["cats . the", "a"]).ToArray(), merged.Embed(["cats . the", "a"]), 1e-5);
+    }
+
+    /// <summary>A text that appears twice in a batch is no wrong answer to itself. The value is calculated by hand.</summary>
+    [Fact]
+    public void TheSameTextIsNeverAWrongAnswer() {
+        Tensor first = Tensor.FromArray([1, 0, 0, 1, 1, 1], 3, 2), second = Tensor.FromArray([1, 0, 1, 0, 0, 1], 3, 2);
+        float loss = new TextPairLoss(0.5f).Compute(new Dictionary<string, Tensor> { ["first"] = first, ["second"] = second },
+            new Dictionary<string, Tensor> { ["first text"] = Tensor.Arange(3), ["second text"] = Tensor.FromArray([4, 4, 5], 3) }).Item();
+        double expected = (-Math.Log(Math.Exp(2) / (Math.Exp(2) + 1)) - Math.Log(1 / (1 + Math.Exp(2))) - Math.Log(1.0 / 3)) / 3;
+        Assert.Equal(expected, loss, 1e-5);
+    }
+
+    [Fact]
+    public void WhatCannotBeSavedOrTrainedIsRefused() {
+        WriteModel();
+        TextEncoder packed = TextEncoder.Load(folder, NumberType.Int8);
+        string target = Path.Combine(folder, "x");
+        Assert.Contains("Adapters.Save", Assert.Throws<NotSupportedException>(() => packed.Save(target)).Message);
+        Assert.False(Directory.Exists(target));
+        Assert.Throws<ArgumentOutOfRangeException>(() => packed.Train([("a", "cat")]));
+        Assert.Throws<ArgumentException>(() => packed.Train(Pairs, prompt: "query"));
     }
 }

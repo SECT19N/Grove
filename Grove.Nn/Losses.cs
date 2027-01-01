@@ -157,11 +157,13 @@ public static class Losses {
     /// <param name="queries">One embedding per sample.</param>
     /// <param name="keys">The matching embeddings.</param>
     /// <param name="temperature">Lower values sharpen the comparison.</param>
+    /// <param name="ignored">1 for every query and key that are no pair, but would also fit, so that they do not count as wrong. [batch, batch], or null if there are none.</param>
     /// <returns>The loss.</returns>
-    public static Tensor InfoNce(Tensor queries, Tensor keys, float temperature = 0.07f) {
+    public static Tensor InfoNce(Tensor queries, Tensor keys, float temperature = 0.07f, Tensor? ignored = null) {
         queries = queries / MathOps.Norm(queries, 2, -1, keepDim: true);
         keys = keys / MathOps.Norm(keys, 2, -1, keepDim: true);
-        return CrossEntropy(queries.MatMul(keys.T) / temperature, Tensor.Arange(queries.Size(0)));
+        Tensor scores = queries.MatMul(keys.T) / temperature;
+        return CrossEntropy(ignored is null ? scores : scores.MaskedFill(ignored, -1e9f), Tensor.Arange(queries.Size(0)));
     }
 
     /// <summary>Pulls the positive closer to the anchor than the negative.</summary>

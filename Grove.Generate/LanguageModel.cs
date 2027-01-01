@@ -188,21 +188,25 @@ public sealed partial class LanguageModel {
 
     /// <summary>Reads all weights. Large models are spread over several files, and an index names them.</summary>
     internal static Dictionary<string, WeightSource> Tensors(string folder) {
-        string single = Path.Combine(folder, "model.safetensors"), index = single + ".index.json";
-        if (!File.Exists(index)) {
-            return Safetensors.Sources(single);
-        }
-        using JsonDocument parts = Read(index);
         Dictionary<string, WeightSource> all = [];
-        foreach (string part in parts.RootElement.GetProperty("weight_map").EnumerateObject().Select(entry => entry.Value.GetString()!).Distinct()) {
-            if (part != Path.GetFileName(part)) {
-                throw new InvalidDataException($"{index} names a file outside its folder: {part}.");
-            }
-            foreach ((string name, WeightSource value) in Safetensors.Sources(Path.Combine(folder, part))) {
+        foreach (string file in WeightFiles(folder)) {
+            foreach ((string name, WeightSource value) in Safetensors.Sources(file)) {
                 all[name] = value;
             }
         }
         return all;
+    }
+
+    /// <summary>The files that hold the weights. Large models have several.</summary>
+    internal static string[] WeightFiles(string folder) {
+        string single = Path.Combine(folder, "model.safetensors"), index = single + ".index.json";
+        if (!File.Exists(index)) {
+            return [single];
+        }
+        using JsonDocument parts = Read(index);
+        string[] files = [.. parts.RootElement.GetProperty("weight_map").EnumerateObject().Select(entry => entry.Value.GetString()!).Distinct()];
+        return Array.Find(files, part => part != Path.GetFileName(part)) is string outside ? throw new InvalidDataException($"{index} names a file outside its folder: {outside}.")
+            : Array.ConvertAll(files, part => Path.Combine(folder, part));
     }
 
     static ChatFormat? FindFormat(JsonTokenizer tokenizer, string? template, IEnumerable<int> stops) {
