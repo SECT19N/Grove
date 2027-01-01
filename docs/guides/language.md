@@ -18,9 +18,9 @@ A single GGUF file, the format of llama.cpp, works too. It brings its settings a
 LanguageModel model = LanguageModel.LoadGguf("SmolLM2-135M-Instruct-Q4_K_M.gguf", NumberType.Int4);
 ```
 
-- It works for Llama, SmolLM2 and 3, Qwen 2, 2.5 and 3 (also with experts), Gemma 2 and 3, Phi-3 and Phi-4 mini, OLMo 2, OLMoE, Granite 3 and GPT-2. Llama 2 and Mistral files say that they are Llama, and were not tried. OLMo 3 and settings that Grove cannot calculate are refused.
+- It works for Llama, SmolLM2 and 3, Qwen 2, 2.5 and 3 (also with experts), Gemma 2 and 3, Phi-3 and Phi-4 mini, OLMo 2, OLMoE, Granite 3 and GPT-2. Llama 2 and Mistral files say that they are Llama, and were not tried. OLMo 3 and the texts of Ministral 3 work too, but were only checked against the formulas. Settings that Grove cannot calculate are refused.
 - Most files with 4, 5, 6, 8, 16 or 32 bits can be read, but not `Q2_K`, `Q3_K` and `IQ`. The numbers are unpacked and packed again in the type that you choose, which loses a little more.
-- For SmolLM3, Gemma 3, Phi-3, OLMo 2, Granite 3 and GPT-2, a small model with the real settings and tokenizer was turned into GGUF by llama.cpp's own converter. File and folder give exactly the same scores, and the same tokens as the official library for 324 texts, except for text that looks like a special token. Gemma 2, Phi-4 mini, OLMoE and Qwen 3 with experts were only checked with files that the tests write, after reading that converter.
+- For SmolLM3, Gemma 3, Phi-3, OLMo 2, Granite 3 and GPT-2, a small model with the real settings and tokenizer was turned into GGUF by llama.cpp's own converter. File and folder give exactly the same scores, and the same tokens as the official library for 324 texts, except for text that looks like a special token. Gemma 2, Phi-4 mini, OLMoE, Qwen 3 with experts, OLMo 3 and Ministral 3 were only checked with files that the tests write, after reading that converter.
 - Checked with real models: from files with 16 bits, SmolLM2-135M and gemma-3-270m-it give the scores of the published files up to 0.0001 and 0.0004. The 4-bit files of OLMo 2 (1B) and Granite 3.3 (2B) answer two simple questions correctly. SmolLM3 and Phi-3 were not tried with their real weights.
 - Weights are read and packed one by one, so the whole network is never in memory with 32 bits.
 
@@ -43,13 +43,15 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
   | Gemma 2 | `gemma2` | no real weights tried, because they are only for accounts that accept the terms of Google |
   | Phi-4 mini, Phi-3 with 128k tokens | `phi3` | no real weights tried |
   | OLMoE, Qwen 3 with experts | `olmoe`, `qwen3_moe` | no real weights tried. The tokenizer of OLMoE gives the same tokens as the official library for 324 texts |
+  | OLMo 3 | `olmo3` | no real weights tried. The smallest has 7 billion weights |
+  | Ministral 3, only texts | `mistral3`, `ministral3` | no real weights tried. See below |
   | Gemma 3 with pictures, from 4 billion weights on | `gemma3` | no weights, because they are only for accounts that accept the terms of Google. See [below](#questions-about-a-picture) |
   | Mistral, Phi-3 with 4k tokens, OLMo 2, Granite 3, SmolLM3 | `mistral`, `phi3`, `olmo2`, `granite`, `smollm3` | OLMo 2 and Granite 3.3 from 4-bit GGUF files, see above. No weights for the others. The tokenizers give the same tokens as the official library |
 
 - For Gemma 3, the only file to compare with calculates in 16 bits and cuts large numbers off, which changes its answers a little. With the same cut, Grove's chances for the next token differ by at most 0.008.
 - GPT-2 is not made for conversations, so its `Chat` is null. Use `Continue`.
-- The stretched rotary positions of Llama 3.1 and later work (`llama3` and `linear`), and so do those of Phi-4 mini (`longrope`), but none was ever tried with a real model. Other kinds such as `yarn` do not work. Settings that Grove cannot calculate give an error with their name.
-- Phi-4 mini turns all positions in another way once a text has more than 4096 tokens. `LanguageModel` and `Generator` then read the whole text again, so this one token takes longer. If you run the network with caches of your own, see `Gpt.CacheBorder`.
+- Many models stretch their positions to read long texts. See [below](#long-texts) for the recipes that work.
+- Ministral 3 is published together with a network for pictures, which Grove leaves out. Its Instruct files hold weights packed in 8 bits (FP8), which Grove cannot read. Use a GGUF file, or the files with 16 bits.
 - Models with experts have many feed-forward blocks in each layer, and each token uses only a few. OLMoE has 7 billion weights and uses about 1 billion per token. All weights must still fit in memory: about 4 GB as `Int4`. Qwen3-30B-A3B needs about 16 GB. Only models with experts in every layer work.
 - The licence of a model is not that of Grove. Gemma and Llama have terms of their own.
 - Weights are read and packed one by one. Made-up weights in the sizes of Granite 3.3 with 2 billion weights (a file of 5.1 GB) needed at most 4.8 GB of memory as `Int4` and 6.6 GB as `Int8` while loading, and 1.6 and 2.5 GB afterwards. That took 30 and 62 seconds on an i5-1135G7.
@@ -59,6 +61,50 @@ new Trainer(model.Network, new CrossEntropyLoss(), new AdamW(), new TrainingOpti
 - `JsonTokenizer` reads the tokenizers of these models and of the text encoders below.
 - To check a model yourself, see [below](#checking-a-model).
 - The sample `chat-finetune` teaches SmolLM2 six facts about a made-up library with 18 questions, and then asks in other words. Before, no answer was right. After 20 epochs with LoRA (about 5 minutes on an i5-1135G7) four of six were, and with an `Nf4` base only two. It is a very small model, and it mixes up similar facts.
+
+### Long texts
+
+Most language models turn the numbers of each token by an angle that depends on its place (rotary positions). They only know the angles from their training. For longer texts the angles are slowed down, and there are several recipes for it. `config.json` names the one a model was trained with, and Grove uses it by itself:
+
+| Recipe | Name in the file | Models | What it does |
+|---|---|---|---|
+| `LinearScaling` | `linear` | Gemma 3 | slows all pairs of numbers down alike |
+| `Llama3Scaling` | `llama3` | Llama 3.1 and later | slows only the slow pairs down |
+| `YarnScaling` | `yarn` | OLMo 3, Ministral 3, Qwen 2.5 and 3 for long texts | the same with another change in between, and with larger queries and keys |
+| `LongRopeScaling` | `longrope`, `su` | Phi-4 mini, Phi-3 with 128k tokens | one list of factors for short texts and one for long ones |
+| `DynamicScaling` | `dynamic` | some older models | slows down more and more as the text grows |
+| `ProportionalScaling` | `proportional` | none that Grove loads so far | turns only the fastest pairs, and the others know no places |
+
+All of them agree with the published formulas in a second calculation written by hand. None was compared with another program on a real model that was trained with it.
+
+A model whose files name no recipe can be stretched while loading. This also works for `LoadGguf` and for `TextEncoder.Load`:
+
+```csharp
+LanguageModel model = LanguageModel.Load("Qwen2.5-0.5B-Instruct", scaling: new YarnScaling(4) { OriginalLength = 32768 });     // up to 131072 tokens
+```
+
+- Without training, `yarn` usually works best. Turn it on only if your texts are long, because short ones get a little worse. `LinearScaling` is a bad choice here. In a small trial, SmolLM2-135M found a word in a text of 324 tokens with `yarn`, but wrote only nonsense with `linear`.
+- A longer text also needs more memory and time. Set `maxLength` if you want to allow less than the recipe does.
+- With `longrope` and `dynamic`, all positions turn in another way once a text grows past a limit. `LanguageModel` and `Generator` then read the whole text again, so this one token takes longer. For `longrope` that happens once. `dynamic` does it every 1024 tokens, where the published formula does it with each token. So its scores differ a little from other programs. `Step = 1` gives the exact formula and is very slow.
+- If you run the network with caches of your own, ask `Gpt.KeepsCache` whether they are still valid.
+- Ministral 3 also makes the queries of later tokens larger. This part is called `QueryGrowth` and works with any recipe. See `LayerDetails.QueryGrowth`.
+- Layers can have recipes of their own, as in OLMo 3, where only every fourth layer stretches. See `TransformerOptions.LayerAttentions`.
+
+To try a recipe of your own, write a record. It works in every layer and model, and `ModelFile` saves it:
+
+```csharp
+/// <summary>Slows the slower half of the pairs down and leaves the faster one.</summary>
+public sealed record HalvesScaling(float Factor) : RotaryScaling {
+    public override float[] Factors(RotaryHead head, int length) => [.. Enumerable.Range(0, head.Pairs).Select(pair => pair < head.Pairs / 2 ? 1 : 1 / Factor)];
+}
+```
+
+If it depends on the length of the text, also override `Stage`. Give the recipe to a model or while loading. If published models name it in their settings, register the name:
+
+```csharp
+// Models whose config.json says "rope_type": "halves" now load.
+RotaryRecipes.Register("halves", settings => settings.Factor is float factor ? new HalvesScaling(factor) : null);
+```
 
 ### Checking a model
 

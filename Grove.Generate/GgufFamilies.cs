@@ -48,6 +48,7 @@ internal static class GgufFamilies {
     public static IReadOnlyDictionary<string, GgufFamily> All { get; } = new Dictionary<string, GgufFamily> {
         ["llama"] = new("llama") { Restore = TurnedPairs }, ["qwen2"] = new("qwen2"), ["qwen3"] = new("qwen3"), ["smollm3"] = new("smollm3") { Restore = TurnedPairs },
         ["granite"] = new("granite") { Restore = TurnedPairs, Complete = Granite }, ["olmo2"] = new("olmo2") { Complete = Olmo2 },
+        ["mistral3"] = new("ministral3") { Restore = TurnedPairs, Complete = Mistral3 },
         ["olmoe"] = new("olmoe") { Complete = Experts }, ["qwen3moe"] = new("qwen3_moe") { Complete = Qwen3Experts },
         ["phi3"] = new("phi3") { Complete = Phi3, Names = [("\\.ffn_up\\.", ".mlp.gate_up_proj.")] },
         ["gemma2"] = new("gemma2") { Complete = Gemma2, Names = [("\\.ffn_norm\\.", ".pre_feedforward_layernorm.")], Restore = GemmaNorms },
@@ -92,13 +93,13 @@ internal static class GgufFamilies {
                 ["original_max_position_embeddings"] = settings.Node("rope.scaling.original_context_length")
             };
         } else if (settings["rope.scaling.type"] is string scaling and not "none") {
-            config["rope_scaling"] = new JsonObject { ["rope_type"] = scaling, ["factor"] = settings.Node("rope.scaling.factor") };
+            config["rope_scaling"] = scaling is "yarn" ? Yarn(settings, path) : new JsonObject { ["rope_type"] = scaling, ["factor"] = settings.Node("rope.scaling.factor") };
         }
         if (file.Tensors.ContainsKey("rope_freqs.weight")) {
             // The file holds only the finished factors. All published models of this kind share the other settings, and the comparison makes sure.
             float[] factors = file.Load("rope_freqs.weight").ToArray();
-            RotaryScaling guess = new(factors.Max()) { LowFactor = 1, HighFactor = 4, OriginalLength = 8192 };
-            float[] expected = guess.Factors(2 * factors.Length, Convert.ToSingle(settings["rope.freq_base"] ?? 10000f));
+            Llama3Scaling guess = new(factors.Max()) { LowFactor = 1, HighFactor = 4, OriginalLength = 8192 };
+            float[] expected = guess.Factors(new RotaryHead(2 * factors.Length, Convert.ToSingle(settings["rope.freq_base"] ?? 10000f)), 0);
             if (factors.Zip(expected, (factor, share) => Math.Abs(factor * share - 1)).Max() > 1e-3) {
                 throw new NotSupportedException($"{path} stretches its rotary positions in an unknown way (rope_freqs).");
             }
@@ -156,8 +157,55 @@ internal static class GgufFamilies {
         }
     }
 
+    /// <summary>The settings of yarn have names of their own in GGUF.</summary>
+    static JsonObject Yarn(GgufSettings settings, string path) {
+        if (settings["rope.scaling.yarn_ext_factor"] is object share && Convert.ToSingle(share) is not 1) {
+            throw new NotSupportedException($"{path} stretches its rotary positions only in part (yarn_ext_factor).");
+        }
+        JsonObject yarn = new() {
+            ["rope_type"] = "yarn", ["factor"] = settings.Node("rope.scaling.factor"), ["original_max_position_embeddings"] = settings.Node("rope.scaling.original_context_length"), ["beta_fast"] = settings.Node("rope.scaling.yarn_beta_fast"),
+            ["beta_slow"] = settings.Node("rope.scaling.yarn_beta_slow"), ["truncate"] = settings.Node("rope.scaling.yarn_truncate"), ["attention_factor"] = settings.Node("rope.scaling.yarn_attn_factor")
+        };
+        if (settings["rope.scaling.yarn_log_multiplier"] is object strength && Convert.ToSingle(strength) is not 0) {
+            (yarn["mscale"], yarn["mscale_all_dim"]) = (1, Convert.ToSingle(strength));
+        }
+        // Files from before yarn_attn_factor. For OLMo 3 the number is the whole size, as in its config.json. For others llama.cpp multiplies the usual size with it.
+        if (settings["rope.scaling.attn_factor"] is object old && Convert.ToSingle(old) is float size and not 1) {
+            yarn["attention_factor"] = settings.Kind is "olmo2" ? size : size * YarnScaling.UsualGrowth(Convert.ToSingle(settings["rope.scaling.factor"] ?? 1f));
+        }
+        return yarn;
+    }
+
     /// <summary>OLMo 3 has the same name, but most of its layers see only near tokens.</summary>
-    static void Olmo2(GgufSettings settings, JsonObject config) => config["use_sliding_window"] = settings.Whole("attention.sliding_window") > 0;
+    static void Olmo2(GgufSettings settings, JsonObject config) {
+        if (settings.Whole("attention.sliding_window") is not (int window and > 0)) {
+            return;
+        }
+        config["model_type"] = "olmo3";
+        config["sliding_window"] = window;
+        if (settings["attention.sliding_window_pattern"] is object[] kinds) {
+            config["layer_types"] = LayerTypes(kinds);
+        }
+        if (settings.Node("rope.freq_base_swa") is JsonNode own) {
+            JsonObject whole = config["rope_scaling"]?.DeepClone().AsObject() ?? new JsonObject { ["rope_type"] = "default" };
+            whole["rope_theta"] = settings.Node("rope.freq_base");
+            config["rope_parameters"] = new JsonObject { ["full_attention"] = whole, ["sliding_attention"] = new JsonObject { ["rope_type"] = "default", ["rope_theta"] = own } };
+        }
+    }
+
+    /// <summary>Mistral Small 3 has the same name, but its queries do not grow.</summary>
+    static void Mistral3(GgufSettings settings, JsonObject config) {
+        if (settings["attention.temperature_scale"] is not object rate || Convert.ToSingle(rate) is 0) {
+            config["model_type"] = "mistral";
+            return;
+        }
+        JsonObject rotary = config["rope_scaling"]?.DeepClone().AsObject() ?? new JsonObject { ["rope_type"] = "default", ["original_max_position_embeddings"] = settings.Node("rope.scaling.original_context_length") };
+        rotary["rope_theta"] = settings.Node("rope.freq_base");
+        rotary["llama_4_scaling_beta"] = Convert.ToSingle(rate);
+        config["rope_parameters"] = rotary;
+    }
+
+    static JsonArray LayerTypes(object[] isNear) => new([.. isNear.Select(near => (JsonNode) (near is true ? "sliding_attention" : "full_attention"))]);
 
     static void Experts(GgufSettings settings, JsonObject config) {
         config["num_experts"] = settings.Node("expert_count");
@@ -199,7 +247,7 @@ internal static class GgufFamilies {
         if (settings.Whole("attention.sliding_window") is int window and > 0) {
             config["sliding_window"] = window;
             if (settings["attention.sliding_window_pattern"] is object[] kinds) {
-                config["layer_types"] = new JsonArray([.. kinds.Select(isNear => (JsonNode) (isNear is true ? "sliding_attention" : "full_attention"))]);
+                config["layer_types"] = LayerTypes(kinds);
             } else {
                 config["sliding_window_pattern"] = settings.Node("attention.sliding_window_pattern");
             }

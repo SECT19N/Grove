@@ -89,7 +89,7 @@ sealed class ModelReader {
     private readonly bool isPacked;
     private int start;                      // tokens before this no longer fit in the model
     private int read;                       // tokens before this are in the caches
-    private bool isLong;                    // the caches belong to a text beyond the border of the model
+    private int length;                     // length of the text when the caches were last filled
 
     /// <summary>Creates the reader.</summary>
     /// <param name="model">Model to run.</param>
@@ -120,11 +120,11 @@ sealed class ModelReader {
             start = tokens.Count - Math.Max(count, model.MaxLength / 2);
             Forget(0);
         }
-        if (caches is not null && model.CacheBorder is int border && tokens.Count - start > border != isLong) {
+        if (!model.KeepsCache(length, tokens.Count - start)) {
             // All positions turn in another way from here on, so the earlier tokens must be read again.
             Forget(0);
-            isLong = !isLong;
         }
+        length = tokens.Count - start;
         int first = caches is null ? start : Math.Max(read, start);
         float[] ids = [.. tokens.Skip(first).Select(token => (float) token)];
         bool wasTraining = model.IsTraining;
@@ -153,6 +153,8 @@ sealed class ModelReader {
         if (count >= read) {
             return;
         }
+        // What is left must still be turned as in a text of this length. Otherwise nothing of it can be used.
+        count = model.KeepsCache(length, Math.Max(0, count - start)) ? count : 0;
         read = count;
         foreach (KvCache cache in caches ?? []) {
             cache.Truncate(Math.Max(0, count - start));

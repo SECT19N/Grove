@@ -77,14 +77,15 @@ internal static class Formulas {
     /// <param name="turned">How many numbers of each head are turned, or null for all.</param>
     /// <param name="divisors">How much slower each pair turns, or null.</param>
     /// <param name="growth">Factor for the turned numbers.</param>
+    /// <param name="ofQuery">Factor for all numbers of the query at a place, or null.</param>
     public static double[][] Attend(double[][] queries, double[][] keys, double[][] values, int heads, int groups, Func<int, int, int, double?> sees, double? rotaryBase = null, double? scale = null, double stretch = 1,
-                                    double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1) {
+                                    double? limit = null, int? turned = null, double[]? divisors = null, double growth = 1, Func<int, double>? ofQuery = null) {
         int size = queries[0].Length / heads, part = turned ?? size, half = part / 2;
         double[][] joined = [.. queries.Select(_ => new double[heads * size])];
         for (int head = 0; head < heads; head++) {
             int shared = head * groups / heads;
             for (int query = 0; query < queries.Length; query++) {
-                double[] weights = [.. keys.Select((_, key) => sees(head, query, key) is double extra ? Math.Exp(Limit(Score(head, shared, query, key) * (scale ?? 1 / Math.Sqrt(size)), limit) + extra) : 0)];
+                double[] weights = [.. keys.Select((_, key) => sees(head, query, key) is double extra ? Math.Exp(Limit(Score(head, shared, query, key) * (ofQuery?.Invoke(query) ?? 1) * (scale ?? 1 / Math.Sqrt(size)), limit) + extra) : 0)];
                 for (int i = 0; i < size; i++) {
                     joined[query][head * size + i] = weights.Select((weight, key) => weight * values[key][shared * size + i]).Sum() / weights.Sum();
                 }
@@ -96,6 +97,30 @@ internal static class Formulas {
             + Enumerable.Range(part, size - part).Sum(i => queries[query][head * size + i] * keys[key][shared * size + i]);
         Complex Turned(double[] row, int head, int pair, int time)
             => new Complex(row[head * size + pair], row[head * size + pair + half]) * Complex.FromPolarCoordinates(1, rotaryBase is double own ? time / stretch / (divisors?[pair] ?? 1) * Math.Pow(own, -2.0 * pair / part) : 0);
+    }
+
+    /// <summary>How much slower each pair turns with yarn, step by step as in the published code of Transformers.</summary>
+    public static double[] YarnDivisors(int size, double rotaryBase, double factor, double original, double fast = 32, double slow = 1, bool truncate = true) {
+        double low = size * Math.Log(original / (fast * 2 * Math.PI)) / (2 * Math.Log(rotaryBase)), high = size * Math.Log(original / (slow * 2 * Math.PI)) / (2 * Math.Log(rotaryBase));
+        if (truncate) {
+            low = Math.Floor(low);
+            high = Math.Ceiling(high);
+        }
+        low = Math.Max(low, 0);
+        high = Math.Min(high, size - 1);
+        high = low == high ? high + 0.001 : high;
+        double[] divisors = new double[size / 2];
+        for (int pair = 0; pair < divisors.Length; pair++) {
+            double speed = 1 / Math.Pow(rotaryBase, 2.0 * pair / size), slowed = Math.Min(1, Math.Max(0, (pair - low) / (high - low)));
+            divisors[pair] = speed / (speed / factor * slowed + speed * (1 - slowed));
+        }
+        return divisors;
+    }
+
+    /// <summary>How much slower each pair turns with the dynamic recipe, which makes the base larger.</summary>
+    public static double[] DynamicDivisors(int size, double rotaryBase, double factor, int original, int length) {
+        double larger = rotaryBase * Math.Pow(factor * Math.Max(length, original) / original - (factor - 1), size / (size - 2.0));
+        return [.. Enumerable.Range(0, size / 2).Select(pair => Math.Pow(larger, 2.0 * pair / size) / Math.Pow(rotaryBase, 2.0 * pair / size))];
     }
 
     public static double Limit(double score, double? limit) => limit is double most ? most * Math.Tanh(score / most) : score;

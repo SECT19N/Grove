@@ -98,7 +98,7 @@ internal static class GgufFiles {
         if (kind is "gemma2" or "gemma3" && name.EndsWith("norm.weight") || kind is "gpt2" && Regex.IsMatch(name, "\\.c_.*weight$")) {
             return kind is "gpt2" ? value.T : value + 1f;
         }
-        int parts = kind is not ("llama" or "granite" or "smollm3") ? 0 : name.EndsWith("q_proj.weight") ? heads : name.EndsWith("k_proj.weight") ? groups : 0;
+        int parts = kind is not ("llama" or "granite" or "smollm3" or "mistral3") ? 0 : name.EndsWith("q_proj.weight") ? heads : name.EndsWith("k_proj.weight") ? groups : 0;
         if (parts is 0) {
             return value;
         }

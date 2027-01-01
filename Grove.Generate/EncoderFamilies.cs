@@ -21,6 +21,9 @@ internal sealed record EncoderPlan(int VocabularySize, TransformerOptions Option
     /// <summary>Description as a language model, if the encoder was made from one. Null builds a <see cref="Bert"/>.</summary>
     public DecoderPlan? Decoder { get; init; }
 
+    /// <summary>Whether its positions turn the queries and keys.</summary>
+    public bool IsRotary => Decoder?.IsModern ?? (Options.Positions is null ? Options.Rotary : Options.Positions is PositionKind.Rotary);
+
     /// <summary>Creates the network, still without the published weights.</summary>
     public TokenEncoder CreateNetwork() => Decoder is null ? new Bert(VocabularySize, Options, PaddingId) : (Decoder with { Options = Options }).CreateNetwork(PaddingId);
 }
@@ -116,10 +119,10 @@ internal static class EncoderFamilies {
         }
         int layers = settings.Number("num_hidden_layers"), wholeEvery = settings.Whole("global_attn_every_n_layers") ?? 3;
         string[]? kinds = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() ?? "")] : null;
-        LayerAttention near = new(settings.Number("local_attention") / 2 + 1, settings.RotaryBaseOf("sliding_attention") ?? settings.Real("local_rope_theta") ?? 10000);
+        LayerAttention near = new(settings.Number("local_attention") / 2 + 1, settings.RotaryBaseOf("sliding_attention") ?? settings.Real("local_rope_theta") ?? 10000) { RotaryScaling = RotaryRecipes.ReadKind(settings, "sliding_attention") };
         return new EncoderPlan(settings.Number("vocab_size"), new TransformerOptions {
             Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = layers, HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
-            Dropout = settings.Real("mlp_dropout") ?? 0, NormEpsilon = settings.Real("norm_eps") ?? 1e-5f, Segments = 0, Rotary = true, RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("global_rope_theta") ?? 160000,
+            Dropout = settings.Real("mlp_dropout") ?? 0, NormEpsilon = settings.Real("norm_eps") ?? 1e-5f, Segments = 0, Rotary = true, RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("global_rope_theta") ?? 160000, RotaryScaling = RotaryRecipes.ReadKind(settings, "full_attention"),
             Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.LayerWithoutShift },
             LayerAttentions = [.. Enumerable.Range(0, layers).Select(layer => (kinds is null ? layer % wholeEvery is 0 : kinds[layer] is "full_attention") ? new LayerAttention() : near)]
         }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules(
@@ -222,12 +225,11 @@ internal static class EncoderFamilies {
     static EncoderPlan Gte(ModelSettings settings) {
         settings.Expect("hidden_act", "the activation", "gelu");
         JsonElement rotary = settings.Part("rope_parameters");
-        string kind = rotary.ValueKind is JsonValueKind.Object && rotary.TryGetProperty("rope_type", out JsonElement type) ? type.GetString() ?? "" : "default";
-        settings.Refuse(kind is not ("default" or "linear"), $"rotary positions of the kind '{kind}' (rope_parameters)");
+        RotaryScaling? scaling = RotaryRecipes.Read(settings, rotary);
         return new EncoderPlan(settings.Number("vocab_size"), Turned(settings) with {
-            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
+            Features = settings.Number("hidden_size"), Heads = settings.Number("num_attention_heads"), Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = Math.Max(settings.Number("max_position_embeddings"), (scaling as DynamicScaling)?.LongestText ?? 0),
             Dropout = settings.Real("hidden_dropout_prob") ?? 0, NormEpsilon = settings.Real("layer_norm_eps") ?? 1e-12f, RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? 10000,
-            RotaryScaling = kind is "linear" ? new RotaryScaling(ModelSettings.Real(rotary, "factor") ?? 1) : null, Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.Layer, FeedForwardBias = true }
+            RotaryScaling = scaling, Activation = FeedForwardActivation.Gelu, Details = new LayerDetails { Norm = NormKind.Layer, FeedForwardBias = true }
         }, settings.Whole("pad_token_id") ?? 0, WeightMap.Rules([
             ("\\.attention\\.o_proj\\.", ".attention.output.dense."), ("\\.attn_ln\\.", ".attention.output.LayerNorm."), ("\\.mlp_ln\\.", ".output.LayerNorm."), ("\\.mlp\\.down_proj\\.weight$", ".feedForward.outputWeights"), ("\\.mlp\\.down_proj\\.bias$", ".feedForward.outputBias"), .. BertNames
         ])) {

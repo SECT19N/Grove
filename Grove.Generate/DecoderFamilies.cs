@@ -37,7 +37,7 @@ internal static class DecoderFamilies {
     /// <summary>Families by their name in config.json (model_type).</summary>
     public static IReadOnlyDictionary<string, Func<ModelSettings, DecoderPlan>> All { get; } = new Dictionary<string, Func<ModelSettings, DecoderPlan>> {
         ["llama"] = settings => Llama(settings), ["mistral"] = Mistral, ["qwen2"] = settings => With(Llama(settings), options => options with { QueryBias = true }), ["qwen3"] = settings => With(Llama(settings), options => options with { QueryNorms = true }),
-        ["smollm3"] = SmolLm3, ["gemma2"] = settings => Gemma(settings, isSecond: true), ["gemma3_text"] = settings => Gemma(settings, isSecond: false), ["gemma3"] = Gemma3WithPictures, ["phi3"] = Phi3, ["olmo2"] = Olmo2, ["olmoe"] = Olmoe, ["granite"] = Granite, ["gpt2"] = Gpt2,
+        ["smollm3"] = SmolLm3, ["gemma2"] = settings => Gemma(settings, isSecond: true), ["gemma3_text"] = settings => Gemma(settings, isSecond: false), ["gemma3"] = Gemma3WithPictures, ["phi3"] = Phi3, ["olmo2"] = settings => Olmo2(settings), ["olmo3"] = Olmo3, ["ministral3"] = Ministral3, ["mistral3"] = Mistral3WithPictures, ["olmoe"] = Olmoe, ["granite"] = Granite, ["gpt2"] = Gpt2,
         ["qwen3_moe"] = settings => WithExperts(settings, With(Llama(settings), options => options with { QueryNorms = true }))
     };
 
@@ -65,7 +65,7 @@ internal static class DecoderFamilies {
         DecoderPlan plan = Llama(settings, isTied: true, knowsLayerTypes: true, activation: "gelu_pytorch_tanh");
         int layers = plan.Options.Layers, every = settings.Whole("sliding_window_pattern") ?? settings.Whole("_sliding_window_pattern") ?? (isSecond ? 2 : 6);
         bool[] isNear = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() is not "full_attention")] : [.. Enumerable.Range(1, layers).Select(layer => layer % every is not 0)];
-        LayerAttention near = new(isBoth ? settings.Number("sliding_window") / 2 + 1 : settings.Number("sliding_window"), isSecond ? null : settings.RotaryBaseOf("sliding_attention") ?? settings.Real("rope_local_base_freq") ?? 10000);
+        LayerAttention near = new(isBoth ? settings.Number("sliding_window") / 2 + 1 : settings.Number("sliding_window"), isSecond ? null : settings.RotaryBaseOf("sliding_attention") ?? settings.Real("rope_local_base_freq") ?? 10000) { RotaryScaling = isSecond ? null : RotaryRecipes.ReadKind(settings, "sliding_attention") };
         return WithNames(With(plan, options => options with {
             BothDirections = isBoth, QueryNorms = !isSecond, ScoreLimit = finalLimit, TokenFactor = MathF.Sqrt(options.Features), Activation = FeedForwardActivation.GeluTanh, LayerAttentions = [.. isNear.Select(own => own ? near : new LayerAttention())],
             RotaryBase = settings.RotaryBaseOf("full_attention") ?? settings.Real("rope_theta") ?? (isSecond ? options.RotaryBase : 1_000_000),
@@ -98,15 +98,19 @@ internal static class DecoderFamilies {
             throw new InvalidDataException($"{settings.Source} names tokens for pictures that the model does not have.");
         }
         Func<Dictionary<string, WeightSource>, Dictionary<string, WeightSource>> prepare = plan.Prepare!;
-        // Older and newer files put the name of the part in different places.
-        Func<string, string?> rename = WeightMap.Rules(("(^|\\.)(vision_tower|multi_modal_projector)\\.", null), ("^language_model\\.", ""), ("^model\\.language_model\\.", "model."));
         return plan with {
-            Prepare = tensors => prepare(tensors.Where(entry => rename(entry.Key) is not null).ToDictionary(entry => rename(entry.Key)!, entry => entry.Value)),
+            Prepare = tensors => prepare(WithoutPictures(tensors)),
             Pictures = new PicturePlan(new SiglipOptions {
                 Features = vision.Number("hidden_size"), HiddenSize = vision.Number("intermediate_size"), Layers = vision.Number("num_hidden_layers"), Heads = vision.Number("num_attention_heads"),
                 ImageSize = vision.Number("image_size"), PatchSize = vision.Number("patch_size")
             }, marks)
         };
+    }
+
+    /// <summary>The weights for texts of a model that also reads pictures, with the names they have without that part. Older and newer files put its name in different places.</summary>
+    static Dictionary<string, WeightSource> WithoutPictures(Dictionary<string, WeightSource> tensors) {
+        Func<string, string?> rename = WeightMap.Rules(("(^|\\.)(vision_tower|multi_modal_projector)\\.", null), ("^language_model\\.", ""), ("^model\\.language_model\\.", "model."));
+        return tensors.Where(entry => rename(entry.Key) is not null).ToDictionary(entry => rename(entry.Key)!, entry => entry.Value);
     }
 
     /// <summary>Llama with joined weights. Phi-4 mini turns only the first part of each head by its position.</summary>
@@ -115,10 +119,11 @@ internal static class DecoderFamilies {
         int heads = plan.Options.Heads, shared = plan.KeyValueHeads ?? heads, head = plan.Options.HeadSize ?? plan.Options.Features / heads;
         // The part is a rounded number, so without the small addition 4 of 6 could become 3.
         int turned = (int) (0.001f + head * (settings.Real("partial_rotary_factor") ?? ModelSettings.Real(settings.Part("rope_parameters"), "partial_rotary_factor") ?? 1));
+        turned = plan.Options.RotaryScaling is ProportionalScaling ? head : turned;          // this recipe itself leaves pairs out
         if (turned < 2 || turned > head || turned % 2 is not 0) {
             throw new InvalidDataException($"{settings.Source} turns {turned} of {head} numbers of each head (partial_rotary_factor).");
         }
-        if (plan.Options.RotaryScaling is { LongDivisors.Count: int count } && count != turned / 2) {
+        if (plan.Options.RotaryScaling is LongRopeScaling { LongDivisors.Count: int count } && count != turned / 2) {
             throw new InvalidDataException($"{settings.Source} has {count} factors for {turned / 2} pairs of numbers (rope_scaling).");
         }
         plan = turned == head ? plan : With(plan, options => options with { Details = (options.Details ?? new LayerDetails()) with { RotarySize = turned } });
@@ -144,9 +149,41 @@ internal static class DecoderFamilies {
     }
 
     /// <summary>Llama with the norms after each block, and with norms for all queries and all keys together.</summary>
-    static DecoderPlan Olmo2(ModelSettings settings)
-        => WithNames(With(Llama(settings), options => options with { QueryNorms = true, Details = new LayerDetails { Placement = NormPlacement.AfterBlock, JointQueryNorms = true } }),
+    static DecoderPlan Olmo2(ModelSettings settings, bool knowsLayerTypes = false)
+        => WithNames(With(Llama(settings, knowsLayerTypes: knowsLayerTypes), options => options with { QueryNorms = true, Details = new LayerDetails { Placement = NormPlacement.AfterBlock, JointQueryNorms = true } }),
                      ("\\.post_attention_layernorm\\.weight$", ".attentionNorm.scale"), ("\\.post_feedforward_layernorm\\.weight$", ".feedForwardNorm.scale"));
+
+    /// <summary>OLMo 2, but three of four layers see only near tokens. Those do not stretch their positions.</summary>
+    static DecoderPlan Olmo3(ModelSettings settings) {
+        string[] kinds = settings.Has("layer_types") ? [.. settings.Part("layer_types").EnumerateArray().Select(kind => kind.GetString() ?? "")] : [.. Enumerable.Range(1, settings.Number("num_hidden_layers")).Select(layer => layer % 4 is 0 ? "full_attention" : "sliding_attention")];
+        settings.Refuse(kinds.Any(kind => kind is not ("full_attention" or "sliding_attention")), "other kinds of layers (layer_types)");
+        return With(Olmo2(settings, knowsLayerTypes: true), options => {
+            LayerAttention near = new(settings.Whole("sliding_window") ?? 4096, settings.RotaryBaseOf("sliding_attention") ?? options.RotaryBase) { RotaryScaling = RotaryRecipes.ReadKind(settings, "sliding_attention") };
+            return options with { LayerAttentions = [.. kinds.Select(kind => kind is "full_attention" ? new LayerAttention() : near)] };
+        });
+    }
+
+    /// <summary>Llama whose queries grow with their place in the text.</summary>
+    static DecoderPlan Ministral3(ModelSettings settings) {
+        JsonElement rotary = settings.Part("rope_parameters");
+        DecoderPlan plan = Llama(settings, knowsGrowth: true);
+        float rate = ModelSettings.Real(rotary, "llama_4_scaling_beta") ?? 0;
+        int? window = settings.Has("sliding_window") ? settings.Number("sliding_window") : null, every = settings.Whole("original_max_position_embeddings") ?? (int?) ModelSettings.Real(rotary, "original_max_position_embeddings");
+        settings.Refuse(rate > 0 && every is not > 0, "queries that grow without a length (original_max_position_embeddings)");
+        LayerDetails details = new() { Window = window, QueryGrowth = rate > 0 && every > 0 ? new QueryGrowth(rate, every.Value) : null };
+        return With(plan, options => options with { Details = details });
+    }
+
+    /// <summary>Ministral 3 as it is published, together with a network for pictures. Only the part for texts is loaded.</summary>
+    static DecoderPlan Mistral3WithPictures(ModelSettings settings) {
+        ModelSettings text = settings.Inside("text_config", []);
+        settings.Refuse(text.Type is not "ministral3", $"a text part of the type '{text.Type}' (text_config)");
+        settings.Refuse(settings.Has("quantization_config"), "weights that are already packed (quantization_config). Use the files with 16 bits, such as those of the Base models, or a GGUF file");
+        settings.Check();
+        DecoderPlan plan = Ministral3(text);
+        text.Check();
+        return plan with { Prepare = WithoutPictures };
+    }
 
     /// <summary>Llama with experts, and with norms for all queries and all keys together.</summary>
     static DecoderPlan Olmoe(ModelSettings settings) {
@@ -199,7 +236,8 @@ internal static class DecoderFamilies {
     /// <param name="isTied">Whether one table reads and writes tokens if the file does not say so.</param>
     /// <param name="knowsLayerTypes">The family has layers of several kinds and takes care of them.</param>
     /// <param name="activation">Function in the feed-forward blocks. The family sets it in the plan.</param>
-    static DecoderPlan Llama(ModelSettings settings, bool isTied = false, bool knowsLayerTypes = false, string activation = "silu") {
+    /// <param name="knowsGrowth">The family takes care of queries that grow with their place.</param>
+    static DecoderPlan Llama(ModelSettings settings, bool isTied = false, bool knowsLayerTypes = false, string activation = "silu", bool knowsGrowth = false) {
         isTied = settings.Flag("tie_word_embeddings", isTied);
         int features = settings.Number("hidden_size"), heads = settings.Number("num_attention_heads");
         // Newer files keep everything about rotary positions in one place, and the base is in there too.
@@ -209,10 +247,12 @@ internal static class DecoderFamilies {
         settings.Refuse(settings.IsTrue("mlp_bias"), "offsets in the feed-forward blocks (mlp_bias)");
         settings.Refuse(settings.IsTrue("use_sliding_window"), "attention to nearby tokens only (sliding_window)");
         settings.Refuse(!knowsLayerTypes && settings.Has("layer_types") && settings.Part("layer_types").EnumerateArray().Any(kind => kind.GetString() is not "full_attention"), "layers that see only a part of the text (layer_types)");
+        settings.Refuse(!knowsGrowth && ModelSettings.Real(rotary, "llama_4_scaling_beta") > 0, "queries that grow with their place (llama_4_scaling_beta)");
         settings.Expect("hidden_act", "the activation", activation);
+        RotaryScaling? scaling = RotaryRecipes.Read(settings, rotary);
         return new DecoderPlan(settings.Number("vocab_size"), new TransformerOptions {
-            Features = features, Heads = heads, Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = settings.Number("max_position_embeddings"),
-            RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? settings.Real("rope_theta") ?? 10000, RotaryScaling = ReadScaling(settings, rotary),
+            Features = features, Heads = heads, Layers = settings.Number("num_hidden_layers"), HiddenSize = settings.Number("intermediate_size"), MaxLength = Math.Max(settings.Number("max_position_embeddings"), (scaling as DynamicScaling)?.LongestText ?? 0),
+            RotaryBase = ModelSettings.Real(rotary, "rope_theta") ?? settings.Real("rope_theta") ?? 10000, RotaryScaling = scaling,
             HeadSize = settings.Has("head_dim") && settings.Number("head_dim") != (float) features / heads ? settings.Number("head_dim") : null,
             NormEpsilon = settings.Real("rms_norm_eps") ?? throw new InvalidDataException($"{settings.Source} has no valid 'rms_norm_eps'."), SeparateOutput = !isTied
         }, settings.Has("num_key_value_heads") ? settings.Number("num_key_value_heads") : null, WeightMap.Rules(LlamaNames(!isTied)));
@@ -230,40 +270,4 @@ internal static class DecoderFamilies {
         ("(\\.expert\\d+)\\.gate_proj\\.", "$1.input_"), ("(\\.expert\\d+)\\.up_proj\\.", "$1.gate_"), ("(\\.expert\\d+)\\.down_proj\\.", "$1.output_"),
         ("_weight$", "Weights"), ("_bias$", "Bias")
     ];
-
-    static RotaryScaling? ReadScaling(ModelSettings settings, JsonElement rotary) {
-        if (rotary.ValueKind is not JsonValueKind.Object) {
-            return null;
-        }
-        string kind = (rotary.TryGetProperty("rope_type", out JsonElement found) || rotary.TryGetProperty("type", out found) ? found.GetString() : null) ?? "";
-        if (kind is "default") {
-            return null;
-        }
-        float? factor = Real("factor"), low = Real("low_freq_factor"), high = Real("high_freq_factor"), length = Real("original_max_position_embeddings");
-        if (kind is "linear" && factor is > 0) {
-            return new RotaryScaling(factor.Value);
-        }
-        if (kind is "llama3" && factor is > 0 && high > low && length is > 0) {
-            return new RotaryScaling(factor.Value) { LowFactor = low, HighFactor = high.Value, OriginalLength = (int) length };
-        }
-        // Phi-3 with long texts and Phi-4 mini. The settings of its first files call it "su".
-        if (kind is "longrope" or "su" && Longest() is { } scaling) {
-            return scaling;
-        }
-        settings.Refuse(true, $"rotary positions of the kind '{kind}' with these settings (rope_scaling)");
-        return null;
-
-        float? Real(string setting) => ModelSettings.Real(rotary, setting);
-
-        RotaryScaling? Longest() {
-            float[]? shorter = ModelSettings.Reals(rotary, "short_factor"), longer = ModelSettings.Reals(rotary, "long_factor");
-            int own = settings.Whole("original_max_position_embeddings") ?? (int) (length ?? 0);
-            if (shorter is null || longer is null || shorter.Length != longer.Length || own < 2 || Real("short_mscale") is not null || Real("long_mscale") is not null) {
-                return null;
-            }
-            double stretch = (double) settings.Number("max_position_embeddings") / own;
-            float size = Real("attention_factor") ?? (stretch > 1 ? (float) Math.Sqrt(1 + Math.Log(stretch) / Math.Log(own)) : 1);
-            return new RotaryScaling(1) { ShortDivisors = shorter, LongDivisors = longer, OriginalLength = own, SizeFactor = size };
-        }
-    }
 }

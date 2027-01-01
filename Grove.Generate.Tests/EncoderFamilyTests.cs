@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Grove.IO;
 using Grove.Models;
+using Grove.Nn;
 
 namespace Grove.Generate.Tests;
 
@@ -404,7 +405,7 @@ public sealed class EncoderFamilyTests : IDisposable {
         };
         if (isNewer) {
             config["layer_types"] = new[] { "full_attention", "sliding_attention", "sliding_attention", "full_attention" };
-            config["rope_parameters"] = new { full_attention = new { rope_type = "default", rope_theta = 900 }, sliding_attention = new { rope_type = "default", rope_theta = 50 } };
+            config["rope_parameters"] = new { full_attention = new { rope_type = "yarn", rope_theta = 900, factor = 4.0, original_max_position_embeddings = 30, attention_factor = 1.5 }, sliding_attention = new { rope_type = "linear", rope_theta = 50, factor = 2.0 } };
         } else {
             config["global_attn_every_n_layers"] = 3;
             config["global_rope_theta"] = 900;
@@ -421,7 +422,8 @@ public sealed class EncoderFamilyTests : IDisposable {
             double[][] normed = layer is 0 ? x : Normed(x, start + "attn_norm"), joined = Formulas.Dense(normed, tensors[start + "attn.Wqkv.weight"]);
             double[][] Part(double[][] rows, int from, int size) => [.. rows.Select(row => row[from..(from + size)])];
             x = Formulas.Add(x, Formulas.Dense(Formulas.Attend(Part(joined, 0, Size), Part(joined, Size, Size), Part(joined, 2 * Size, Size), Heads, Heads,
-                                                               (_, query, key) => isWhole || Math.Abs(query - key) <= Near / 2 ? 0 : null, isWhole ? 900 : 50), tensors[start + "attn.Wo.weight"]));
+                                                               (_, query, key) => isWhole || Math.Abs(query - key) <= Near / 2 ? 0 : null, isWhole ? 900 : 50, stretch: isNewer && !isWhole ? 2 : 1,
+                                                               divisors: isNewer && isWhole ? Formulas.YarnDivisors(Size / Heads, 900, 4, 30) : null, growth: isNewer && isWhole ? 1.5 : 1), tensors[start + "attn.Wo.weight"]));
             double[][] both = Formulas.Dense(Normed(x, start + "mlp_norm"), tensors[start + "mlp.Wi.weight"]);
             x = Formulas.Add(x, Formulas.Dense(Formulas.Multiply(Formulas.Map(Part(both, 0, Hidden), Formulas.Gelu), Part(both, Hidden, Hidden)), tensors[start + "mlp.Wo.weight"]));
         }
@@ -430,6 +432,15 @@ public sealed class EncoderFamilyTests : IDisposable {
         double length = Math.Sqrt(mean.Sum(value => value * value));
         Check.Close([.. mean.Select(value => (float) (value / length))], encoder.Embed([Text, Text + " the rain rain rain"]).Slice(0, 0, 1), 1e-4);
         CompareClasses(x, isMean: isNewer);
+        if (isNewer) {
+            // The recipe can also be chosen while loading.
+            config["rope_parameters"] = new { full_attention = new { rope_theta = 900 }, sliding_attention = new { rope_type = "linear", rope_theta = 50, factor = 2.0 } };
+            WriteFiles(config, new { type = "BertProcessing", sep = new object[] { "</s>", 2 }, cls = new object[] { "<s>", 0 } });
+            TextEncoder stretched = TextEncoder.Load(folder, scaling: new YarnScaling(4) { OriginalLength = 30, SizeFactor = 1.5f });
+            Assert.Equal(120, stretched.MaxLength);
+            Assert.Equal(encoder.Embed([Text]).ToArray(), stretched.Embed([Text]).ToArray());
+            Assert.NotEqual(encoder.Embed([Text]).ToArray(), TextEncoder.Load(folder).Embed([Text]).ToArray());
+        }
 
         double[][] Normed(double[][] rows, string name) => Formulas.LayerNorm(rows, tensors[name + ".weight"], null, 1e-3);
     }

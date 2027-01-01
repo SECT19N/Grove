@@ -70,14 +70,17 @@ public sealed class TextEncoder {
     /// <summary>Loads a model from a folder as on Hugging Face, with config.json, tokenizer.json and model.safetensors. The files of Sentence Transformers next to them tell how to make one vector per text. Without them, it is the average with length 1. The folders of these steps, such as 1_Pooling, are needed too.</summary>
     /// <param name="folder">Folder with the files. Models of the types bert, roberta, xlm-roberta, mpnet, distilbert, modernbert, electra, albert, t5, deberta-v2, nomic_bert and gte are supported. So are the types of <see cref="LanguageModel"/>, such as qwen3, if the files tell how to make one vector per text.</param>
     /// <param name="type">Number type for the weights, or null for 32-bit floats. Keep these if you want to train the model.</param>
+    /// <param name="scaling">Recipe to stretch the positions with, instead of that of the file, or null. With it, a model can read longer texts than it was made for.</param>
+    /// <param name="maxLength">Longest text, or null for what the recipe or the file says.</param>
     /// <returns>The model.</returns>
-    public static TextEncoder Load(string folder, NumberType? type = null) {
+    public static TextEncoder Load(string folder, NumberType? type = null, RotaryScaling? scaling = null, int? maxLength = null) {
         string configPath = Path.Combine(folder, "config.json");
         using JsonDocument config = LanguageModel.Read(configPath);
         ModelSettings settings = new(config.RootElement, configPath);
         EncoderPlan plan = settings.Choose(EncoderFamilies.All)(settings);
         settings.Refuse(plan.Decoder is not null && !File.Exists(Path.Combine(folder, "modules.json")), "to write texts. To use a language model for vectors, its files must tell how (modules.json)");
         settings.Check();
+        plan = plan with { Options = RotaryRecipes.Stretch(plan.Options, plan.IsRotary, scaling, maxLength) };
         TokenEncoder network = CreateNetwork(plan, LanguageModel.Tensors(folder), folder, type);
         int longest = plan.Options.MaxLength;
         (TextPooling pooling, Func<Tensor, Tensor>[] steps, bool normalizes) = ReadSteps(folder);
@@ -85,7 +88,7 @@ public sealed class TextEncoder {
         if (File.Exists(sentences)) {
             using JsonDocument own = LanguageModel.Read(sentences);
             if (own.RootElement.TryGetProperty("max_seq_length", out JsonElement length) && length.ValueKind is JsonValueKind.Number) {
-                longest = Math.Min(longest, length.GetInt32());
+                longest = scaling is null && maxLength is null ? Math.Min(longest, length.GetInt32()) : longest;          // a stretched model is meant for longer texts
             }
         }
         (Dictionary<string, string> prompts, string? usual) = ReadPrompts(folder);

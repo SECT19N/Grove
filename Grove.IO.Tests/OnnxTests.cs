@@ -137,6 +137,19 @@ public sealed class OnnxTests : IDisposable {
         Assert.Contains(Graph().Where(field => field.Number is 5), stored => stored.Inner.Single(field => field.Number is 8).Text == words.NamedParameters().First().Name);
     }
 
+    /// <summary>Stretched positions come along, also if they depend on the length, because a file is made for one length of text.</summary>
+    [Fact]
+    public void StretchedPositionsComeBack() {
+        Tensor.Seed(4);
+        foreach (RotaryScaling recipe in new RotaryScaling[] { new YarnScaling(4) { OriginalLength = 3 }, new DynamicScaling(4) { OriginalLength = 3, Step = 1 } }) {
+            Sequential words = new(new Embedding(20, 8), new TransformerEncoderLayer(8, 2, 16, causal: true, rotary: true, rotaryScaling: recipe, details: new LayerDetails { QueryGrowth = new QueryGrowth(0.5f, 2) }));
+            Onnx.Save(path, words, Tensor.FromArray([3, 1, 4, 1, 5, 9], 1, 6), wholeNumbers: true);
+            words.SetTraining(false);
+            Tensor input = Tensor.FromArray([.. Enumerable.Range(0, 18).Select(i => (float) i)], 3, 6);
+            Check.Close(words.Forward(input).ToArray(), Run(("input", input))["output"], 1e-5);
+        }
+    }
+
     /// <summary>Has a price and a photo as inputs, and two outputs.</summary>
     private sealed class Offer : MultiModule {
         private readonly Dense price, photo;

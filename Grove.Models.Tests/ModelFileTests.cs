@@ -40,10 +40,13 @@ public class ModelFileTests {
         (new Softmax(0), Table), (new LogSoftmax(1), Table), (new GumbelSoftmax(0.5f, true), Table),
         (Networks.Mlp([5, 4], 3, () => new Gelu(), 0.2f, true), Table), (Networks.LeNet(3), [2, 1, 28, 28]), (Networks.Cnn(3, [4, 8]), Image), (Networks.ResNet(3, [1, 1], 4), Image), (new UNet(3, 4, 2), Image), (new UNet(3, 8, 1, groupNorm: true), Image), (UNet.On(new Sequential(new Conv2D(4, 3, 2, 1), new ResidualBlock(6, 2)), 3), Image),
         (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, RotaryBase = 500, NormEpsilon = 0.1f, QueryBias = true, SeparateOutput = true }, modern: true), Tokens),
-        (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, HeadSize = 6, QueryNorms = true, RotaryScaling = new RotaryScaling(8) { LowFactor = 1, OriginalLength = 40 } }, modern: true), Tokens),
-        (new MultiHeadAttention(4, 2, rotary: true, rotaryScaling: new RotaryScaling(2), headSize: 6, queryNormEpsilon: 1e-3f), Sequence),
+        (new Gpt(10, new TransformerOptions { Features = 8, Heads = 2, Layers = 1, HeadSize = 6, QueryNorms = true, RotaryScaling = new Llama3Scaling(8) { OriginalLength = 40 } }, modern: true), Tokens),
+        (new MultiHeadAttention(4, 2, rotary: true, rotaryScaling: new LinearScaling(2), headSize: 6, queryNormEpsilon: 1e-3f, queryGrowth: new QueryGrowth(0.5f, 1)), Sequence),
+        (new Gpt(10, Small with { Layers = 2, RotaryScaling = new YarnScaling(4) { OriginalLength = 3, SizeFactor = 1.3f, WholePairs = false }, LayerAttentions = [new LayerAttention(), new LayerAttention(2, 50) { RotaryScaling = new DynamicScaling(2) { OriginalLength = 2, Step = 3 } }],
+            Details = new LayerDetails { QueryGrowth = new QueryGrowth(0.5f, 2) } }, modern: true), Tokens),
+        (new Gpt(10, Small with { RotaryScaling = new ProportionalScaling(0.5f) { Factor = 2 } }, modern: true), Tokens),
         (new Gpt(10, Small with { Layers = 3, DistinctLayers = 1 }), Tokens),
-        (new Gpt(10, Small with { ScoreLimit = 2, RotaryScaling = new RotaryScaling(1) { ShortDivisors = [1], LongDivisors = [3], OriginalLength = 2, SizeFactor = 1.2f },
+        (new Gpt(10, Small with { ScoreLimit = 2, RotaryScaling = new LongRopeScaling([1], [3]) { OriginalLength = 2, SizeFactor = 1.2f },
             Details = new LayerDetails { ScoreLimit = 0.5f, RotarySize = 2, Experts = new LayerExperts(4, 2, SharesAddToOne: false) } }, modern: true), Tokens),
         (new PictureReader(new SiglipOptions { Features = 8, Heads = 2, Layers = 1, HiddenSize = 12, ImageSize = 8, PatchSize = 2 }, tokens: 4, features: 6), [2, 3, 8, 8]),
         (new Gpt(10, Small with { Layers = 2, Details = new LayerDetails { Placement = NormPlacement.Around, AttentionScale = 0.3f, OutputFactor = 0.5f, JointQueryNorms = true }, QueryNorms = true, TokenFactor = 2, ScoreFactor = 0.5f,
@@ -188,6 +191,33 @@ public class ModelFileTests {
         Assert.Equal(expected, ModelFile.Load(path).Forward(input).ToArray());
         return 0;
     });
+
+    /// <summary>In older files, all recipes for long texts were one type. They turn into the recipe that calculates the same. A file can only name recipes.</summary>
+    [Fact]
+    public void OpensOlderRecipes() {
+        (RotaryScaling Recipe, string Older)[] recipes = [
+            (new LinearScaling(2), "{\"Factor\":2,\"LowFactor\":null,\"HighFactor\":4,\"OriginalLength\":8192,\"ShortDivisors\":null,\"LongDivisors\":null,\"SizeFactor\":1}"),
+            (new Llama3Scaling(8) { LowFactor = 0.01f, HighFactor = 0.5f, OriginalLength = 40 }, "{\"Factor\":8,\"LowFactor\":0.01,\"HighFactor\":0.5,\"OriginalLength\":40,\"ShortDivisors\":null,\"LongDivisors\":null,\"SizeFactor\":1}"),
+            (new LongRopeScaling([1, 2], [3, 5]) { OriginalLength = 4, SizeFactor = 1.2f }, "{\"Factor\":1,\"LowFactor\":null,\"HighFactor\":4,\"OriginalLength\":4,\"ShortDivisors\":[1,2],\"LongDivisors\":[3,5],\"SizeFactor\":1.2}")
+        ];
+        foreach ((RotaryScaling recipe, string older) in recipes) {
+            WithFile(path => {
+                Gpt model = new(10, Small with { RotaryScaling = recipe }, modern: true);
+                Tensor input = Check.Of([3, 1, 4, 1, 5, 9], 1, 6);
+                model.SetTraining(false);
+                float[] expected = model.Forward(input).ToArray();
+                ModelFile.Save(path, model);
+                (Dictionary<string, Tensor> tensors, Dictionary<string, string> texts) = Safetensors.Load(path);
+                string now = Regex.Match(texts["structure"], "\"RotaryScaling\":(\\{[^}]*\\})").Groups[1].Value;
+                Assert.StartsWith($"{{\"type\":\"Grove.Nn.{recipe.GetType().Name}, Grove.Nn\"", now);
+                Safetensors.Save(path, tensors, new Dictionary<string, string>(texts) { ["structure"] = texts["structure"].Replace(now, older) });
+                Assert.Equal(expected, ModelFile.Load(path).Forward(input).ToArray());
+                Safetensors.Save(path, tensors, new Dictionary<string, string>(texts) { ["structure"] = texts["structure"].Replace($"Grove.Nn.{recipe.GetType().Name}, Grove.Nn", "Grove.Nn.Dense, Grove.Nn") });
+                Assert.Contains("There is no recipe", Assert.Throws<InvalidDataException>(() => ModelFile.Load(path)).Message);
+                return 0;
+            });
+        }
+    }
 
     /// <summary>A file can only make modules, nothing else.</summary>
     [Fact]
