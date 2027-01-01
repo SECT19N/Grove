@@ -45,7 +45,7 @@ Tensor scores = loaded.Predict(images);
 - [Working with other programs](docs/guides/other-programs.md): ONNX files, also with 8 bits, and weights from elsewhere
 - [Using the graphics chip](docs/guides/graphics-chip.md): what gets faster, and what does not
 - [Learning by trying](docs/guides/learning-by-trying.md): reinforcement learning with PPO and DQN
-- [Drawing new images](docs/guides/drawing-images.md): diffusion models
+- [Drawing new images](docs/guides/drawing-images.md): diffusion models, asking for a class, and changing images
 
 ## Projects
 
