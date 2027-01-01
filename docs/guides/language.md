@@ -208,6 +208,43 @@ Tensor tokens = encoder.Tokens(texts);                               // then tra
 - With the real all-MiniLM-L6-v2, the similarities are those that its authors publish, to all four digits. As `Int8` they differ by up to 0.007.
 - To keep the vectors and search in many texts, see [Searching](search.md). The sample `similar` does so with ten sentences, or with the lines of your own file.
 
+### Teaching it your own words
+
+A published encoder knows everyday language. Names and terms of your own field can be taught with pairs of texts that belong together, such as a question and its answer, or a title and its text:
+
+```csharp
+TextEncoder encoder = TextEncoder.Load("all-MiniLM-L6-v2");
+encoder.Train([("How do I reset it?", "Hold the button for ten seconds."), ("Is it waterproof?", "It survives rain, but no swimming."), .. questions],
+              new TrainingOptions { Epochs = 3, Callbacks = [new ProgressBar()] }, validation: others);
+encoder.Save("my-encoder");                                       // TextEncoder.Load("my-encoder") reads it, and so do other programs
+```
+
+- You need no wrong answers. The answers of the other pairs in a batch take this place, so a larger batch makes the task harder and usually teaches more. The same answer twice in a batch does not count as wrong.
+- Keep some pairs for the test, and compare before and after how often the right one comes first. Also try some ordinary sentences, because a model can forget what it knew.
+- `Save` writes the published format, with the files that the model came with. Weights that are packed in fewer bits, such as `Int8`, cannot be trained or saved like that. Load the model without a number type for this.
+- After training, calculate the vectors of all your texts again. The old ones do not fit anymore.
+- The sample `similar-finetune` learns from the comments in C# code. The question is the name of a function in words, and the answer is its description. It trains on 2,678 pairs of Grove's own code, and searches among 553 from files that were kept for the test. An epoch takes about 1.5 minutes on a laptop:
+
+  | | Right description first | Among the best ten | Everyday sentences |
+  |---|---|---|---|
+  | before | 25.9 % | 57.9 % | 10 of 10 |
+  | after 1 epoch | 31.8 % | 64.0 % | 9 of 10 |
+  | after 3 epochs | 33.1 % | 66.0 % | 9 of 10 |
+
+  So it helps with the field, and costs a little elsewhere. One of ten everyday sentences was not found first anymore.
+
+`Train` is a short way to ordinary parts. Used directly, they give you your own optimizer, loss and schedule, and small additions instead of changing all weights. `Save` works these into the weights:
+
+```csharp
+Adapters.Add(encoder.Network, name => name.Contains("attention"), rank: 8);          // trains only small additions
+TextPairs pairs = new(encoder, questions);
+DataLoader loader = new(pairs, batchSize: 64, shuffle: true, dropLast: true, collate: pairs.Join);
+Trainer trainer = new(new TextPairNetwork(encoder.Vectors), new TextPairLoss(temperature: 0.05f), new AdamW(),
+                      new TrainingOptions { Epochs = 3, ClipNorm = 1, Schedule = Schedulers.WarmupCosine(0.0005, 100) });
+trainer.Fit(loader);
+encoder.Vectors.SetTraining(false);
+```
+
 ## Questions and texts read together
 
 A `TextEncoder` turns each text into a vector without knowing the question. `TextScorer` loads published models that read a question and a text together, called rerankers or cross-encoders. This is more exact, but it takes one run of the network per text and question. So let the encoder find some texts, and sort only these:

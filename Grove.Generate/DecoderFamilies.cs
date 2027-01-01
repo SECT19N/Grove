@@ -72,7 +72,7 @@ internal static class DecoderFamilies {
             Details = new LayerDetails { Placement = NormPlacement.Around, AttentionScale = 1 / MathF.Sqrt(settings.Real("query_pre_attn_scalar") ?? 256), ScoreLimit = scoreLimit }
         }), ("\\.post_attention_layernorm\\.weight$", ".attentionOutputNorm.scale"), ("\\.pre_feedforward_layernorm\\.weight$", ".feedForwardNorm.scale"), ("\\.post_feedforward_layernorm\\.weight$", ".feedForwardOutputNorm.scale")) with {
             // The file holds how far each scale is from 1.
-            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("norm.weight", StringComparison.Ordinal) ? new WeightSource(entry.Value.Shape, () => entry.Value.Read() + 1f) : entry.Value)
+            Prepare = tensors => tensors.ToDictionary(entry => entry.Key, entry => entry.Key.EndsWith("norm.weight", StringComparison.Ordinal) ? entry.Value.Change(scale => scale + 1f, scale => scale - 1f) : entry.Value)
         };
 
         float? Limit(string setting, float usual) => settings.IsNull(setting) ? null : settings.Real(setting) ?? (isSecond ? usual : null);
@@ -140,7 +140,7 @@ internal static class DecoderFamilies {
                         throw new InvalidDataException($"{name} is [{string.Join(", ", joined.Shape)}], which does not fit {heads} heads.");
                     }
                     foreach ((string part, int start, int count) in new[] { ("q", 0, heads), ("k", heads, shared), ("v", heads + shared, shared) }) {
-                        parts.Add(name.Replace(".qkv_proj.", $".{part}_proj."), new WeightSource([count * size, .. joined.Shape[1..]], () => joined.Read().Slice(0, start * size, (start + count) * size)));
+                        parts.Add(name.Replace(".qkv_proj.", $".{part}_proj."), joined.Rows(start * size, count * size));
                     }
                 }
                 return parts;

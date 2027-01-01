@@ -68,7 +68,7 @@ static class SimilarSample {
     }
 
     /// <summary>all-MiniLM-L6-v2 (Apache 2.0), 91 MB.</summary>
-    static string MiniLm() {
+    internal static string MiniLm() {
         const string Address = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/";
         string folder = Path.Combine(Download.DefaultFolder("models"), "all-MiniLM-L6-v2");
         foreach ((string file, string checksum) in new[] {

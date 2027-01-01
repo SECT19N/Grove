@@ -238,6 +238,7 @@ public sealed class DecoderFamilyTests : IDisposable {
         Write("modules.json", steps);
 
         TextEncoder encoder = TextEncoder.Load(folder);
+        SavedCopy.Check(folder, isChanged: isGemma);
         Assert.Equal((isGemma ? TextPooling.Mean : TextPooling.Last, true), (encoder.Pooling, encoder.Normalizes));
         Assert.Equal(["query", "document"], encoder.Prompts.Keys);
         Assert.Equal(tokens, encoder.Encode("abfmbcfxyzqq"));

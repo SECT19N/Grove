@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Grove.Core\Grove.Core.csproj" />
@@ -20,6 +20,7 @@
     <ProjectReference Include="..\Grove.IO\Grove.IO.csproj" />
     <ProjectReference Include="..\Grove.Models\Grove.Models.csproj" />
     <ProjectReference Include="..\Grove.Text\Grove.Text.csproj" />
+    <ProjectReference Include="..\Grove.Train\Grove.Train.csproj" />
   </ItemGroup>
 
 </Project>
