@@ -1,6 +1,6 @@
 # Grove
 
-A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU, and larger CNNs also on the graphics chip.
+A machine learning library in plain C#, with no third-party packages. It covers the whole way from files to a trained model: loading data, splitting, augmentation, networks, training, metrics, saving and prediction. It runs on the CPU, and larger CNNs and transformers also on the graphics chip.
 
 **[Documentation](https://sect19n.github.io/Grove/)** | **[API reference](https://sect19n.github.io/Grove/api/Grove.Core.html)** | **[Example report](https://sect19n.github.io/Grove/example/mnist.html)**
 
