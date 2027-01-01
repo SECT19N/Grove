@@ -37,10 +37,31 @@ public abstract class MultiModule : Module {
     public void Build(IReadOnlyDictionary<string, Tensor> sampleInputs) => BuildWith(() => Forward(sampleInputs));
 }
 
+/// <summary>A loss that sees all outputs of a <see cref="MultiModule"/> and all targets at once.</summary>
+/// <remarks>Derive from it if outputs have to be compared together. If each output has its own target, <see cref="MultiLoss"/> is enough. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
+public abstract class NamedLoss : Loss {
+    /// <summary>Computes the loss.</summary>
+    /// <param name="predictions">Model outputs by name.</param>
+    /// <param name="targets">Wanted outputs by name.</param>
+    /// <returns>A one-element tensor with the loss.</returns>
+    public abstract Tensor Compute(IReadOnlyDictionary<string, Tensor> predictions, IReadOnlyDictionary<string, Tensor> targets);
+
+    /// <inheritdoc/>
+    public sealed override Tensor Compute(Tensor prediction, Tensor target) => throw new NotSupportedException("This loss needs a model with named outputs.");
+
+    /// <summary>Gets a tensor by its name, with an error that lists the names if it is missing.</summary>
+    /// <param name="values">Tensors by name.</param>
+    /// <param name="name">Name to look for.</param>
+    /// <param name="kind">What it is, for the error, such as "target".</param>
+    /// <returns>The tensor.</returns>
+    protected static Tensor Find(IReadOnlyDictionary<string, Tensor> values, string name, string kind)
+        => values.TryGetValue(name, out Tensor? value) ? value : throw new ArgumentException($"There is no {kind} called '{name}'. There is: {string.Join(", ", values.Keys)}.");
+}
+
 /// <summary>Adds up one loss for each output of a <see cref="MultiModule"/>.</summary>
 /// <remarks>Use it with a <see cref="MultiModule"/>. Choose the weights so that no part is much larger than the others. More in the <see href="https://sect19n.github.io/Grove/guides/networks.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/LossExamples.cs" region="MultiLoss" /></example>
-public sealed class MultiLoss : Loss {
+public sealed class MultiLoss : NamedLoss {
     private readonly (string Output, Loss Loss, float Weight)[] parts;
 
     /// <summary>Creates the loss.</summary>
@@ -55,11 +76,8 @@ public sealed class MultiLoss : Loss {
     /// <summary>The outputs with their losses and weights.</summary>
     public IReadOnlyList<(string Output, Loss Loss, float Weight)> Parts => parts;
 
-    /// <summary>Computes the weighted sum.</summary>
-    /// <param name="predictions">Model outputs by name.</param>
-    /// <param name="targets">Wanted outputs by name.</param>
-    /// <returns>A one-element tensor with the loss.</returns>
-    public Tensor Compute(IReadOnlyDictionary<string, Tensor> predictions, IReadOnlyDictionary<string, Tensor> targets) {
+    /// <inheritdoc/>
+    public override Tensor Compute(IReadOnlyDictionary<string, Tensor> predictions, IReadOnlyDictionary<string, Tensor> targets) {
         Tensor? total = null;
         foreach ((string output, Loss loss, float weight) in parts) {
             Tensor value = weight * loss.Compute(Find(predictions, output, "model output"), Find(targets, output, "target"));
@@ -67,10 +85,4 @@ public sealed class MultiLoss : Loss {
         }
         return total!;
     }
-
-    /// <inheritdoc/>
-    public override Tensor Compute(Tensor prediction, Tensor target) => throw new NotSupportedException("This loss needs a model with named outputs.");
-
-    static Tensor Find(IReadOnlyDictionary<string, Tensor> values, string name, string kind)
-        => values.TryGetValue(name, out Tensor? value) ? value : throw new ArgumentException($"There is no {kind} called '{name}'. There is: {string.Join(", ", values.Keys)}.");
 }

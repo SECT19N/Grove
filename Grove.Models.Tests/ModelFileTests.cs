@@ -106,10 +106,24 @@ public class ModelFileTests {
     /// <summary>A new layer must be added to the list above. The others need special inputs or cannot be saved.</summary>
     [Fact]
     public void NoModuleIsForgotten() {
-        Type[] special = [typeof(Lambda), typeof(Siglip), typeof(Seq2Seq), typeof(Gan), typeof(TimeConditioned)];
+        Type[] special = [typeof(Lambda), typeof(Siglip), typeof(Seq2Seq), typeof(Gan), typeof(TimeConditioned), typeof(MaskDetector)];
         IEnumerable<string> all = ((Assembly[]) [typeof(Module).Assembly, typeof(Networks).Assembly, typeof(Trainer).Assembly]).SelectMany(assembly => assembly.GetExportedTypes())
             .Where(type => type.IsSubclassOf(typeof(Module)) && !type.IsAbstract).Except(special).Select(type => type.Name);
         Assert.Empty(all.Except(Examples.Select(example => example.Module.GetType().Name)));
+    }
+
+    /// <summary>A detector with masks finds the same after loading.</summary>
+    [Fact]
+    public void KeepsDetectorsWithMasks() {
+        Tensor.Seed(1);
+        MaskDetector model = new(new Detector(new Sequential(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1)), 2, 8), 6, 16);
+        Dictionary<string, Tensor> photo = new() { [MaskDetector.Image] = Tensor.Rand(1, 3, 16, 16) };
+        model.Build(photo);
+        model.SetTraining(false);
+        MaskDetector loaded = Assert.IsType<MaskDetector>(Reload(model));
+        foreach ((string name, Tensor expected) in model.Forward(photo)) {
+            Assert.Equal(expected.ToArray(), loaded.Forward(photo)[name].ToArray());
+        }
     }
 
     /// <summary>Models with named inputs, notes, and smaller number types.</summary>

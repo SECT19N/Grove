@@ -354,4 +354,17 @@ public class ModelExamples : Example {
         }
         #endregion
     }
+
+    static void FindShapes(DetectionDataset photos, ITransform transform, Tensor newPhotos) {
+        #region MaskDetector
+        // photos comes from DetectionDataset.FromMasks or FromCoco.
+        DataLoader training = new(photos.WithMasks(), 8, shuffle: true, transform: transform.OnBoxes(), collate: Collate.Boxes);
+        MaskDetector model = new(new Detector(Pretrained.ResNet18(head: false, download: true), photos.Classes.Length));
+        model.Fit(training, new MaskDetectionLoss(), epochs: 20, metrics: [MaskPrecision.AtHalf()]);
+
+        foreach (Detection found in model.Find(newPhotos)) {
+            Console.WriteLine($"{photos.Classes[found.Class]} {found.Score:P0} covers {found.Mask!.Sum().Item()} pixels");  // the mask is as large as the photo
+        }
+        #endregion
+    }
 }

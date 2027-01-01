@@ -199,6 +199,26 @@ public sealed class ReportTests : IDisposable {
         Assert.Throws<ArgumentException>(() => Chart.Frames("x", [Tensor.Zeros(1, 4, 4)], []));
     }
 
+    /// <summary>Real and found shapes are shown next to each other, and colors leave the rest gray.</summary>
+    [Fact]
+    public void ShowsShapes() {
+        Tensor numbers = Tensor.Cat(0, Tensor.Ones(8, 16), Tensor.Zeros(8, 16));
+        ListDataset<Sample> data = new([.. Enumerable.Range(0, 4).Select(_ => (Sample) new MultiSample(new Dictionary<string, Tensor> { ["image"] = Tensor.Rand(3, 16, 16) },
+            new Dictionary<string, Tensor> { ["objects"] = Check.Of([0, 0, 0, 16, 8], 1, 5), ["masks"] = numbers }))]);
+        Sequential backbone = new(new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1), new Conv2D(4, 3, 2, 1));
+        HtmlReport report = new(At("shapes.html")) { Examples = data, Classes = ["<cat>"] };
+        new Trainer(new MaskDetector(new Detector(backbone, 1, 8), 4, 8), new MaskDetectionLoss(), new AdamW(0.01f), new TrainingOptions { Epochs = 1, Metrics = [MaskPrecision.AtHalf()], Callbacks = [report] })
+            .Fit(new DataLoader(data, 2, collate: Collate.Boxes), new DataLoader(data, 2, collate: Collate.Boxes));
+        string page = File.ReadAllText(At("shapes.html"));
+        Assert.Equal(8, Regex.Count(page, "data:image/png"));
+        Assert.Equal(4, Regex.Count(page, "really &lt;cat&gt;"));
+
+        Tensor painted = Chart.Paint(Tensor.Full(0.5f, 1, 16, 16), numbers, 1);
+        Check.Close([37 / 255f, 125 / 255f, 224 / 255f], painted.Slice(1, 0, 1).Slice(2, 0, 1), 1e-5);
+        Check.Close([0.5f, 0.5f, 0.5f], painted.Slice(1, 15, 16).Slice(2, 0, 1), 1e-5);
+        Assert.Throws<ArgumentException>(() => Chart.Paint(Tensor.Zeros(3, 4, 4), numbers));
+    }
+
     /// <summary>A run that continues later shows its earlier epochs too, and a failed run says that it stopped.</summary>
     [Fact]
     public void ContinuesAndStops() {

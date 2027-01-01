@@ -40,7 +40,7 @@ public static class TransformExtensions {
         return new Sample(changed.Image, changed.Mask!);
     };
 
-    /// <summary>Applies a transform to an image and moves its boxes along. The target is one row per object: class, left, top, right and bottom, as in <see cref="DetectionDataset"/>.</summary>
+    /// <summary>Applies a transform to an image and moves its boxes along. The target is one row per object: class, left, top, right and bottom, as in <see cref="DetectionDataset"/>. Object masks from <see cref="DetectionDataset.WithMasks"/> move too.</summary>
     /// <param name="transform">Transform to use. Changes of color leave the boxes alone.</param>
     /// <returns>A function for the loader. Boxes that left the image are gone.</returns>
     public static Func<Sample, Random, Sample> OnBoxes(this ITransform transform) => (sample, random) => FromAnnotated(ToAnnotated(sample).Apply(transform, random));
@@ -57,6 +57,11 @@ public static class TransformExtensions {
             : ToAnnotated(sample).Apply(otherwise ?? new Resize(height, width), random));
 
     static AnnotatedImage ToAnnotated(Sample sample) {
+        if (sample is MultiSample named) {
+            return named.Inputs.TryGetValue(DetectionDataset.ImageName, out Tensor? image) && named.Targets.TryGetValue(DetectionDataset.ObjectsName, out Tensor? objects) && named.Targets.TryGetValue(DetectionDataset.MasksName, out Tensor? masks)
+                ? ToAnnotated(new Sample(image, objects)) with { Mask = masks, IsMaskOfBoxes = true }
+                : throw new ArgumentException($"Samples with names need the input '{DetectionDataset.ImageName}' and the targets '{DetectionDataset.ObjectsName}' and '{DetectionDataset.MasksName}', as DetectionDataset.WithMasks gives them.", nameof(sample));
+        }
         if (sample.Target.Rank is not 2 || sample.Target.Size(1) is not DetectionDataset.ObjectSize) {
             throw new ArgumentException($"Boxes need targets shaped [objects, {DetectionDataset.ObjectSize}], not [{string.Join(", ", sample.Target.Shape)}].", nameof(sample));
         }
@@ -66,7 +71,9 @@ public static class TransformExtensions {
 
     static Sample FromAnnotated(AnnotatedImage image) {
         float[] rows = [.. image.Boxes!.ToArray().Chunk(4).Zip(image.Labels!, (box, label) => (float[]) [label, .. box]).SelectMany(row => row)];
-        return new Sample(image.Image, Tensor.FromArray(rows, image.Labels!.Length, DetectionDataset.ObjectSize));
+        Tensor objects = Tensor.FromArray(rows, image.Labels!.Length, DetectionDataset.ObjectSize);
+        return image.Mask is null ? new Sample(image.Image, objects)
+            : new MultiSample(new Dictionary<string, Tensor> { [DetectionDataset.ImageName] = image.Image }, new Dictionary<string, Tensor> { [DetectionDataset.ObjectsName] = objects, [DetectionDataset.MasksName] = image.Mask });
     }
 
     /// <summary>Applies a transform to one named input of each <see cref="MultiSample"/>.</summary>

@@ -6,7 +6,7 @@ namespace Grove.Models;
 
 /// <summary>Finds objects in images and draws a box around each. It lays three grids over the image, from fine for small objects to coarse for large ones, and every cell may name one object.</summary>
 /// <remarks>
-/// <para>Use it to find objects and count them. If one answer for the whole photo is enough, a classifier is easier.</para>
+/// <para>Use it to find objects and count them. If one answer for the whole photo is enough, a classifier is easier. For the exact shape of each object, put it into a <see cref="MaskDetector"/>.</para>
 /// <para>Train it with <see cref="DetectionLoss"/> and read its output with <see cref="Find"/>. There are no preset box shapes to choose. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</para>
 /// </remarks>
 /// <example><code source="Grove.Examples.Tests/ModelExamples.cs" region="Detector" /></example>
@@ -49,21 +49,33 @@ public sealed class Detector : Module {
     /// <summary>Runs the network.</summary>
     /// <param name="input">Images shaped [batch, channels, height, width]. Any size from 64 pixels works.</param>
     /// <returns>One row per cell, as <see cref="DetectionOutput"/> describes it, [batch, cells, 7 + classes].</returns>
-    protected override Tensor Run(Tensor input) {
+    protected override Tensor Run(Tensor input) => Look(input).Rows;
+
+    /// <summary>Runs the network and also hands out what the answers were made from. For networks that find out more about each object, such as <see cref="MaskDetector"/>.</summary>
+    /// <param name="input">Images shaped [batch, channels, height, width].</param>
+    /// <returns>The same rows as Forward, then the features of each grid from fine to coarse, [batch, channels, rows, columns], whose cells have the same order as the rows, and last the finest grid before the layers that look for objects.</returns>
+    public (Tensor Rows, Tensor[] Cells, Tensor Scene) ForwardWithFeatures(Tensor input) {
+        (Tensor Rows, Tensor[] Cells, Tensor Scene) result = default;
+        Observe(input, () => (result = Look(input)).Rows);
+        return result;
+    }
+
+    private (Tensor Rows, Tensor[] Cells, Tensor Scene) Look(Tensor input) {
         List<Tensor> levels = BackboneUNet.Levels(backbone, input);
         if (levels.Count <= GridCount) {
             throw new ArgumentException($"The backbone makes the image smaller {levels.Count - 1} times. A detector needs at least {GridCount}.", nameof(input));
         }
         levels = levels[^GridCount..];
-        Tensor[] rows = new Tensor[GridCount];
+        Tensor[] rows = new Tensor[GridCount], cells = new Tensor[GridCount];
         Tensor? coarser = null;
         for (int grid = GridCount - 1; grid >= 0; grid--) {
             // What the coarse grid knows about the whole scene is passed on to the finer ones.
             Tensor own = narrow[grid].Forward(levels[grid]);
             coarser = join[grid].Forward(coarser is null ? own : own + Resampling.Nearest(Resampling.Nearest(coarser, 2, own.Size(2)), 3, own.Size(3)));
-            rows[grid] = Rows(body.Forward(coarser), input.Size(2), input.Size(3));
+            cells[grid] = body.Forward(coarser);
+            rows[grid] = Rows(cells[grid], input.Size(2), input.Size(3));
         }
-        return Tensor.Cat(1, rows);
+        return (Tensor.Cat(1, rows), cells, coarser!);
     }
 
     private Tensor Rows(Tensor hidden, int imageHeight, int imageWidth) {
@@ -128,10 +140,13 @@ public sealed class DetectionLoss : Loss {
     public DetectionLoss(float boxWeight = 2) => this.boxWeight = boxWeight;
 
     /// <summary>A cell that shall learn an object, and how much its box overlaps that object now.</summary>
-    private readonly record struct Choice(int Cell, Detection Truth, float Overlap, float Cost);
+    internal readonly record struct Choice(int Cell, Detection Truth, float Overlap, float Cost);
 
     /// <inheritdoc/>
-    public override Tensor Compute(Tensor prediction, Tensor target) {
+    public override Tensor Compute(Tensor prediction, Tensor target) => Learn(prediction, target).Loss;
+
+    /// <summary>The loss, and which cell learns which object. The cells of all images are counted in one row.</summary>
+    internal (Tensor Loss, List<Choice> Chosen) Learn(Tensor prediction, Tensor target) {
         int batch = prediction.Size(0), cells = prediction.Size(1), width = prediction.Size(2), classCount = width - DetectionOutput.ClassStart;
         float[] values = prediction.ToArray();
         ILookup<int, Detection> truths = DetectionOutput.Truths(target).ToLookup(truth => truth.Image);
@@ -149,11 +164,11 @@ public sealed class DetectionLoss : Loss {
         Tensor rows = prediction.Reshape(batch * cells, width);
         Tensor loss = Losses.QualityFocal(rows.Slice(1, DetectionOutput.ClassStart, width), Tensor.FromArray(wanted, batch * cells, classCount)).Sum() / Math.Max(1, chosen.Count);
         if (chosen.Count is 0) {
-            return loss;
+            return (loss, chosen);
         }
         Tensor boxes = rows.Slice(1, 0, 4).IndexSelect(0, Tensor.FromArray([.. chosen.Select(choice => (float) choice.Cell)], chosen.Count));
         Tensor real = Tensor.FromArray([.. chosen.SelectMany(choice => choice.Truth.Box)], chosen.Count, 4);
-        return loss + boxWeight * MetricLosses.Box(boxes, real, BoxOverlap.Generalized);
+        return (loss + boxWeight * MetricLosses.Box(boxes, real, BoxOverlap.Generalized), chosen);
     }
 
     /// <summary>Picks cells for each object. Only cells near its middle can be chosen, and of these the cheapest: those whose box and class are the least wrong. Objects that are found well get more cells.</summary>

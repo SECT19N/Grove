@@ -22,10 +22,10 @@ public sealed class HtmlReport : Callback {
     const int MaskExampleCount = 5;
     const int MostCheckedMasks = 100;
     const int BoxExampleCount = 9;
-    const float MaskStrength = 0.55f;
+    const int ShapeExampleCount = 6;
 
-    /// <summary>The colors of the charts, as red, green and blue. Class 0 is the background and has none.</summary>
-    static readonly (int Red, int Green, int Blue)[] MaskColors = [(37, 125, 224), (244, 114, 48), (0, 184, 148), (242, 166, 0), (238, 127, 172), (0, 138, 23), (106, 76, 226), (236, 70, 71)];
+    /// <summary>Objects with a lower chance are not shown in the examples.</summary>
+    const float LeastScore = 0.3f;
 
     private readonly string path;
     private readonly string title;
@@ -276,7 +276,7 @@ public sealed class HtmlReport : Callback {
         }
         if (shown.Length > 0 && Examples is { Count: > 0 }) {
             int[] chosen = [.. Enumerable.Range(0, Math.Min(ExampleCount, Examples.Count)).Select(i => (int) ((long) i * Examples.Count / Math.Min(ExampleCount, Examples.Count)))];
-            yield return HasBoxes ? BoxAnswers(trainer, chosen.Take(BoxExampleCount)) : HasMasks ? MaskAnswers("Examples: photo, true mask, and mask of the model", AskMasks(trainer, chosen.Take(MaskExampleCount))) : Answers("Examples", trainer, Ask(trainer, chosen));
+            yield return HasShapes ? ShapeAnswers(trainer, chosen.Take(ShapeExampleCount)) : HasBoxes ? BoxAnswers(trainer, chosen.Take(BoxExampleCount)) : HasMasks ? MaskAnswers("Examples: photo, true mask, and mask of the model", AskMasks(trainer, chosen.Take(MaskExampleCount))) : Answers("Examples", trainer, Ask(trainer, chosen));
         }
         if (mistakes is not null) {
             yield return mistakes;
@@ -351,7 +351,6 @@ public sealed class HtmlReport : Callback {
     private bool HasMasks => !HasBoxes && Examples![0] is { Target.Rank: 2 } and not MultiSample;
 
     private Chart BoxAnswers(Trainer trainer, IEnumerable<int> chosen) {
-        const float LeastScore = 0.3f;
         List<Tensor> images = [];
         List<IReadOnlyList<(float[] Box, string Name, int Class)>> frames = [];
         foreach (Sample sample in chosen.Select(index => Examples![index])) {
@@ -360,10 +359,10 @@ public sealed class HtmlReport : Callback {
                         .. DetectionOutput.Read(trainer.Predict(sample.Input.Unsqueeze(0)), LeastScore).Select(found => (found.Box, Label(found), found.Class))]);
         }
         return Chart.Frames("Examples: boxes of the model in color, real ones dashed", images, frames);
-
-        // With a single class, its name would only take up space.
-        string Label(Detection found) => (Classes is { Count: 1 } ? "" : $"{ClassName(found.Class)} ") + found.Score.ToString("P0", CultureInfo.InvariantCulture);
     }
+
+    /// <summary>With a single class, its name would only take up space.</summary>
+    private string Label(Detection found) => (Classes is { Count: 1 } ? "" : $"{ClassName(found.Class)} ") + found.Score.ToString("P0", CultureInfo.InvariantCulture);
 
     private readonly record struct MaskAnswer(Tensor Image, float[] Truth, float[] Guess, double Overlap);
 
@@ -393,24 +392,36 @@ public sealed class HtmlReport : Callback {
         return Chart.Images(heading, images, captions, perRow: 3);
     }
 
-    /// <summary>Lays the color of its class over each pixel. The photo below becomes gray, so that the colors stand out.</summary>
-    static Tensor Paint(Tensor image, float[] classes) {
-        int channels = image.Size(0), area = classes.Length;
-        float[] pixels = image.ToArray(), painted = new float[3 * area];
-        for (int i = 0; i < area; i++) {
-            float gray = channels is 1 ? pixels[i] : 0.299f * pixels[i] + 0.587f * pixels[area + i] + 0.114f * pixels[2 * area + i];
-            int index = (int) classes[i];
-            (int red, int green, int blue) = index > 0 ? MaskColors[Math.Min(index, MaskColors.Length) - 1] : default;
-            float strength = index > 0 ? MaskStrength : 0;
-            painted[i] = gray + strength * (red / 255f - gray);
-            painted[area + i] = gray + strength * (green / 255f - gray);
-            painted[2 * area + i] = gray + strength * (blue / 255f - gray);
+    /// <summary>Classes above the eighth share the last color.</summary>
+    static Tensor Paint(Tensor image, float[] classes) => Chart.Paint(image, Tensor.FromArray(Array.ConvertAll(classes, index => Math.Min(index, Chart.AreaColorCount)), image.Size(1), image.Size(2)));
+
+    /// <summary>Samples with names, whose targets are boxes and the number of the object in each pixel.</summary>
+    private bool HasShapes => Examples![0] is MultiSample named && named.Targets.ContainsKey(DetectionOutput.Objects) && named.Targets.ContainsKey(DetectionOutput.Masks);
+
+    /// <summary>Two pictures for each photo: the real objects, and those of the model. Each object has a color of its own.</summary>
+    private Chart ShapeAnswers(Trainer trainer, IEnumerable<int> chosen) {
+        List<Tensor> images = [];
+        List<IReadOnlyList<(float[] Box, string Name, int Class)>> frames = [];
+        foreach (MultiSample sample in chosen.Select(index => (MultiSample) Examples![index])) {
+            Tensor masks = sample.Targets[DetectionOutput.Masks];
+            IReadOnlyDictionary<string, Tensor> outputs = trainer.Predict(sample.Inputs.ToDictionary(entry => entry.Key, entry => entry.Value.Unsqueeze(0)));
+            List<Detection> found = DetectionOutput.ReadMasks(outputs[DetectionOutput.Objects], outputs[DetectionOutput.Mixes], outputs[DetectionOutput.Shapes], masks.Size(0), masks.Size(1), LeastScore);
+            float[] numbers = new float[masks.Size(0) * masks.Size(1)];
+            foreach ((int index, Detection detection) in found.Index().Reverse()) {                     // the surest one is painted last
+                float[] own = detection.Mask!.ToArray();
+                for (int i = 0; i < own.Length; i++) {
+                    numbers[i] = own[i] > 0 ? index + 1 : numbers[i];
+                }
+            }
+            images.AddRange([Chart.Paint(sample.Input, masks), Chart.Paint(sample.Input, Tensor.FromArray(numbers, masks.Shape))]);
+            frames.Add([.. DetectionOutput.Truths(sample.Targets[DetectionOutput.Objects].Unsqueeze(0)).Select(truth => (truth.Box, $"really {ClassName(truth.Class)}", -1))]);
+            frames.Add([.. found.Select((detection, index) => (detection.Box, Label(detection), index))]);
         }
-        return Tensor.FromArray(painted, 3, image.Size(1), image.Size(2));
+        return Chart.Frames("Examples: real objects, and those of the model with their chance", images, frames, perRow: 4);
     }
 
     private Chart? Mistakes(Trainer trainer) {
-        if (HasBoxes) {
+        if (HasBoxes || HasShapes) {
             return null;
         }
         if (HasMasks) {
