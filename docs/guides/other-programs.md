@@ -46,5 +46,6 @@ Console.WriteLine($"{file.Operations} steps, any batch size: {file.AnyBatchSize}
 
 - It writes down what a network calculates instead of asking each layer, so networks of your own work too. All sizes except the batch are fixed in the file.
 - Compared with ONNX Runtime: the pretrained image networks, U-Net, the detector, the transformers, the speech reader and SmolLM2 give the same outputs. The speech reader keeps the batch size of the example.
+- Sorting and the largest values (`Sort`, `Argsort`, `TopK`) are written as `TopK`. Layers with experts use it: 40 of them gave the same outputs in ONNX Runtime up to 0.00002.
 - An operation that ONNX does not have, or a network that reads values with `ToArray` or `Item`, gives an error. A decision such as "if the largest value is above 1" cannot always be noticed, so compare a few outputs if your network has one.
 - On a processor, ONNX Runtime was 1.2 to 3 times as fast as Grove for the pretrained networks, and the difference is larger for small ones. Use it if a finished network has to be quick.

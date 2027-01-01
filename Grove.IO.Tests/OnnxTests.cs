@@ -87,6 +87,30 @@ public sealed class OnnxTests : IDisposable {
     private static string[] Sizes(Field description)
         => [.. description.Inner.Single(field => field.Number is 2).Inner.Single().Inner.Single(field => field.Number is 2).Inner.Select(dim => dim.Inner[0].Number is 1 ? dim.Inner[0].Value.ToString() : dim.Inner[0].Text)];
 
+    /// <summary>In a file, the same steps run for every input, so all experts are in it. It must never keep the choice of the sample.</summary>
+    [Fact]
+    public void ExpertsAreNotFixedToTheSample() {
+        Tensor.Seed(4);
+        MixtureOfExperts model = new(4, 1, () => new Dense(3));
+        Tensor sample = Tensor.Randn(2, 3);
+        model.Build(sample);
+        Assert.True(Onnx.Save(path, model, sample).AnyBatchSize);
+        Tensor other = Tensor.Randn(7, 3) * 3f;
+        OnnxModel loaded = Onnx.Load(path);
+        Check.Close(model.Forward(other).ToArray(), loaded.Forward(new Dictionary<string, Tensor> { [loaded.Inputs.Single().Name] = other }).Values.Single(), 1e-4);
+    }
+
+    /// <summary>The order of values is calculated from the input of each run, in both directions, and equal values keep their order.</summary>
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void SortsInTheFile(bool descending) {
+        Lambda model = new(input => input.Argsort(-1, descending) + input.Sort(-1, descending).Values * 10f);
+        Onnx.Save(path, model, Tensor.Randn(2, 4));
+        Tensor other = Check.Of([3, 1, 3, 2, 0, 0, -1, 5, 1, 1, 1, 1], 3, 4);
+        Check.Close(model.Forward(other).ToArray(), Onnx.Load(path).AsModule().Forward(other), 1e-5);
+        Assert.False(Onnx.Save(path, new Lambda(input => input.Argsort(0)), Tensor.Randn(2, 4)).AnyBatchSize);            // here the samples themselves are sorted
+    }
+
     /// <summary>Networks give the same answers from the file, also with another number of samples, and with the sizes they were saved with.</summary>
     [Fact]
     public void NetworksComeBack() {
@@ -149,7 +173,6 @@ public sealed class OnnxTests : IDisposable {
         Tensor sample = Tensor.Randn(2, 4);
         Assert.Contains("ToArray", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input * input.ToArray()[0]), sample)).Message);
         Assert.Contains("does not depend", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => Tensor.FromArray(input.ToArray(), input.Shape)), sample)).Message);
-        Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input.Argsort()), sample));
         Assert.Throws<NotSupportedException>(() => Onnx.Save(path, new Lambda(input => input.Max().Item() > 1.5f ? input : input + 1f), Tensor.FromArray([2.5f, 0.5f], 2, 1)));
         Assert.Throws<ArgumentException>(() => Onnx.Save(path, new Dense(2), Tensor.Zeros(0, 4)));
         OnnxFile file = Onnx.Save(path, new Lambda(input => input - input.Mean(0, keepDim: true)), sample);

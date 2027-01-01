@@ -4,14 +4,17 @@ namespace Grove.Train;
 
 /// <summary>Multi-GPU references. These can move to a distributed library later.</summary>
 public static class Parallelism {
-    /// <summary>Gives every GPU the average of all gradients.</summary>
+    /// <summary>Gives every GPU the average of all gradients. A copy without a gradient for a weight counts as 0.</summary>
     /// <param name="replicas">One copy of the parameters per GPU.</param>
     public static void AverageGradients(Parameter[][] replicas) {
         int gpuCount = replicas.Length;
         for (int i = 0; i < replicas[0].Length; i++) {
-            Tensor sum = replicas[0][i].Grad;
-            for (int gpu = 1; gpu < gpuCount; gpu++) {
-                sum = sum + replicas[gpu][i].Grad;
+            Tensor? sum = null;
+            for (int gpu = 0; gpu < gpuCount; gpu++) {
+                sum = replicas[gpu][i].Grad is not Tensor own ? sum : sum is null ? own : sum + own;
+            }
+            if (sum is null) {
+                continue;
             }
             for (int gpu = 0; gpu < gpuCount; gpu++) {
                 replicas[gpu][i].Grad = sum / gpuCount;
