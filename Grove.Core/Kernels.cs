@@ -407,12 +407,12 @@ static class Kernels {
     /// <returns>The products, one after another.</returns>
     public static float[] MatMul(float[] left, int[] leftOffsets, float[] right, int[] rightOffsets, int rows, int inner, int columns) {
         int batch = leftOffsets.Length;
+        if (MatrixKernels.IsWorth(rows, columns)) {
+            return MatrixKernels.Multiply(Views(leftOffsets, left, inner), Views(rightOffsets, right, columns), rows, inner, columns);
+        }
         float[] output = new float[checked(batch * rows * columns)];
         if (output.Length is 0 || inner is 0) {
             return output;
-        }
-        if (MatrixKernels.IsWorth(rows, columns)) {
-            return MatrixKernels.Multiply(Views(leftOffsets, left, inner), Views(rightOffsets, right, columns), rows, inner, columns);
         }
         long work = (long) batch * rows * inner * columns / 4;
         if (columns < Vector<float>.Count) {
@@ -475,12 +475,12 @@ static class Kernels {
     /// <param name="outputs">Rows of the right matrix.</param>
     /// <returns>Values shaped [rows, outputs].</returns>
     public static float[] MatMulTransposed(float[] left, float[] right, int rows, int inner, int outputs) {
+        if (MatrixKernels.IsWorth(rows, outputs)) {
+            return MatrixKernels.Multiply([new MatrixView(left, 0, inner, 1)], [new MatrixView(right, 0, 1, inner)], rows, inner, outputs);
+        }
         float[] output = new float[checked(rows * outputs)];
         if (output.Length is 0 || inner is 0) {
             return output;
-        }
-        if (MatrixKernels.IsWorth(rows, outputs)) {
-            return MatrixKernels.Multiply([new MatrixView(left, 0, inner, 1)], [new MatrixView(right, 0, 1, inner)], rows, inner, outputs);
         }
         const int Together = 8;
         int blocks = (outputs + Together - 1) / Together;
