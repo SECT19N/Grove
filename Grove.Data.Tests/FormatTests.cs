@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Grove.Data.Tests;
 
-/// <summary>Tests for the image formats besides JPEG. Each file in Images/Other has a PNG next to it with the pixels that Pillow finds, or for moving pictures those that a browser shows, one below the other.</summary>
+/// <summary>Tests for the image formats besides JPEG. Each file in Images/Other has a PNG next to it with the pixels that Pillow finds (with libwebp for WebP), or for moving pictures those that a browser shows, one below the other.</summary>
 public class FormatTests {
     static string Image(string name) => Path.Combine(AppContext.BaseDirectory, "Images", "Other", name);
 
@@ -11,7 +11,7 @@ public class FormatTests {
     /// <summary>All files give the same pixels as another program.</summary>
     [Fact]
     public void EqualsOtherPrograms() {
-        Assert.True(Files.Length >= 16);
+        Assert.True(Files.Length >= 29);
         foreach (string path in Files.Where(path => !path.Contains("moving"))) {
             Tensor expected = ImageFile.Read(path + ".png", 4), actual = ImageFile.Read(path, 4);
             Assert.Equal(expected.Shape, actual.Shape);
@@ -25,20 +25,24 @@ public class FormatTests {
     [Theory]
     [InlineData("gray.tga", 1), InlineData("plain.gif", 3), InlineData("see-through.gif", 4), InlineData("packed.tga", 4), InlineData("color.qoi", 3), InlineData("opacity.qoi", 4)]
     [InlineData("bits.pbm", 1), InlineData("text.pgm", 1), InlineData("color.ppm", 3), InlineData("bits4.bmp", 3), InlineData("key.png", 4)]
+    [InlineData("lossy.webp", 3), InlineData("lossless.webp", 3), InlineData("lossy-opacity.webp", 4), InlineData("lossless-opacity.webp", 4)]
     public void KeepsChannels(string name, int channels) => Assert.Equal(channels, ImageFile.Read(Image(name)).Size(0));
 
     /// <summary>Every picture of an animation is the whole picture, also where the file holds only a changed part.</summary>
     /// <param name="name">A file with parts that are kept, cleared and put back afterwards.</param>
     /// <param name="seconds">How long the first pictures are shown.</param>
     [Theory]
-    [InlineData("moving.gif", new[] { 0.62f, 1.42f, 0.31f, 2.1f, 1.05f, 1.28f, 2.18f, 1.72f }), InlineData("moving.png", new[] { 0.05f, 0.007f, 0.01f, 0.12f, 0.07f, 1, 0.04f })]
+    [InlineData("moving.gif", new[] { 0.62f, 1.42f, 0.31f, 2.1f, 1.05f, 1.28f, 2.18f, 1.72f }), InlineData("moving.webp", new[] { 0.05f, 0.007f, 0.01f, 0.12f, 0.07f, 1 }), InlineData("moving.png", new[] { 0.05f, 0.007f, 0.01f, 0.12f, 0.07f, 1, 0.04f })]
     public void AnimationEqualsBrowser(string name, float[] seconds) {
         Tensor expected = ImageFile.Read(Image(name + ".png"), 4);
         Animation clip = ImageFile.ReadAnimation(Image(name), channels: 4);
         (int frames, int height, int width) = (clip.Frames.Size(0), clip.Frames.Size(2), clip.Frames.Size(3));
         Assert.Equal(frames, clip.Total);
         Assert.Equal([4, frames * height, width], expected.Shape);
-        Check.Close(expected.Reshape(4, frames, height, width).Permute(1, 0, 2, 3).ToArray(), clip.Frames, 1e-5);
+        expected = expected.Reshape(4, frames, height, width).Permute(1, 0, 2, 3);
+        Tensor opacity = expected.Slice(1, 3, 4);
+        Check.Close(opacity.ToArray(), clip.Frames.Slice(1, 3, 4), 1e-5);
+        Check.Close((expected * opacity).ToArray(), clip.Frames * opacity, 1e-2);       // browsers round the colors after each picture
         Assert.Equal(seconds, clip.Seconds);
 
         Animation part = ImageFile.ReadAnimation(Image(name), channels: 4, start: 1, count: 2, every: 3);
@@ -59,6 +63,20 @@ public class FormatTests {
         Assert.Throws<InvalidDataException>(() => ImageFile.ReadAnimation(Image("color.qoi"), start: 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => ImageFile.ReadAnimation(Image("moving.gif"), every: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => ImageFile.ReadAnimation(Image("moving.gif"), channels: 2));
+    }
+
+    /// <summary>Damaged parts inside a WebP file are noticed, also if the sizes at the start are right.</summary>
+    [Fact]
+    public void WebpThatEndsTooEarly() {
+        foreach (string name in new[] { "lossy.webp", "lossless.webp", "lossy-parts.webp" }) {
+            byte[] file = File.ReadAllBytes(Image(name));
+            int kept = (file.Length - 20) / 2;
+            byte[] shorter = file[..(20 + kept)];
+            BinaryPrimitives.WriteInt32LittleEndian(shorter.AsSpan(4), shorter.Length - 8);
+            BinaryPrimitives.WriteInt32LittleEndian(shorter.AsSpan(16), kept);
+            Assert.Throws<InvalidDataException>(() => ImageFile.Decode(shorter));
+            Assert.Contains("cut off", Assert.Throws<InvalidDataException>(() => ImageFile.Decode(file[..^4])).Message);
+        }
     }
 
     /// <summary>Half see-through frames mix with what is below them. A half see-through white over opaque red is light red.</summary>
@@ -87,7 +105,7 @@ public class FormatTests {
 
     /// <summary>Formats that cannot be read are named, with what to do.</summary>
     [Theory]
-    [InlineData("\0\0\0\u0018ftypheic\0\0\0\0mif1heic", "HEIC"), InlineData("\0\0\0\u0018ftypmif1\0\0\0\0mif1avif", "AVIF"), InlineData("RIFF    WEBPVP8 ", "WebP")]
+    [InlineData("\0\0\0\u0018ftypheic\0\0\0\0mif1heic", "HEIC"), InlineData("\0\0\0\u0018ftypmif1\0\0\0\0mif1avif", "AVIF")]
     public void KnownButNotReadable(string start, string name) {
         string message = Assert.Throws<NotSupportedException>(() => ImageFile.Decode(System.Text.Encoding.Latin1.GetBytes(start))).Message;
         Assert.Contains(name, message);
