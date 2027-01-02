@@ -2,7 +2,7 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Moving pictures without sound, as <see cref="ImageFile.ReadAnimation"/> reads them from GIF and PNG files.</summary>
+/// <summary>Moving pictures without sound, as <see cref="ImageFile.ReadAnimation"/> reads them from GIF, PNG and WebP files.</summary>
 /// <remarks>Use it for short clips, for example with <c>Conv3D</c>, which expects the channels before the frames: <c>Frames.Permute(1, 0, 2, 3)</c>. For the first picture alone, use <see cref="ImageFile.Read"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="Animation" /></example>
 /// <param name="Frames">The chosen pictures, [frames, channels, height, width] with values from 0 to 1. Each is the whole picture, also if the file holds only the part that changed.</param>

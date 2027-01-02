@@ -4,7 +4,7 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Reads JPEG, PNG, GIF, BMP, TIFF, Netpbm, QOI and TGA files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
+/// <summary>Reads JPEG, PNG, WebP, GIF, BMP, TIFF, Netpbm, QOI and TGA files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
 /// <remarks>Use it for single images, for example to classify one photo. For a folder of training images, use <see cref="ImageFolder"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFile" /></example>
 public static class ImageFile {
@@ -20,7 +20,7 @@ public static class ImageFile {
     }
 
     /// <summary>Reads an image file.</summary>
-    /// <param name="path">A JPEG, PNG, GIF, BMP, TIFF, Netpbm, QOI or TGA file. Photos are turned the way the camera was held. Of an animation, this is the first picture.</param>
+    /// <param name="path">A JPEG, PNG, WebP, GIF, BMP, TIFF, Netpbm, QOI or TGA file. Photos are turned the way the camera was held. Of an animation, this is the first picture.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has. TIFF files can have any number of channels, such as infrared.</param>
     /// <param name="shortSide">For images that will be made smaller anyway: large JPEG files may be read at 1/2, 1/4 or 1/8 of their size, which is much faster. The shorter side keeps at least this many pixels.</param>
     /// <param name="page">Page of a TIFF file, from 0. Smaller copies of an image in the same file do not count as pages.</param>
@@ -41,7 +41,7 @@ public static class ImageFile {
         return Tensor.FromArray(pixels.Values, pixels.Height, pixels.Width);
     });
 
-    /// <summary>Reads the pictures of an animated GIF or PNG file. Any other image gives an animation with one picture.</summary>
+    /// <summary>Reads the pictures of an animated GIF, PNG or WebP file. Any other image gives an animation with one picture.</summary>
     /// <param name="path">An image file.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null for 3, or 4 if any pixel is see-through. With 1 and 3, parts where nothing was drawn are black.</param>
     /// <param name="start">First picture to read.</param>
@@ -222,7 +222,7 @@ public static class ImageFile {
 /// <remarks>Use it if every image belongs to one class. For one class per pixel, use <see cref="MaskFolder"/>, and for boxes around objects <see cref="DetectionDataset"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFolder" /></example>
 public sealed class ImageFolder : IDataset<Sample>, IVersioned {
-    static readonly string[] OtherFormats = [".webp", ".heic", ".heif", ".avif", ".jp2", ".jxl", ".ico", ".svg"];
+    static readonly string[] OtherFormats = [".heic", ".heif", ".avif", ".jp2", ".jxl", ".ico", ".svg"];
 
     private readonly (string Path, int Class)[] files;
     private readonly int channels;
