@@ -29,7 +29,7 @@ static class PretrainedSamples {
     /// <param name="arguments">Image files, and optionally first the name of a network, or "all".</param>
     public static void Recognize(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name one or more JPEG, PNG or BMP files.");
+            throw new ArgumentException($"Name one or more images ({string.Join(" ", ImageFile.Extensions)}).");
         }
         bool isNamed = arguments[0] is "all" || Backbones.Any(entry => entry.Name == arguments[0]);
         (string Name, Func<bool, int, Sequential> Create)[] chosen = Choose(isNamed ? arguments[0] : "resnet18");
@@ -54,7 +54,7 @@ static class PretrainedSamples {
     /// <param name="arguments">Image file, and optionally the name of a network, the number of the class to explain or "best", and "all" for the slower variations too.</param>
     public static void DrawHeatmaps(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name a JPEG, PNG or BMP file.");
+            throw new ArgumentException($"Name an image ({string.Join(" ", ImageFile.Extensions)}).");
         }
         (string name, Func<bool, int, Sequential> create) = Choose(arguments.Length > 1 ? arguments[1] : "resnet18")[0];
         int? classId = arguments.Length > 2 && arguments[2] is not "best" ? int.Parse(arguments[2]) : null;
@@ -98,7 +98,7 @@ static class PretrainedSamples {
     /// <param name="arguments">Folder, and optionally the number of epochs, the image size, which folder names the class (top, last or path), and the pretrained networks to compare, such as "nothing,resnet18,vit", or "all".</param>
     public static void FineTune(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
+            throw new ArgumentException("Name a folder that has one subfolder of images per class.");
         }
         int epochs = arguments.Length > 1 ? int.Parse(arguments[1]) : 5, size = arguments.Length > 2 ? int.Parse(arguments[2]) : 160;
         ImageFolder images = new(arguments[0], classOf: ImageSamples.ClassOf(arguments.Length > 3 ? arguments[3] : "top"), shortSide: size * 3 / 2);

@@ -51,7 +51,7 @@ static class ImageSamples {
     /// <param name="arguments">Folder, and optionally the image size, the number of epochs, and which folder names the class: top, last or path.</param>
     public static void OwnImages(string[] arguments) {
         if (arguments.Length is 0) {
-            throw new ArgumentException("Name a folder that has one subfolder of JPEG, PNG or BMP files per class.");
+            throw new ArgumentException("Name a folder that has one subfolder of images per class.");
         }
         int size = arguments.Length > 1 ? int.Parse(arguments[1]) : 64, epochs = arguments.Length > 2 ? int.Parse(arguments[2]) : 20;
         ImageFolder images = new(arguments[0], classOf: ClassOf(arguments.Length > 3 ? arguments[3] : "top"), shortSide: size * 3 / 2);

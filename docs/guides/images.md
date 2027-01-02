@@ -2,7 +2,7 @@
 
 ## Your own images
 
-Make one folder per class, with JPEG, PNG or BMP files inside.
+Make one folder per class, with images inside. JPEG, PNG, GIF, BMP, Netpbm (`.ppm`, `.pgm`, `.pbm`, `.pfm`), QOI and TGA files can be read.
 
 ```
 images/
@@ -59,9 +59,9 @@ new ImageFolder("images", classOf: ImageFolder.FolderPath);         // farm/cats
 new ImageFolder("images", classOf: path => path.Contains("cat") ? "cat" : "other");
 ```
 
-If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example WebP files.
+If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example WebP files. Of an animation, the first picture is used.
 
-Any other format, such as video frames or medical scans, needs only a function that returns a tensor. Files are then read one by one while training:
+Any other format, such as videos or medical scans, needs only a function that returns a tensor. Files are then read one by one while training:
 
 ```csharp
 IDataset<string> files = new ListDataset<string>(Directory.GetFiles("scans"));
@@ -81,6 +81,36 @@ Things worth knowing:
 - Augmentation belongs on the training loader only. The validation loader should show the real images.
 - Images are `[batch, channels, height, width]` with values from 0 to 1. Class targets are plain numbers: 0, 1, 2 and so on.
 - Networks return raw scores. The losses apply softmax or sigmoid themselves.
+
+## Moving pictures
+
+GIF and PNG files can hold a short animation. `ImageFile.Read` gives its first picture, and `ReadAnimation` all of them:
+
+```csharp
+Animation clip = ImageFile.ReadAnimation("cat.gif", channels: 3);   // clip.Frames is [frames, 3, height, width]
+float shown = clip.Seconds[0];                                      // how long the first picture is shown
+Tensor input = clip.Frames.Permute(1, 0, 2, 3).Unsqueeze(0);        // [1, 3, frames, height, width], as Conv3D wants it
+```
+
+Each picture is complete, also if the file holds only the part that changed. Long animations need much memory: 500 pictures of 480 by 360 pixels take about 1 GB. Read a part, or only every few pictures:
+
+```csharp
+Animation part = ImageFile.ReadAnimation("long.gif", channels: 3, start: 100, count: 50, every: 4);
+```
+
+`part.Total` still counts all pictures in the file.
+
+## Large and damaged files
+
+A damaged file gives an error that names it. Because a few bytes can claim to be a huge image, `ImageFile` refuses more than 200 million pixels. The chosen pictures of an animation count together. For larger images that you trust, set the limit higher:
+
+```csharp
+ImageFile.MostPixels = 1_000_000_000;
+```
+
+Values run from 0 to 1. Only PFM files, which hold floats such as distances, keep their values as they are. Scale them before training.
+
+HEIC photos from phones and AVIF images cannot be read. The error says so, and how to convert them.
 
 ## Starting from a pretrained network
 
