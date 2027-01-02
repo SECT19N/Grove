@@ -16,6 +16,8 @@ Adapters.Merge(original);                                            // optional
 
 This works for every layer, including your own. `model.Summary(...)` and the error message list the weight names. A new head that you unfreeze is saved in the same file.
 
+A training step with LoRA for a language model of the size of SmolLM2-135M, with 6 texts of 50 tokens, took 1.0 to 1.6 seconds on an i5-1135G7, depending on how hot the laptop was. It used about 3.1 GB of memory at most. Most of the time goes into the matrix products of the model itself.
+
 ## Smaller models
 
 After training, store the weights in a smaller number type, the same one everywhere or a different one per layer:

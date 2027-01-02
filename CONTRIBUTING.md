@@ -21,8 +21,12 @@ dotnet test Grove.slnx
 Tests of the graphics chip are skipped on computers without an OpenCL driver. For changes that affect speed, compare before and after:
 
 ```
-dotnet run -c Release --project Grove.Benchmarks
+dotnet run -c Release --project Grove.Benchmarks -- "LoRA step"
 ```
+
+The last part is optional and picks benchmarks by name. Laptops slow down when they get hot, so run both versions in turns and several times.
+
+During training, `Grove.Core/Arrays.cs` uses the arrays of finished gradients again. If you change a gradient function or a kernel, also run the tests with the environment variable `GROVE_CHECK_ARRAYS` set to `1`. It fills returned arrays with "not a number", so an array that is read too late or not fully written shows up at once.
 
 ## Guidelines
 
