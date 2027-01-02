@@ -29,6 +29,52 @@ public class LossTests {
     /// <summary>Cross-entropy from logits.</summary>
     [Fact] public void CrossEntropy() => AssertLoss(Ln2, Losses.CrossEntropy(Tensor.Zeros(2, 2), Vector(0, 1)));
 
+    /// <summary>Cross-entropy is one step. It must agree with its single steps, also with rows that do not count and with weights.</summary>
+    /// <param name="classCount">Number of classes.</param>
+    [Theory]
+    [InlineData(1)] [InlineData(5)] [InlineData(8)] [InlineData(3001)]
+    public void CrossEntropyMatchesItsSteps(int classCount) {
+        Tensor.Seed(classCount);
+        const int Rows = 40;
+        Tensor scores = 4 * Tensor.Randn(Rows, classCount) + 200, weights = Tensor.Rand(classCount) + 0.5f;
+        Tensor classes = Tensor.FromArray([.. Enumerable.Range(0, Rows).Select(row => (float) (row * 7 % classCount))], Rows);
+        Tensor keep = Tensor.Arange(Rows).Ge(25), partly = Tensor.Where(keep, classes, Tensor.Full(-100, 1));
+        Same(input => Losses.CrossEntropy(input, classes), Tensor.Ones(Rows));
+        Same(input => Losses.MaskedCrossEntropy(input, classes), Tensor.Ones(Rows));
+        Same(input => Losses.MaskedCrossEntropy(input, partly), keep);
+        Same(input => Losses.MaskedCrossEntropy(input.Reshape(8, 5, classCount), partly.Reshape(8, 5), classWeights: weights), keep * weights.IndexSelect(0, classes));
+        Same(input => Losses.MaskedCrossEntropy(input, Tensor.Full(-100, Rows)), Tensor.Zeros(Rows));
+
+        void Same(Func<Tensor, Tensor> loss, Tensor shares) {
+            Tensor fast = scores.TrackGradient(), slow = scores.TrackGradient();
+            Tensor output = loss(fast), picked = Activations.LogSoftmax(slow).Gather(1, classes.Unsqueeze(1)).Squeeze(1);
+            Tensor expected = -(picked * shares).Sum() / MathF.Max(shares.Sum().Item(), 1e-12f);
+            Assert.Empty(output.Shape);
+            (3 * output).Backward();
+            (3 * expected).Backward();
+            Check.Close(expected.Item(), output.Item(), 1e-4);
+            Check.Close(slow.Grad!.ToArray(), fast.Grad!, 1e-5);
+        }
+    }
+
+    /// <summary>Gradients of cross-entropy, measured.</summary>
+    [Fact]
+    public void CrossEntropyHasTheRightSlope() {
+        Tensor scores = Check.Of([1, -2, 0.5f, 3, 0, 1, 2, 2, -1], 3, 3);
+        Check.Gradient(input => Losses.CrossEntropy(input, Vector(2, 0, 1)), scores);
+        Check.Gradient(input => Losses.MaskedCrossEntropy(input, Vector(2, -100, 1), classWeights: Vector(1, 2, 3)), scores);
+    }
+
+    /// <summary>Classes that do not exist are refused, and so are targets that do not fit.</summary>
+    [Fact]
+    public void CrossEntropyRefusesWrongTargets() {
+        foreach (float wrong in new[] { 2f, -1f, 0.5f }) {
+            Assert.Throws<ArgumentOutOfRangeException>(() => Losses.CrossEntropy(Tensor.Zeros(2, 2), Vector(0, wrong)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => Losses.MaskedCrossEntropy(Tensor.Zeros(2, 2), Vector(0, wrong)));
+        }
+        Assert.ThrowsAny<ArgumentException>(() => Losses.MaskedCrossEntropy(Tensor.Zeros(2, 2), Vector(0, 1, 1)));
+    }
+
     /// <summary>Binary cross-entropy from logits.</summary>
     [Fact] public void Bce() => AssertLoss(Ln2, Losses.BceWithLogits(Vector(0, 0), Vector(0, 1)));
 

@@ -21,7 +21,10 @@ public sealed record ProcessorRuns(string Reason, int Count, TimeSpan Time);
 /// <param name="BytesFromChip">Bytes copied back.</param>
 /// <param name="ProcessorRuns">The runs on the processor by reason, the slowest first.</param>
 public sealed record OperationRow(string Name, bool IsGradient, int ChipCount, TimeSpan ChipTime, int ProcessorCount, TimeSpan ProcessorTime, TimeSpan WaitingTime,
-    long BytesToChip, long BytesFromChip, IReadOnlyList<ProcessorRuns> ProcessorRuns);
+    long BytesToChip, long BytesFromChip, IReadOnlyList<ProcessorRuns> ProcessorRuns) {
+    /// <summary>Bytes of new arrays in the memory of the processor. The garbage collector has to free them again, so many of them cost time.</summary>
+    public long BytesCreated { get; init; }
+}
 
 /// <summary>The time of one program on the graphics chip. An operation may need several.</summary>
 /// <param name="Name">Name in the source code of the kernels.</param>
@@ -44,11 +47,12 @@ public sealed class OperationReport {
             OperationCosts costs = entry.Value;
             ProcessorRuns[] runs = [.. costs.Reasons.Select(reason => new ProcessorRuns(reason.Key, reason.Value.Count, reason.Value.Time)).OrderByDescending(reason => reason.Time)];
             return new OperationRow(entry.Key.Name, entry.Key.IsGradient, costs.DeviceCount, costs.DeviceTime, runs.Sum(run => run.Count), costs.ProcessorTime, costs.Waiting,
-                costs.BytesToDevice, costs.BytesFromDevice, runs);
+                costs.BytesToDevice, costs.BytesFromDevice, runs) { BytesCreated = costs.BytesCreated };
         }).OrderByDescending(row => row.ChipTime + row.ProcessorTime + row.WaitingTime)];
         Kernels = [.. meter.Kernels.Select(entry => new KernelRow(entry.Key, entry.Value.Count, entry.Value.Time)).OrderByDescending(row => row.Time)];
         Calculating = Sum(Operations.Select(row => row.ProcessorTime));
         ChipBusy = Sum(Kernels.Select(row => row.Time));
+        BytesCreated = Operations.Sum(row => row.BytesCreated);
     }
 
     /// <summary>Time from start to end.</summary>
@@ -75,6 +79,9 @@ public sealed class OperationReport {
     /// <summary>Time in which the chip calculated. It works while the processor goes on, so this overlaps with the other times.</summary>
     public TimeSpan ChipBusy { get; }
 
+    /// <summary>Bytes of new arrays that all operations created in the memory of the processor. They are not in use at the same time.</summary>
+    public long BytesCreated { get; }
+
     /// <summary>Name of the graphics chip, or null if none was used.</summary>
     public string? Chip { get; }
 
@@ -100,18 +107,18 @@ public sealed class OperationReport {
                 text.Append(CultureInfo.InvariantCulture, $", compiling kernels {Number(Compiling)}");
             }
         }
-        text.AppendLine(CultureInfo.InvariantCulture, $", everything else {Number(EverythingElse)}");
+        text.AppendLine(CultureInfo.InvariantCulture, $", everything else {Number(EverythingElse)}. New arrays: {Megabytes(BytesCreated)} MB");
         if (Chip is not null) {
             text.AppendLine(CultureInfo.InvariantCulture, $"{Chip} was busy for {Number(ChipBusy)} ms ({ChipBusy / Total:P0})");
         }
-        List<string[]> table = [Chip is null ? ["Operation", "Runs", "ms"] : ["Operation", "Chip runs", "ms", "Processor runs", "ms", "Waiting ms", "MB to chip", "MB back", "Why on the processor"]];
+        List<string[]> table = [Chip is null ? ["Operation", "Runs", "ms", "MB created"] : ["Operation", "Chip runs", "ms", "Processor runs", "ms", "MB created", "Waiting ms", "MB to chip", "MB back", "Why on the processor"]];
         foreach (OperationRow row in Operations) {
             string name = row.IsGradient ? $"{row.Name} (gradient)" : row.Name;
             table.Add(Chip is null
-                ? [name, Whole(row.ProcessorCount), Number(row.ProcessorTime)]
-                : [name, Whole(row.ChipCount), Number(row.ChipTime), Whole(row.ProcessorCount), Number(row.ProcessorTime), Number(row.WaitingTime), Megabytes(row.BytesToChip), Megabytes(row.BytesFromChip), Why(row)]);
+                ? [name, Whole(row.ProcessorCount), Number(row.ProcessorTime), Megabytes(row.BytesCreated)]
+                : [name, Whole(row.ChipCount), Number(row.ChipTime), Whole(row.ProcessorCount), Number(row.ProcessorTime), Megabytes(row.BytesCreated), Number(row.WaitingTime), Megabytes(row.BytesToChip), Megabytes(row.BytesFromChip), Why(row)]);
         }
-        AddTable(text, table, Chip is null ? 3 : 8);
+        AddTable(text, table, Chip is null ? 4 : 9);
         if (Kernels.Count > 0) {
             AddTable(text, [["Kernel", "Runs", "ms"], .. Kernels.Select(row => new[] { row.Name, Whole(row.Count), Number(row.Time) })], 3);
         }

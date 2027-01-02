@@ -85,6 +85,7 @@ Clip                                  17   0.9               1  0.0         0.0 
 - "Waiting" stands at the operation that needed a result, not at the one that took long. Here that is the program itself, which reads the loss at the end of the step. Everything else was only started until then.
 - Why the processor did something: there is **no kernel** for it, it is **too small** to be worth it, or its **numbers are not on the chip** and copying them would cost more than it saves.
 - A second table lists the time per kernel. One operation may need several.
+- "MB created", left out of the table above, is the size of the new arrays in the memory of the processor.
 - `MultiplyRows` is the matrix product of a dense layer, `MatMul` any other. `Clip` is what ReLU uses.
 - Without a chip, the report has the runs and times of the processor alone.
 - Without a report, nothing is measured. Each operation only checks for one, which takes a few nanoseconds.

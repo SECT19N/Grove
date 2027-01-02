@@ -129,11 +129,12 @@ sealed class OperationMeter {
         => open = new OperationStep(this, open, name, work, size < Tensor.SmallestDeviceTensor ? TooSmall : NoKernel);
 
     /// <summary>Ends the innermost step.</summary>
-    internal void End(OperationStep step, TimeSpan all) {
+    internal void End(OperationStep step, TimeSpan all, long bytes) {
         TimeSpan own = all - step.Inner;
         open = step.Parent;
         if (step.Parent is not null) {
             step.Parent.Inner += all;
+            step.Parent.InnerBytes += step.Work is null ? bytes : step.InnerBytes;      // what a copy from a device creates belongs to the operation
         }
         if (step.Work is DeviceWork work) {
             Work[(int) work] += own;
@@ -144,6 +145,7 @@ sealed class OperationMeter {
         }
         OperationCosts costs = CostsOf((step.Name, IsGradient));
         costs.ProcessorTime += own;
+        costs.BytesCreated += bytes - step.InnerBytes;
         if (step.IsOnDevice) {
             costs.DeviceCount++;
         } else {
@@ -169,7 +171,7 @@ sealed class OperationMeter {
 sealed class OperationCosts {
     public int DeviceCount;
     public TimeSpan DeviceTime, ProcessorTime, Waiting;
-    public long BytesToDevice, BytesFromDevice;
+    public long BytesCreated, BytesToDevice, BytesFromDevice;
 
     /// <summary>Runs on the processor for each reason. The reason is empty without a device.</summary>
     public Dictionary<string, (int Count, TimeSpan Time)> Reasons { get; } = [];
@@ -177,7 +179,7 @@ sealed class OperationCosts {
 
 /// <summary>A piece of time inside a report. Steps inside it are not counted twice.</summary>
 sealed class OperationStep(OperationMeter meter, OperationStep? parent, string name, DeviceWork? work, string reason) : IDisposable {
-    private readonly long start = Stopwatch.GetTimestamp();
+    private readonly long start = Stopwatch.GetTimestamp(), startBytes = GC.GetAllocatedBytesForCurrentThread();
 
     public OperationStep? Parent => parent;
     public string Name => name;
@@ -188,6 +190,9 @@ sealed class OperationStep(OperationMeter meter, OperationStep? parent, string n
     /// <summary>Time of the steps inside this one.</summary>
     public TimeSpan Inner { get; set; }
 
+    /// <summary>Bytes that the steps inside this one created.</summary>
+    public long InnerBytes { get; set; }
+
     /// <summary>Ends the step.</summary>
-    public void Dispose() => meter.End(this, Stopwatch.GetElapsedTime(start));
+    public void Dispose() => meter.End(this, Stopwatch.GetElapsedTime(start), GC.GetAllocatedBytesForCurrentThread() - startBytes);
 }

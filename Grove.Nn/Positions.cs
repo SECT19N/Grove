@@ -48,12 +48,16 @@ public static class Positions {
         }
         Tensor positions = (Tensor.Arange(time) + offset).Unsqueeze(1);              // [time, 1]
         Tensor angles = positions * inverseFrequency.Unsqueeze(0);                   // [time, half]
+        float growth = scaling?.Growth(offset + time) ?? 1;
+        if (Tensor.CanCombine && headSize % 2 is 0 && !input.Shape.Contains(0)) {
+            Tensor turnedPairs = Tensor.TurnPairs(input, angles.Cos(), angles.Sin());
+            return growth is 1 ? turnedPairs : turnedPairs * growth;
+        }
         Tensor cosines = Tensor.Cat(-1, angles.Cos(), angles.Cos());
         Tensor sines = Tensor.Cat(-1, angles.Sin(), angles.Sin());
         Tensor firstHalf = input.Slice(-1, 0, half);
         Tensor secondHalf = input.Slice(-1, half, headSize);
         Tensor result = input * cosines + Tensor.Cat(-1, -secondHalf, firstHalf) * sines;
-        float growth = scaling?.Growth(offset + time) ?? 1;
         return growth is 1 ? result : result * growth;
     }
 

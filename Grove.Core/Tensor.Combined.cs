@@ -87,6 +87,126 @@ public sealed partial class Tensor {
         return new Tensor(total, gradient.shape);
     }
 
+    /// <summary>Whether several operations can run as one on the processor. A device has its own kernels for the single steps, and a network that is being written down keeps the steps that other programs know.</summary>
+    internal static bool CanCombine => Device.Current is null && !OperationTrace.IsOn;
+
+    /// <summary>Cross-entropy: the mean over all rows of -log(softmax(scores)[target]), by weight. Rows with weight 0 are skipped.</summary>
+    /// <param name="scores">Raw scores, [rows, classes], with at least one of each.</param>
+    /// <param name="targets">Class of each row.</param>
+    /// <param name="weights">Weight of each row, or null for the same. No gradient reaches them.</param>
+    /// <returns>The loss.</returns>
+    internal static Tensor CrossEntropyOfRows(Tensor scores, Tensor targets, Tensor? weights) {
+        using OperationStep? step = OperationMeter.Step("CrossEntropy", scores.storage.Length);
+        int rows = scores.shape[0], size = scores.shape[1], width = Vector<float>.Count;
+        int[] classes = targets.AsIndices(size);
+        float[] values = scores.data, losses = new float[rows], offsets = new float[rows];
+        float[]? shares = weights?.data;
+        Kernels.Split(rows, values.Length * 8L, (start, end) => {
+            for (int row = start; row < end; row++) {
+                float share = shares?[row] ?? 1;
+                if (share is 0) {
+                    continue;
+                }
+                ReadOnlySpan<float> own = values.AsSpan(row * size, size);
+                float largest = float.NegativeInfinity, sum = 0;
+                foreach (float score in own) {
+                    largest = MathF.Max(largest, score);
+                }
+                Vector<float> sums = default, most = new(largest);
+                int i = 0;
+                for (; i <= size - width; i += width) {
+                    sums += Vector.Exp(new Vector<float>(own[i..]) - most);
+                }
+                for (; i < size; i++) {
+                    sum += MathF.Exp(own[i] - largest);
+                }
+                offsets[row] = MathF.Log(sum + Vector.Sum(sums));
+                losses[row] = (own[classes[row]] - largest - offsets[row]) * share;
+                offsets[row] += largest;                                    // score - offset is the logarithm of the probability
+            }
+        });
+        float total = shares is null ? rows : MathF.Max((float) Kernels.Sum(shares), 1e-12f);
+        return Record(Scalar(-(float) Kernels.Sum(losses) / total), new Edge(scores, gradient => {
+            using OperationStep? step = OperationMeter.Step("CrossEntropy", values.Length);
+            float[] changes = new float[values.Length];
+            float slope = gradient.data[0] / total;
+            Kernels.Split(rows, values.Length * 8L, (start, end) => {
+                for (int row = start; row < end; row++) {
+                    float share = (shares?[row] ?? 1) * slope, offset = offsets[row];
+                    if (share is 0) {
+                        continue;
+                    }
+                    ReadOnlySpan<float> own = values.AsSpan(row * size, size);
+                    Span<float> target = changes.AsSpan(row * size, size);
+                    Vector<float> shareOfAll = new(share), offsetOfAll = new(offset);
+                    int i = 0;
+                    for (; i <= size - width; i += width) {
+                        (Vector.Exp(new Vector<float>(own[i..]) - offsetOfAll) * shareOfAll).CopyTo(target[i..]);
+                    }
+                    for (; i < size; i++) {
+                        target[i] = MathF.Exp(own[i] - offset) * share;
+                    }
+                    target[classes[row]] -= share;
+                }
+            });
+            return new Tensor(changes, scores.shape);
+        }));
+    }
+
+    /// <summary>Each element times its sigmoid.</summary>
+    /// <param name="input">Any tensor.</param>
+    /// <returns>A tensor of the same shape.</returns>
+    internal static Tensor TimesSigmoid(Tensor input) {
+        using OperationStep? step = OperationMeter.Step("Silu", input.storage.Length);
+        return Record(new Tensor(Kernels.Unary<SiluOperation>(input.data), input.shape), new Edge(input, gradient => {
+            using OperationStep? step = OperationMeter.Step("Silu", input.storage.Length);
+            float[] values = input.data, wanted = gradient.data, changes = new float[values.Length];
+            Kernels.Split(values.Length, values.Length * 4L, (start, end) => {
+                int i = start, width = Vector<float>.Count;
+                for (; i <= end - width; i += width) {
+                    Vector<float> value = new(values, i), share = SigmoidOperation.Apply(value);
+                    (new Vector<float>(wanted, i) * share * (Vector<float>.One + value * (Vector<float>.One - share))).CopyTo(changes, i);
+                }
+                for (; i < end; i++) {
+                    float share = SigmoidOperation.Apply(values[i]);
+                    changes[i] = wanted[i] * share * (1 + values[i] * (1 - share));
+                }
+            });
+            return new Tensor(changes, input.shape);
+        }));
+    }
+
+    /// <summary>Turns pairs of features by an angle. The partner of a feature in the first half is in the second half.</summary>
+    /// <param name="input">Tensor shaped [..., time, features] with an even number of features.</param>
+    /// <param name="cosines">Cosine for each time and pair, [time, features / 2].</param>
+    /// <param name="sines">The same for the sine.</param>
+    /// <returns>A tensor of the same shape.</returns>
+    internal static Tensor TurnPairs(Tensor input, Tensor cosines, Tensor sines) {
+        return Record(Turn(input, 1), new Edge(input, gradient => Turn(gradient, -1)));        // the way back turns the other way
+
+        Tensor Turn(Tensor tensor, float direction) {
+            using OperationStep? step = OperationMeter.Step("Rope", tensor.storage.Length);
+            int size = tensor.shape[^1], time = tensor.shape[^2], half = size / 2, width = Vector<float>.Count;
+            float[] values = tensor.data, across = cosines.data, up = sines.data, output = new float[values.Length];
+            Kernels.Split(values.Length / size, values.Length * 2L, (start, end) => {
+                for (int row = start; row < end; row++) {
+                    int first = row * size, second = first + half, angle = row % time * half, i = 0;
+                    for (; i <= half - width; i += width) {
+                        Vector<float> x = new(values, first + i), y = new(values, second + i), cosine = new(across, angle + i), sine = new Vector<float>(up, angle + i) * direction;
+                        (x * cosine - y * sine).CopyTo(output, first + i);
+                        (y * cosine + x * sine).CopyTo(output, second + i);
+                    }
+                    for (; i < half; i++) {
+                        float x = values[first + i], y = values[second + i], cosine = across[angle + i], sine = up[angle + i] * direction;
+                        output[first + i] = x * cosine - y * sine;
+                        output[second + i] = y * cosine + x * sine;
+                    }
+                }
+            });
+            return new Tensor(output, tensor.shape);
+        }
+    }
+
     /// <summary>One step of Adam. Every result is a new tensor, so copies of the weights and of the state that someone kept stay as they are.</summary>
     /// <param name="weights">Current weights.</param>
     /// <param name="gradient">Their gradient.</param>
