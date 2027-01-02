@@ -30,14 +30,14 @@ public sealed partial class Tensor {
         using OperationStep? step = OperationMeter.Step("MultiplyPacked", Math.Max(input.storage.Length, (long) inputs * outputs));
         int rows = input.storage.Length / Math.Max(1, inputs);
         int[] result = [.. input.shape[..^1], outputs];
-        return Record(PackedOnDevice(input, weights, rows, isBack: false, result) ?? OnProcessor(), new Edge(input, gradient => {
+        return OperationTrace.Add("MultiplyPacked", Record(PackedOnDevice(input, weights, rows, isBack: false, result) ?? OperationTrace.Hidden(OnProcessor), new Edge(input, gradient => {
             using (OperationStep? step = OperationMeter.Step("MultiplyPacked", Math.Max(gradient.storage.Length, (long) inputs * outputs))) {
                 if (PackedOnDevice(gradient, weights, rows, isBack: true, input.shape) is Tensor onDevice) {
                     return onDevice;
                 }
             }
             return weights.OutputsLast ? MultiplyRows(gradient, weights.Unpack()) : gradient.MatMul(weights.Unpack());
-        }));
+        })), input, weights);
 
         Tensor OnProcessor() {
             if (weights.Multiply(input.data, rows) is float[] output) {
