@@ -13,6 +13,7 @@
     <ProjectReference Include="..\Grove.Models\Grove.Models.csproj" />
     <ProjectReference Include="..\Grove.Nn\Grove.Nn.csproj" />
     <ProjectReference Include="..\Grove.Optim\Grove.Optim.csproj" />
+    <ProjectReference Include="..\Grove.Train\Grove.Train.csproj" />
   </ItemGroup>
 
 </Project>
