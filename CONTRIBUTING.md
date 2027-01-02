@@ -73,3 +73,10 @@ Most published transformers are the same parts in another combination. A family 
 - You may use AI tools, but you are responsible for what you send: read it, understand it and test it.
 
 Unless you state otherwise, contributions you submit are under the [Apache License 2.0](LICENSE.txt), as its section 5 describes.
+
+## Comments
+
+- Read the whole issue or pull request first, and check that what you suggest does not exist already.
+- Add something new: a measurement, an example, a question, or a reason for or against. For plain agreement, use a reaction.
+- The rule for AI tools counts here too: do not post output you have not read and checked.
+- Spam, advertising and comments that ignore the issue may be hidden or deleted without a reply. Whoever keeps posting them may be blocked.

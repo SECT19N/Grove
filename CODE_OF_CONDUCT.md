@@ -14,6 +14,7 @@ This page says what we expect from everyone who takes part in Grove: in issues, 
 - Demeaning anyone for their faith or lack of it, race, nationality, sex, disability, age, or experience.
 - Sexual content or advances.
 - Publishing someone's private information without their permission.
+- Spam, advertising, or repeated comments that have nothing to do with the topic.
 
 ## Reporting
 
