@@ -2,7 +2,7 @@
 
 ## Your own images
 
-Make one folder per class, with images inside. JPEG, PNG, GIF, BMP, Netpbm (`.ppm`, `.pgm`, `.pbm`, `.pfm`), QOI and TGA files can be read.
+Make one folder per class, with images inside. JPEG, PNG, GIF, BMP, TIFF, Netpbm (`.ppm`, `.pgm`, `.pbm`, `.pfm`), QOI and TGA files can be read.
 
 ```
 images/
@@ -61,7 +61,7 @@ new ImageFolder("images", classOf: path => path.Contains("cat") ? "cat" : "other
 
 If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example WebP files. Of an animation, the first picture is used.
 
-Any other format, such as videos or medical scans, needs only a function that returns a tensor. Files are then read one by one while training:
+Any other format, such as videos, needs only a function that returns a tensor. Files are then read one by one while training:
 
 ```csharp
 IDataset<string> files = new ListDataset<string>(Directory.GetFiles("scans"));
@@ -108,9 +108,23 @@ A damaged file gives an error that names it. Because a few bytes can claim to be
 ImageFile.MostPixels = 1_000_000_000;
 ```
 
-Values run from 0 to 1. Only PFM files, which hold floats such as distances, keep their values as they are. Scale them before training.
-
 HEIC photos from phones and AVIF images cannot be read. The error says so, and how to convert them.
+
+## Scans and measurements
+
+TIFF files from microscopes, satellites and scanners often have more than 8 bits per color, more than three channels, or several pages:
+
+```csharp
+Tensor scan = ImageFile.Read("scan.tif");                           // all channels of the first page, such as [7, height, width]
+Tensor layer = ImageFile.Read("layers.tif", page: 2);               // the third page
+Tensor layers = ImageFile.ReadPages("layers.tif");                  // [pages, channels, height, width], if all have the same size
+```
+
+Whole numbers are divided by the largest possible one, so values run from 0 to 1, and 16 bits keep all their steps. Signed numbers run from -1 to 1. Floats, as in some TIFF files and in PFM files, stay as they are, because heights or temperatures have no largest value. Scale them before training.
+
+Masks can be PNG, GIF, BMP or TIFF files. `ImageFile.ReadNumbers` gives their numbers without scaling.
+
+Strips, tiles, and files without compression or with LZW, Deflate or PackBits work. For others, such as JPEG inside TIFF, the error says what is missing.
 
 ## Starting from a pretrained network
 

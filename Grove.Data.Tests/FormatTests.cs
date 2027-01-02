@@ -87,7 +87,7 @@ public class FormatTests {
 
     /// <summary>Formats that cannot be read are named, with what to do.</summary>
     [Theory]
-    [InlineData("\0\0\0\u0018ftypheic\0\0\0\0mif1heic", "HEIC"), InlineData("\0\0\0\u0018ftypmif1\0\0\0\0mif1avif", "AVIF"), InlineData("RIFF    WEBPVP8 ", "WebP"), InlineData("II*\0        ", "TIFF")]
+    [InlineData("\0\0\0\u0018ftypheic\0\0\0\0mif1heic", "HEIC"), InlineData("\0\0\0\u0018ftypmif1\0\0\0\0mif1avif", "AVIF"), InlineData("RIFF    WEBPVP8 ", "WebP")]
     public void KnownButNotReadable(string start, string name) {
         string message = Assert.Throws<NotSupportedException>(() => ImageFile.Decode(System.Text.Encoding.Latin1.GetBytes(start))).Message;
         Assert.Contains(name, message);
@@ -114,7 +114,8 @@ public class FormatTests {
         ImageFile.MostPixels = 1_000_000;                               // a changed size may ask for a large picture, which is only slow
         try {
             string[] photos = [.. new[] { "color420.jpg", "progressive.jpg" }.Select(name => Path.Combine(AppContext.BaseDirectory, "Images", name))];
-            Parallel.ForEach(photos.Concat(Files), new ParallelOptions { MaxDegreeOfParallelism = 4 }, path => {
+            string[] scans = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Images", "Tiff"), "*.tif");
+            Parallel.ForEach(photos.Concat(Files).Concat(scans), new ParallelOptions { MaxDegreeOfParallelism = 4 }, path => {
                 byte[] file = File.ReadAllBytes(path);
                 Assert.Throws<InvalidDataException>(() => ImageFile.DecodeAnimation(file[..(file.Length / 2)]));
                 Random random = new(1);
@@ -122,10 +123,13 @@ public class FormatTests {
                     byte[] broken = trial < 100 ? file[..random.Next(file.Length)] : [.. file];
                     for (int i = 0; i < 3 && trial >= 100; i++) {
                         // Half of the changes hit the header, where they do the most.
-                        broken[random.Next(2, i is 1 ? broken.Length : Math.Min(broken.Length, 60))] = (byte) random.Next(256);
+                        // In TIFF files the settings stand at the end.
+                        int place = random.Next(2, i is 1 ? broken.Length : Math.Min(broken.Length, 60));
+                        broken[i is 0 && path.EndsWith(".tif", StringComparison.Ordinal) ? Math.Max(2, broken.Length - place) : place] = (byte) random.Next(256);
                     }
                     try {
                         ImageFile.DecodeAnimation(path.EndsWith(".png", StringComparison.Ordinal) ? WithChecksums(broken) : broken);
+                        ImageFile.DecodePages(broken);
                     } catch (Exception error) when (error is InvalidDataException or NotSupportedException) {
                         // This is what callers expect.
                     }

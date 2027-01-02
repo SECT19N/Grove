@@ -78,7 +78,7 @@ sealed class JpegDecoder {
             component.Width = DivideUp(component.Width * larger, decoder.shrink);
             component.Height = DivideUp(component.Height * larger, decoder.shrink);
         }
-        return decoder.Turn(decoder.ToPixels());
+        return decoder.ToPixels().Turn(decoder.orientation);
     }
 
     private void ReadSegments() {
@@ -615,26 +615,5 @@ sealed class JpegDecoder {
 
         static int Short(ReadOnlySpan<byte> bytes, int start, bool little)
             => little ? BinaryPrimitives.ReadUInt16LittleEndian(bytes[start..]) : BinaryPrimitives.ReadUInt16BigEndian(bytes[start..]);
-    }
-
-    /// <summary>Turns and mirrors the image as the camera noted, so that it looks the same as in a viewer.</summary>
-    private Pixels Turn(Pixels image) {
-        if (orientation is 1) {
-            return image;
-        }
-        (float[] values, int channels, int oldHeight, int oldWidth) = image;
-        bool swapped = orientation >= 5;
-        int newWidth = swapped ? oldHeight : oldWidth, newHeight = swapped ? oldWidth : oldHeight;
-        bool fromRight = orientation is 2 or 3 or 7 or 8, fromBottom = orientation is 3 or 4 or 6 or 7;
-        float[] output = new float[values.Length];
-        for (int y = 0; y < newHeight; y++) {
-            for (int x = 0; x < newWidth; x++) {
-                (int column, int row) = swapped ? (y, x) : (x, y);
-                column = fromRight ? oldWidth - 1 - column : column;
-                row = fromBottom ? oldHeight - 1 - row : row;
-                values.AsSpan((row * oldWidth + column) * channels, channels).CopyTo(output.AsSpan((y * newWidth + x) * channels));
-            }
-        }
-        return new Pixels(output, channels, newHeight, newWidth);
     }
 }

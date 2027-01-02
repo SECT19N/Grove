@@ -4,7 +4,7 @@ using Grove.Core;
 
 namespace Grove.Data;
 
-/// <summary>Reads JPEG, PNG, GIF, BMP, Netpbm, QOI and TGA files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
+/// <summary>Reads JPEG, PNG, GIF, BMP, TIFF, Netpbm, QOI and TGA files and writes PNG files. Images are [channels, height, width] with values from 0 to 1.</summary>
 /// <remarks>Use it for single images, for example to classify one photo. For a folder of training images, use <see cref="ImageFolder"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFile" /></example>
 public static class ImageFile {
@@ -20,14 +20,21 @@ public static class ImageFile {
     }
 
     /// <summary>Reads an image file.</summary>
-    /// <param name="path">A JPEG, PNG, GIF, BMP, Netpbm, QOI or TGA file. JPEG photos are turned the way the camera was held. Of an animation, this is the first picture.</param>
-    /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
+    /// <param name="path">A JPEG, PNG, GIF, BMP, TIFF, Netpbm, QOI or TGA file. Photos are turned the way the camera was held. Of an animation, this is the first picture.</param>
+    /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has. TIFF files can have any number of channels, such as infrared.</param>
     /// <param name="shortSide">For images that will be made smaller anyway: large JPEG files may be read at 1/2, 1/4 or 1/8 of their size, which is much faster. The shorter side keeps at least this many pixels.</param>
-    /// <returns>The image. Floats, as in PFM files, stay as they are, so they can be outside 0 to 1.</returns>
-    public static Tensor Read(string path, int? channels = null, int? shortSide = null) => WithPath(path, file => Decode(file, channels, shortSide));
+    /// <param name="page">Page of a TIFF file, from 0. Smaller copies of an image in the same file do not count as pages.</param>
+    /// <returns>The image. Floats, as in some TIFF and in PFM files, stay as they are, so they can be outside 0 to 1. Signed numbers run from -1 to 1.</returns>
+    public static Tensor Read(string path, int? channels = null, int? shortSide = null, int page = 0) => WithPath(path, file => Decode(file, channels, shortSide, page));
 
-    /// <summary>Reads the plain numbers in a PNG file, as masks use them. Gray values are not scaled, and for files with a palette these are the numbers of the colors.</summary>
-    /// <param name="path">A PNG file in gray or with a palette.</param>
+    /// <summary>Reads all pages of a TIFF file, such as the layers of a scan. Any other image gives one page.</summary>
+    /// <param name="path">An image file. All pages must have the same size. Read others one by one with <see cref="Read"/>.</param>
+    /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
+    /// <returns>The pages, [pages, channels, height, width].</returns>
+    public static Tensor ReadPages(string path, int? channels = null) => WithPath(path, file => DecodePages(file, channels));
+
+    /// <summary>Reads the plain numbers in a PNG, GIF, BMP or TIFF file, as masks use them. Gray values are not scaled, and for files with a palette these are the numbers of the colors.</summary>
+    /// <param name="path">A file in gray or with a palette. GIF and BMP files always have a palette.</param>
     /// <returns>Whole numbers shaped [height, width].</returns>
     public static Tensor ReadNumbers(string path) => WithPath(path, file => {
         Pixels pixels = Guard(() => (ImageFormat.Of(file).ReadNumbers ?? throw new InvalidDataException($"Only {ImageFormat.NamesWithNumbers} files keep exact numbers."))(file));
@@ -48,13 +55,32 @@ public static class ImageFile {
     /// <param name="file">Contents of an image file.</param>
     /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
     /// <param name="shortSide">Allows reading large JPEG files at reduced size, as in <see cref="Read"/>.</param>
+    /// <param name="page">Page of a TIFF file, from 0.</param>
     /// <returns>The image.</returns>
-    public static Tensor Decode(byte[] file, int? channels = null, int? shortSide = null) {
+    public static Tensor Decode(byte[] file, int? channels = null, int? shortSide = null, int page = 0) {
         if (shortSide is < 1) {
             throw new ArgumentOutOfRangeException(nameof(shortSide), shortSide, "The shorter side needs at least one pixel.");
         }
+        ArgumentOutOfRangeException.ThrowIfNegative(page);
         CheckChannels(channels);
-        return ToTensor(Guard(() => ImageFormat.Of(file).Read(file, shortSide)), channels);
+        return ToTensor(Guard(() => {
+            ImageFormat format = ImageFormat.Of(file);
+            return page is 0 ? format.Read(file, shortSide) : format.ReadPage is not null ? format.ReadPage(file, page) : throw new InvalidDataException($"{format.Name} files have no pages.");
+        }), channels);
+    }
+
+    /// <summary>Reads all pages of a TIFF file from memory, as <see cref="ReadPages"/>.</summary>
+    /// <param name="file">Contents of an image file.</param>
+    /// <param name="channels">1 for gray, 3 for color, 4 for color with opacity, or null to keep what the file has.</param>
+    /// <returns>The pages, [pages, channels, height, width].</returns>
+    public static Tensor DecodePages(byte[] file, int? channels = null) {
+        CheckChannels(channels);
+        return Guard(() => {
+            ImageFormat format = ImageFormat.Of(file);
+            Tensor[] pages = [.. (format.ReadPages is not null ? format.ReadPages(file) : [format.Read(file, null)]).Select(page => ToTensor(page, channels))];
+            return pages.All(page => page.Size(0) == pages[0].Size(0)) ? Tensor.Stack(0, pages)
+                : throw new InvalidDataException("The pages have different numbers of channels. Say how many you want with channels.");
+        });
     }
 
     /// <summary>Reads an animation from memory, as <see cref="ReadAnimation"/>.</summary>
@@ -169,10 +195,11 @@ public static class ImageFile {
             for (int channel = 0; channel < channels; channel++) {
                 Span<float> target = output.AsSpan(channel * area, area);
                 if (channel is 3 && old < 4) {
+                    // There is no opacity, so everything is solid.
                     target.Fill(1);
                     continue;
                 }
-                for (int i = 0, source = old is 1 ? 0 : channel; i < target.Length; i++, source += old) {
+                for (int i = 0, source = old < 3 && old < channels ? 0 : channel; i < target.Length; i++, source += old) {
                     target[i] = values[source];
                 }
             }
@@ -195,7 +222,7 @@ public static class ImageFile {
 /// <remarks>Use it if every image belongs to one class. For one class per pixel, use <see cref="MaskFolder"/>, and for boxes around objects <see cref="DetectionDataset"/>. More in the <see href="https://sect19n.github.io/Grove/guides/images.html">guide</see>.</remarks>
 /// <example><code source="Grove.Examples.Tests/DataExamples.cs" region="ImageFolder" /></example>
 public sealed class ImageFolder : IDataset<Sample>, IVersioned {
-    static readonly string[] OtherFormats = [".webp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jp2", ".jxl", ".ico", ".svg"];
+    static readonly string[] OtherFormats = [".webp", ".heic", ".heif", ".avif", ".jp2", ".jxl", ".ico", ".svg"];
 
     private readonly (string Path, int Class)[] files;
     private readonly int channels;
