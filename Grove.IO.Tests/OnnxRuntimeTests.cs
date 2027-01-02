@@ -187,17 +187,20 @@ public sealed class OnnxRuntimeTests : IDisposable {
 
     /// <summary>A product and a convolution that round their results again, with one scale for all or one for each output.</summary>
     [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void RoundsResults(int type) {
+    [InlineData(2, 2)]
+    [InlineData(2, 3)]
+    [InlineData(3, 2)]
+    [InlineData(3, 3)]
+    public void RoundsResults(int type, int weightType) {
+        (int least, int most) = weightType is 2 ? (0, 256) : (-128, 128);
         (int low, int high, int zero) = type is 2 ? (0, 255, 100) : (-128, 127, -3);
         foreach (int parts in new[] { 1, 4 }) {
-            OnnxNumbers left = Codes(type, low, high, 3, 5), right = Codes(3, -128, 128, 5, 4), scales = Real(parts is 1 ? [] : [4], [.. Enumerable.Range(1, parts).Select(i => i * 0.01)]);
-            OnnxNumbers zeroLeft = new(type, [], [zero]), zeroRight = new(3, parts is 1 ? [] : [4], [.. Enumerable.Repeat(2.0, parts)]), one = Real([], 0.5), last = Real([], 0.7);
+            OnnxNumbers left = Codes(type, low, high, 3, 5), right = Codes(weightType, least, most, 5, 4), scales = Real(parts is 1 ? [] : [4], [.. Enumerable.Range(1, parts).Select(i => i * 0.01)]);
+            OnnxNumbers zeroLeft = new(type, [], [zero]), zeroRight = new(weightType, parts is 1 ? [] : [4], [.. Enumerable.Repeat(2.0, parts)]), one = Real([], 0.5), last = Real([], 0.7);
             float[] expected = [.. Enumerable.Range(0, 12).Select(i => End(Enumerable.Range(0, 5).Sum(k => (left.Numbers[i / 4 * 5 + k] - zero) * (right.Numbers[k * 4 + i % 4] - 2)), i % 4))];
             Check.Close(expected, Run("QLinearMatMul", [left, one, zeroLeft, right, scales, zeroRight, last, zeroLeft], "bcdefgh", isOwn: false)[0], 1e-6);
 
-            OnnxNumbers image = Codes(type, low, high, 1, 2, 3, 3), filters = Codes(3, -128, 128, 4, 2, 2, 2), shift = Codes(6, -5000, 5000, 4);
+            OnnxNumbers image = Codes(type, low, high, 1, 2, 3, 3), filters = Codes(weightType, least, most, 4, 2, 2, 2), shift = Codes(6, -5000, 5000, 4);
             expected = [.. Enumerable.Range(0, 16).Select(i => End(shift.Numbers[i / 4] + Enumerable.Range(0, 8).Sum(k => (image.Numbers[k / 4 * 9 + (i % 4 / 2 + k % 4 / 2) * 3 + i % 2 + k % 2] - zero) * (filters.Numbers[i / 4 * 8 + k] - 2)), i / 4))];
             Check.Close(expected, Run("QLinearConv", [image, one, zeroLeft, filters, scales, zeroRight, last, zeroLeft, shift], "bcdefghi", isOwn: false)[0], 1e-6);
 
