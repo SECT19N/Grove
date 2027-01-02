@@ -40,6 +40,14 @@ sealed class GifDecoder {
         return canvas.ToPixels();
     }
 
+    /// <summary>Reads the numbers of the colors in the first picture.</summary>
+    public static Pixels DecodeNumbers(byte[] file) {
+        GifDecoder decoder = new(file, onlyFirst: true);
+        Frame frame = decoder.frames[0];
+        return (frame.Width, frame.Height) == (decoder.width, decoder.height) ? new Pixels([.. decoder.UnpackNumbers(frame).Select(number => (float) number)], 1, frame.Height, frame.Width)
+            : throw new InvalidDataException("The first frame does not fill the picture, so some pixels have no number.");
+    }
+
     /// <summary>Reads the wanted pictures.</summary>
     public static Animation DecodeAnimation(byte[] file, FrameChoice choice, int? channels) {
         GifDecoder decoder = new(file, onlyFirst: false);
@@ -121,7 +129,8 @@ sealed class GifDecoder {
         return position + 1;
     }
 
-    private Pixels Unpack(Frame frame) {
+    /// <summary>Reads the numbers of a frame, row by row from the top.</summary>
+    private byte[] UnpackNumbers(Frame frame) {
         ImageFile.CheckSize(frame.Width, frame.Height);
         byte[] packed = new byte[SkipBlocks(frame.Data) - frame.Data], numbers = new byte[frame.Width * frame.Height];
         int length = 0;
@@ -132,6 +141,22 @@ sealed class GifDecoder {
         if (LzwReader.Read(packed.AsSpan(0, length), frame.SymbolBits, numbers, highBitFirst: false) < numbers.Length) {
             throw new InvalidDataException("A frame of the GIF file ends too early.");
         }
+        if (!frame.IsInterlaced) {
+            return numbers;
+        }
+        // Interlaced frames hold every eighth row first, and the rows between them later.
+        byte[] ordered = new byte[numbers.Length];
+        int source = 0;
+        foreach ((int first, int step) in new[] { (0, 8), (4, 8), (2, 4), (1, 2) }) {
+            for (int y = first; y < frame.Height; y += step, source += frame.Width) {
+                numbers.AsSpan(source, frame.Width).CopyTo(ordered.AsSpan(y * frame.Width));
+            }
+        }
+        return ordered;
+    }
+
+    private Pixels Unpack(Frame frame) {
+        byte[] numbers = UnpackNumbers(frame);
         // Numbers without a color are black. Without any palette they are shades of gray.
         float[] colors = new float[256 * 4];
         for (int i = 0; i < 256; i++) {
@@ -144,14 +169,8 @@ sealed class GifDecoder {
             colors.AsSpan(frame.SeeThrough * 4, 4).Clear();
         }
         float[] values = new float[checked(numbers.Length * 4)];
-        int source = 0;
-        // Interlaced frames hold every eighth row first, and the rows between them later.
-        foreach ((int first, int step) in frame.IsInterlaced ? [(0, 8), (4, 8), (2, 4), (1, 2)] : new[] { (0, 1) }) {
-            for (int y = first; y < frame.Height; y += step) {
-                for (int x = 0; x < frame.Width; x++) {
-                    colors.AsSpan(numbers[source++] * 4, 4).CopyTo(values.AsSpan((y * frame.Width + x) * 4));
-                }
-            }
+        for (int i = 0; i < numbers.Length; i++) {
+            colors.AsSpan(numbers[i] * 4, 4).CopyTo(values.AsSpan(i * 4));
         }
         return new Pixels(values, 4, frame.Height, frame.Width);
     }
