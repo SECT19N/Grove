@@ -29,7 +29,7 @@ public static class Activations {
     /// <summary>The input times its sigmoid.</summary>
     /// <param name="input">The tensor to work on.</param>
     /// <returns>The activated tensor.</returns>
-    public static Tensor Silu(Tensor input) => input * input.Sigmoid();
+    public static Tensor Silu(Tensor input) => Tensor.CanCombine ? Tensor.TimesSigmoid(input) : input * input.Sigmoid();
 
     /// <summary>Squashes values into the range 0 to 1.</summary>
     /// <param name="input">The tensor to work on.</param>

@@ -111,6 +111,20 @@ public class ActivationTests {
         Check.Close(turned.Grad!.T.ToArray(), fast.Grad!, 1e-4);
     }
 
+    /// <summary>SiLU is one step. It must agree with its formula, forwards and backwards.</summary>
+    [Theory]
+    [InlineData(1)] [InlineData(7)] [InlineData(8)] [InlineData(100_003)]
+    public void SiluMatchesItsSteps(int size) {
+        Tensor.Seed(size);
+        Tensor fast = (5 * Tensor.Randn(size)).TrackGradient(), slow = fast.Detach().TrackGradient(), wanted = Tensor.Randn(size);
+        Tensor output = Activations.Silu(fast), expected = slow * slow.Sigmoid();
+        output.Backward(wanted);
+        expected.Backward(wanted);
+        Check.Close(expected.ToArray(), output, 1e-5);
+        Check.Close(slow.Grad!.ToArray(), fast.Grad!, 1e-5);
+        Check.Gradient(Activations.Silu, Check.Of([-3, -1, 0, 0.5f, 2, 6], 6));
+    }
+
     /// <summary>Gradient of softmax.</summary>
     [Fact]
     public void SoftmaxBackward()
@@ -333,6 +347,27 @@ public class PositionTests {
     [Fact]
     public void AddLearned()
         => Check.Close([1, 1, 2], [11, 22], Positions.AddLearned(Check.Of([1, 2], 1, 1, 2), Check.Of([10, 20, 30, 40], 2, 2)));
+
+    /// <summary>Turning is one step. It must agree with its formula, also with stretched positions and if only a part is turned.</summary>
+    [Fact]
+    public void RopeMatchesItsSteps() {
+        Tensor.Seed(4);
+        LongRopeScaling scaling = new([1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6], [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]) { OriginalLength = 30, SizeFactor = 1.3f };
+        foreach ((int half, RotaryScaling? recipe, int? turned) in new (int, RotaryScaling?, int?)[] { (1, null, null), (11, null, null), (11, scaling, null), (16, null, 22) }) {
+            int size = 2 * half, pairs = (turned ?? size) / 2;
+            Tensor fast = Tensor.Randn(3, 4, 21, size).TrackGradient(), slow = fast.Detach().TrackGradient(), wanted = Tensor.Randn(3, 4, 21, size);
+            Tensor output = Positions.Rope(fast, 1000, 5, recipe, turned);
+            float[] factors = recipe?.Factors(new RotaryHead(2 * pairs, 1000), 26) ?? [.. Enumerable.Repeat(1f, pairs)];
+            Tensor speeds = Tensor.FromArray([.. factors.Select((factor, pair) => factor * MathF.Pow(1000, -(float) pair / pairs))], pairs);
+            Tensor angles = (Tensor.Arange(21) + 5f).Unsqueeze(1) * speeds, first = slow.Slice(-1, 0, pairs), second = slow.Slice(-1, pairs, 2 * pairs);
+            Tensor expected = Tensor.Cat(-1, first * angles.Cos() - second * angles.Sin(), second * angles.Cos() + first * angles.Sin()) * (recipe?.Growth(26) ?? 1);
+            expected = turned is null ? expected : Tensor.Cat(-1, expected, slow.Slice(-1, 2 * pairs, size));
+            output.Backward(wanted);
+            expected.Backward(wanted);
+            Check.Close(expected.ToArray(), output, 1e-4);
+            Check.Close(slow.Grad!.ToArray(), fast.Grad!, 1e-4);
+        }
+    }
 
     /// <summary>The rotation grows with position.</summary>
     [Fact]

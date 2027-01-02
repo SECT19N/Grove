@@ -37,7 +37,10 @@ public static class Losses {
     /// <param name="logits">Raw scores, before softmax or sigmoid.</param>
     /// <param name="target">True class ids.</param>
     /// <returns>The loss.</returns>
-    public static Tensor CrossEntropy(Tensor logits, Tensor target) => Nll(Activations.LogSoftmax(logits, -1), target);
+    public static Tensor CrossEntropy(Tensor logits, Tensor target) {
+        bool isOneStep = Tensor.CanCombine && logits.Rank is 2 && target.Rank is 1 && target.Size(0) == logits.Size(0) && !logits.Shape.Contains(0);
+        return isOneStep ? Tensor.CrossEntropyOfRows(logits, target, null) : Nll(Activations.LogSoftmax(logits, -1), target);
+    }
 
     /// <summary>The logits form, which is the stable one.</summary>
     /// <param name="logits">Raw scores, before softmax or sigmoid.</param>
@@ -327,9 +330,12 @@ public static class Losses {
         Tensor flatTargets = targets.Reshape(-1);
         Tensor keep = 1f - flatTargets.Eq((float) ignoreIndex);
         Tensor safeTargets = flatTargets * keep;   // ignored rows point at class 0 and get weight 0
-        Tensor logProbabilities = Activations.LogSoftmax(logits.Reshape(-1, classCount), -1);
+        Tensor rows = logits.Reshape(-1, classCount), weights = classWeights is null ? keep : classWeights.IndexSelect(0, safeTargets) * keep;
+        if (Tensor.CanCombine && !weights.RequiresGrad && rows.Size(0) == weights.Size(0) && !rows.Shape.Contains(0)) {
+            return Tensor.CrossEntropyOfRows(rows, safeTargets, weights);
+        }
+        Tensor logProbabilities = Activations.LogSoftmax(rows, -1);
         Tensor picked = logProbabilities.Gather(1, safeTargets.Unsqueeze(1)).Squeeze(1);
-        Tensor weights = classWeights is null ? keep : classWeights.IndexSelect(0, safeTargets) * keep;
         return -(picked * weights).Sum() / weights.Sum().Clamp(1e-12f, float.PositiveInfinity);
     }
 }

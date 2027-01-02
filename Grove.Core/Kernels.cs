@@ -117,6 +117,12 @@ readonly struct SigmoidOperation : IUnaryOperation {
     public static Vector<float> Apply(Vector<float> a) => Vector<float>.One / (Vector<float>.One + Vector.Exp(-a));
 }
 
+/// <summary>A number times its sigmoid.</summary>
+readonly struct SiluOperation : IUnaryOperation {
+    public static float Apply(float a) => a * SigmoidOperation.Apply(a);
+    public static Vector<float> Apply(Vector<float> a) => a * SigmoidOperation.Apply(a);
+}
+
 /// <summary>The loops behind the tensor operations. They work on flat row-major arrays and know nothing about gradients.</summary>
 static class Kernels {
     /// <summary>Work below this many elementary steps stays on one thread.</summary>
