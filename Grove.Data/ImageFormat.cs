@@ -51,6 +51,7 @@ sealed record ImageFormat(string Name, string[] Endings, Func<byte[], bool> Matc
         new("PNG", [".png"], file => file.AsSpan().StartsWith(PngDecoder.Signature), (file, _) => PngDecoder.Decode(file)) {
             ReadNumbers = PngDecoder.DecodeNumbers, ReadAnimation = PngDecoder.DecodeAnimation
         },
+        new("WebP", [".webp"], WebpDecoder.Matches, (file, _) => WebpDecoder.Decode(file)) { ReadAnimation = WebpDecoder.DecodeAnimation },
         new("GIF", [".gif"], file => file.AsSpan().StartsWith("GIF8"u8), (file, _) => GifDecoder.Decode(file)) { ReadNumbers = GifDecoder.DecodeNumbers, ReadAnimation = GifDecoder.DecodeAnimation },
         new("BMP", [".bmp"], file => file.AsSpan().StartsWith("BM"u8), (file, _) => BmpDecoder.Decode(file)) { ReadNumbers = BmpDecoder.DecodeNumbers },
         new("TIFF", [".tif", ".tiff"], TiffDecoder.Matches, (file, _) => TiffDecoder.Decode(file, 0)) {
@@ -92,8 +93,7 @@ sealed record ImageFormat(string Name, string[] Endings, Func<byte[], bool> Matc
             }
             return isHeic ? "a HEIC" : null;
         }
-        return file.StartsWith("RIFF"u8) && file.Length >= 12 && file[8..].StartsWith("WEBP"u8) ? "a WebP"
-             : file.StartsWith((ReadOnlySpan<byte>) [0xFF, 0x0A]) || file.StartsWith((ReadOnlySpan<byte>) [0, 0, 0, 12, (byte) 'J', (byte) 'X', (byte) 'L', (byte) ' ']) ? "a JPEG XL"
+        return file.StartsWith((ReadOnlySpan<byte>) [0xFF, 0x0A]) || file.StartsWith((ReadOnlySpan<byte>) [0, 0, 0, 12, (byte) 'J', (byte) 'X', (byte) 'L', (byte) ' ']) ? "a JPEG XL"
              : file.StartsWith((ReadOnlySpan<byte>) [0, 0, 0, 12, (byte) 'j', (byte) 'P', (byte) ' ', (byte) ' ']) ? "a JPEG 2000"
              : null;
     }

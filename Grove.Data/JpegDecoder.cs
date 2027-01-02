@@ -591,7 +591,7 @@ sealed class JpegDecoder {
     }
 
     /// <summary>Finds how the camera was held. 1 means upright, and so does anything unreadable.</summary>
-    private static int ReadOrientation(ReadOnlySpan<byte> exif) {
+    public static int ReadOrientation(ReadOnlySpan<byte> exif) {
         if (exif.Length < 8 || (exif[0] != 'I' && exif[0] != 'M')) {
             return 1;
         }

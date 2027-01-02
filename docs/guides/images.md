@@ -2,7 +2,7 @@
 
 ## Your own images
 
-Make one folder per class, with images inside. JPEG, PNG, GIF, BMP, TIFF, Netpbm (`.ppm`, `.pgm`, `.pbm`, `.pfm`), QOI and TGA files can be read.
+Make one folder per class, with images inside. JPEG, PNG, WebP, GIF, BMP, TIFF, Netpbm (`.ppm`, `.pgm`, `.pbm`, `.pfm`), QOI and TGA files can be read.
 
 ```
 images/
@@ -59,7 +59,7 @@ new ImageFolder("images", classOf: ImageFolder.FolderPath);         // farm/cats
 new ImageFolder("images", classOf: path => path.Contains("cat") ? "cat" : "other");
 ```
 
-If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example WebP files. Of an animation, the first picture is used.
+If validation images have their own folder, pass `classes: training.Classes` so that both use the same numbers. `images.Skipped` lists images that were left out, for example HEIC photos. Of an animation, the first picture is used.
 
 Any other format, such as videos, needs only a function that returns a tensor. Files are then read one by one while training:
 
@@ -68,7 +68,7 @@ IDataset<string> files = new ListDataset<string>(Directory.GetFiles("scans"));
 IDataset<Sample> scans = new MapDataset<string, Sample>(files, path => new Sample(ReadScan(path), Tensor.Full(ClassOf(path))));
 ```
 
-**Large photos** should be shrunk only once. This writes one file and uses it again in later runs, until the images or the settings change:
+**Large photos** should be shrunk only once. Only JPEG files can be read at reduced size, and WebP photos take about half as long again as JPEG photos of the same size. This writes one file and uses it again in later runs, until the images or the settings change:
 
 ```csharp
 ImageFolder photos = new("images", shortSide: 96);                  // reads large JPEG files at reduced size
@@ -84,7 +84,7 @@ Things worth knowing:
 
 ## Moving pictures
 
-GIF and PNG files can hold a short animation. `ImageFile.Read` gives its first picture, and `ReadAnimation` all of them:
+GIF, WebP and PNG files can hold a short animation. `ImageFile.Read` gives its first picture, and `ReadAnimation` all of them:
 
 ```csharp
 Animation clip = ImageFile.ReadAnimation("cat.gif", channels: 3);   // clip.Frames is [frames, 3, height, width]
