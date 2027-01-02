@@ -47,6 +47,28 @@ public class OperationReportTests {
     }
 
     [Fact]
+    public void CountsTheBytesOfNewArrays() {
+        Tensor values = Tensor.Randn(300, 1000);
+        const long Size = 300 * 1000 * sizeof(float);
+        OperationReport report = OperationReport.Of(() => {
+            _ = new byte[10_000_000];                    // not an operation
+            values.Exp();
+            values.Exp().Reshape(1000, 300);
+        });
+        Assert.InRange(Row(report, "Exp").BytesCreated, 2 * Size, 2 * Size + 20_000);
+        Assert.Equal(report.BytesCreated, report.Operations.Sum(row => row.BytesCreated));
+        OperationMeter meter = OperationMeter.Of(() => {
+            using (OperationMeter.Step("Outer", 1)) {
+                using (OperationMeter.Step("Inner", 1)) {
+                    _ = new byte[1_000_000];
+                }
+            }
+        });
+        Assert.InRange(meter.Operations[("Inner", false)].BytesCreated, 1_000_000, 1_010_000);
+        Assert.InRange(meter.Operations[("Outer", false)].BytesCreated, 0, 10_000);
+    }
+
+    [Fact]
     public void AnErrorEndsTheReport() {
         Assert.Throws<ArgumentException>(() => OperationReport.Of(() => Tensor.Ones(2, 3).MatMul(Tensor.Ones(2, 3))));
         Assert.Null(OperationMeter.Current);
@@ -79,7 +101,8 @@ public class OperationReportTests {
         string[] lines = OperationReport.Of(() => Tensor.Ones(10).Exp()).ToString().Split(Environment.NewLine);
         Assert.StartsWith("Total ", lines[0]);
         Assert.Contains("everything else", lines[0]);
-        Assert.Equal(["Operation", "Runs", "ms"], lines[2].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.EndsWith(" MB", lines[0]);
+        Assert.Equal(["Operation", "Runs", "ms", "MB", "created"], lines[2].Split(' ', StringSplitOptions.RemoveEmptyEntries));
         Assert.Equal(["Exp", "1"], lines[3].Split(' ', StringSplitOptions.RemoveEmptyEntries)[..2]);
         Assert.Equal(4, lines.Length);
     }
