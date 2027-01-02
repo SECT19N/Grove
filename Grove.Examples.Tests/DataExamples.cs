@@ -89,9 +89,11 @@ public class DataExamples : Example {
 
         Tensor color = ImageFile.Read("noise.png");  // [3, 48, 64]
         Tensor gray = ImageFile.Read("noise.png", channels: 1);  // [1, 48, 64]
+        Tensor pages = ImageFile.ReadPages("noise.png");  // [1, 3, 48, 64], and more pages for TIFF files that have them
         #endregion
         Assert.Equal([3, 48, 64], color.Shape);
         Assert.Equal([1, 48, 64], gray.Shape);
+        Assert.Equal([1, 3, 48, 64], pages.Shape);
     }
 
     [Fact]
