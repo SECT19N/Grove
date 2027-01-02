@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Runtime.Intrinsics;
 
 namespace Grove.Data;
@@ -58,7 +58,7 @@ sealed class JpegDecoder {
     /// <param name="file">Contents of a JPEG file.</param>
     /// <param name="shortSide">If the image is larger, it may be read at 1/2, 1/4 or 1/8 of its size, but the shorter side keeps at least this many pixels.</param>
     /// <returns>Pixels from 0 to 1, channel after channel for each pixel, turned the way the camera was held.</returns>
-    public static (float[] Values, int Channels, int Height, int Width) Decode(byte[] file, int? shortSide = null) {
+    public static Pixels Decode(byte[] file, int? shortSide = null) {
         JpegDecoder decoder = new(file);
         decoder.ReadSegments();
         while (decoder.shrink < 8 && Math.Min(decoder.width, decoder.height) / (2 * decoder.shrink) >= shortSide) {
@@ -174,6 +174,7 @@ sealed class JpegDecoder {
         if (width is 0 || height is 0 || content[5] is not (1 or 3 or 4)) {
             throw new InvalidDataException("The JPEG header is damaged.");
         }
+        ImageFile.CheckSize(width, height);
         components = new Component[content[5]];
         for (int i = 0; i < components.Length; i++) {
             ReadOnlySpan<byte> part = content.Slice(6 + 3 * i, 3);
@@ -449,7 +450,7 @@ sealed class JpegDecoder {
         }
     }
 
-    private (float[] Values, int Channels, int Height, int Width) ToPixels() {
+    private Pixels ToPixels() {
         float[][] planes = Array.ConvertAll(components, component => Grow(component, ToPlane(component)));
         int channels = components.Length is 1 ? 1 : 3;
         float[] output = new float[checked(width * height * channels)];
@@ -457,7 +458,7 @@ sealed class JpegDecoder {
             for (int i = 0; i < output.Length; i++) {
                 output[i] = Unit(planes[0][i]);
             }
-            return (output, 1, height, width);
+            return new Pixels(output, 1, height, width);
         }
         bool plainRgb = components.Length is 3 && (adobeTransform is 0 || (adobeTransform < 0 && components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
         bool plainInk = components.Length is 4 && adobeTransform is not 2;
@@ -481,7 +482,7 @@ sealed class JpegDecoder {
             output[3 * i + 1] = Unit(green) * strength;
             output[3 * i + 2] = Unit(blue) * strength;
         }
-        return (output, 3, height, width);
+        return new Pixels(output, 3, height, width);
 
         static float Unit(float value) => Math.Clamp(value, 0, 255) / 255;
     }
@@ -617,7 +618,7 @@ sealed class JpegDecoder {
     }
 
     /// <summary>Turns and mirrors the image as the camera noted, so that it looks the same as in a viewer.</summary>
-    private (float[] Values, int Channels, int Height, int Width) Turn((float[] Values, int Channels, int Height, int Width) image) {
+    private Pixels Turn(Pixels image) {
         if (orientation is 1) {
             return image;
         }
@@ -634,6 +635,6 @@ sealed class JpegDecoder {
                 values.AsSpan((row * oldWidth + column) * channels, channels).CopyTo(output.AsSpan((y * newWidth + x) * channels));
             }
         }
-        return (output, channels, newHeight, newWidth);
+        return new Pixels(output, channels, newHeight, newWidth);
     }
 }

@@ -95,6 +95,21 @@ public class DataExamples : Example {
     }
 
     [Fact]
+    public void MovingPictures() {
+        File.WriteAllBytes("cat.gif", Convert.FromBase64String("R0lGODlhCAAGAIEAAAAAAPp4AAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAACAAGAAAIFQABCBwoMIBBggAMBkCoEKHDhwMDAgAh+QQBCgACACwAAAEABAADAIEAAAD6eAAAAAAAAAAIDAABCBAQQCBBgwECAgAh+QQBCgACACwBAAEABAADAIEAAAD6eAAAAAAAAAAIDAABCBAQQCBBgwECAgAh+QQBCgACACwCAAEABAADAIEAAAD6eAAAAAAAAAAIDAABCBAQQCBBgwECAgA7"));
+        #region Animation
+        Animation clip = ImageFile.ReadAnimation("cat.gif", channels: 3);
+        Console.WriteLine($"{clip.Total} pictures, the first is shown for {clip.Seconds[0]} seconds");
+        Tensor input = clip.Frames.Permute(1, 0, 2, 3).Unsqueeze(0);  // [1, 3, frames, height, width] for Conv3D
+
+        Animation part = ImageFile.ReadAnimation("cat.gif", start: 1, count: 100, every: 2);  // pictures 1, 3, 5, ... and at most 100
+        #endregion
+        Assert.Equal([1, 3, 4, 6, 8], input.Shape);
+        Check.Close(0.1, clip.Seconds[0]);
+        Assert.Equal([2, 3, 6, 8], part.Frames.Shape);
+    }
+
+    [Fact]
     public void Augment() {
         #region Compose
         ITransform augment = new Compose(

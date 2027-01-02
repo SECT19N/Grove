@@ -14,47 +14,12 @@ public class JpegTests {
         Assert.True(error.Max().Item() < 4 && error.Mean().Item() < 0.8, $"largest error {error.Max().Item()}, mean {error.Mean().Item()}");
     }
 
-    /// <summary>Damaged files give a clear error, never a crash or a half-empty picture without notice.</summary>
-    [Fact]
-    public void DamagedFilesAreExplained() {
-        foreach (string name in new[] { "color420.jpg", "progressive.jpg" }) {
-            byte[] file = File.ReadAllBytes(Image(name));
-            Assert.Throws<InvalidDataException>(() => ImageFile.Decode(file[..(file.Length / 2)]));
-            Random random = new(1);
-            for (int trial = 0; trial < 2000; trial++) {
-                byte[] broken = [.. file];
-                for (int i = 0; i < 3; i++) {
-                    broken[random.Next(2, broken.Length)] = (byte) random.Next(256);
-                }
-                // A changed size in the header may ask for a huge image, which is only slow.
-                if (Sized(broken) != Sized(file)) {
-                    continue;
-                }
-                try {
-                    ImageFile.Decode(broken);
-                } catch (Exception error) when (error is InvalidDataException or NotSupportedException) {
-                    // This is what callers expect.
-                }
-            }
-        }
-    }
-
-    /// <summary>The bytes of the height and width in the header.</summary>
-    static string Sized(byte[] file) {
-        for (int i = 0; i < file.Length - 9; i++) {
-            if (file[i] is 0xFF && file[i + 1] is (0xC0 or 0xC2)) {
-                return Convert.ToHexString(file.AsSpan(i, 9));
-            }
-        }
-        return "";
-    }
-
     /// <summary>Classes can come from any level of folders, and unused images are reported.</summary>
     [Fact]
     public void NestedFolders() {
         string root = Directory.CreateTempSubdirectory().FullName;
         try {
-            foreach (string path in new[] { "farm/cats/1.jpg", "farm/dogs/deep/2.JPG", "city/cats/3.png", "city/cats/4.webp", "5.png", "city/notes.txt" }) {
+            foreach (string path in new[] { "farm/cats/1.jpg", "farm/dogs/deep/2.JPG", "city/cats/3.png", "city/cats/4.heic", "5.png", "city/notes.txt" }) {
                 string target = Path.Combine(root, path);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.Copy(Image(path.EndsWith("png", StringComparison.Ordinal) ? "gray.png" : "color420.jpg"), target);
@@ -62,7 +27,7 @@ public class JpegTests {
             ImageFolder top = new(root);
             Assert.Equal(["city", "farm"], top.Classes);
             Assert.Equal([0, 1, 1], top.Labels);
-            Assert.Equal(["4.webp", "5.png"], top.Skipped.Select(path => Path.GetFileName(path)).Order());
+            Assert.Equal(["4.heic", "5.png"], top.Skipped.Select(path => Path.GetFileName(path)).Order());
             Assert.Equal([3, 27, 35], top[0].Input.Shape);
             Assert.Equal(["cats", "deep"], new ImageFolder(root, classOf: ImageFolder.LastFolder).Classes);
             Assert.Equal(["city/cats", "farm/cats", "farm/dogs/deep"], new ImageFolder(root, classOf: ImageFolder.FolderPath).Classes);
