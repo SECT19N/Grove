@@ -138,7 +138,7 @@ public sealed class Parameter {
                 packed.UnpackRow((int) rows[i], values.AsSpan(i * Shape[1], Shape[1]));
             }
         }
-        Tensor output = Tensor.FromArray(values, [.. indices.Shape, Shape[1]]);
+        Tensor output = OperationTrace.Add("LookupPacked", Tensor.FromArray(values, [.. indices.Shape, Shape[1]]), indices, packed);
         return addition is (Tensor up, Tensor down) ? output + up.IndexSelect(0, indices.Reshape(-1)).MatMul(down).Reshape(output.Shape) : output;
     }
 }

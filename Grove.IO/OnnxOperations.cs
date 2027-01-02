@@ -15,7 +15,14 @@ static class OnnxOperations {
     /// <param name="version">Version of the operations in the file.</param>
     /// <returns>The calculation, or null if the operation is not known.</returns>
     public static OnnxOperation? Find(OnnxStep step, int version)
-        => step.Domain is "" && All.TryGetValue(step.Kind, out Func<OnnxStep, int, OnnxOperation>? create) ? step.Settings.Values.Any(value => value is NotSupportedException) ? throw new NotSupportedException("a setting that Grove cannot read") : create(step, version) : null;
+        => OnnxRuntimeOperations.Find(step) is OnnxOperation own ? own : step.Domain is "" && All.TryGetValue(step.Kind, out Func<OnnxStep, int, OnnxOperation>? create) ? step.Settings.Values.Any(value => value is NotSupportedException) ? throw new NotSupportedException("a setting that Grove cannot read") : create(step, version) : null;
+
+    /// <summary>Names of the inputs that belong to the calculation and are not learned, such as scales and tables for positions.</summary>
+    public static IEnumerable<string> FixedInputs(OnnxStep step) => step.Inputs.Where((name, index) => name.Length > 0 && step.Kind switch {
+        "QuantizeLinear" or "DequantizeLinear" => index is 1, "QLinearMatMul" or "QLinearConv" or "QLinearAdd" or "QLinearMul" => index is 1 or 4 or 6, "QLinearSigmoid" or "QLinearAveragePool" or "QLinearGlobalAveragePool" => index is 1 or 3,
+        "QLinearConcat" => index is 0 || index % 3 is 0, "MatMulIntegerToFloat" => index is 2 or 3, "DynamicQuantizeMatMul" => index is 2, "MatMulNBits" or "GatherBlockQuantized" => index is 2 or 3,
+        "GroupQueryAttention" => index is 7 or 8, "RotaryEmbedding" => index is 2 or 3, _ => false
+    });
 
     static readonly Dictionary<string, Func<OnnxStep, int, OnnxOperation>> All = new() {
         // Number by number, with one input
@@ -54,7 +61,7 @@ static class OnnxOperations {
             int Place(int place) => Math.Clamp(place < 0 ? place + all.Length : place, 0, all.Length);
         },
         ["Size"] = (_, _) => inputs => [new OnnxValue([OnnxValue.Count(inputs[0]!.Shape)], [])],
-        ["Reshape"] = (step, _) => inputs => [Reshape(inputs[0]!, inputs.Length > 1 ? inputs[1]!.Sizes : step.Wholes("shape")!, step.Whole("allowzero", 0) is 1)],
+        ["Reshape"] = (step, _) => Once(inputs => [Reshape(inputs[0]!, inputs.Length > 1 ? inputs[1]!.Sizes : step.Wholes("shape")!, step.Whole("allowzero", 0) is 1)]),
         ["Flatten"] = (step, _) => inputs => {
             int axis = step.Whole("axis", 1);
             axis = axis < 0 ? axis + inputs[0]!.Rank : axis;
@@ -164,6 +171,7 @@ static class OnnxOperations {
         },
         ["QuantizeLinear"] = (step, _) => OnnxRounding.Quantize(step), ["DequantizeLinear"] = (step, _) => OnnxRounding.Dequantize(step), ["DynamicQuantizeLinear"] = (_, _) => OnnxRounding.QuantizeByRange,
         ["MatMulInteger"] = (_, _) => OnnxRounding.Multiply, ["ConvInteger"] = (step, _) => OnnxRounding.Convolve(step),
+        ["QLinearMatMul"] = (_, _) => OnnxRounding.MultiplyAndRound, ["QLinearConv"] = (step, _) => OnnxRounding.ConvolveAndRound(step),
         ["Einsum"] = (step, _) => {
             string pattern = step.Text("equation", "").Replace(" ", "");
             if (pattern.Contains('.')) {
@@ -239,7 +247,7 @@ static class OnnxOperations {
 
     // The longer ones
 
-    static int Dim(int dim, int rank) => dim < 0 ? dim + rank : dim;
+    public static int Dim(int dim, int rank) => dim < 0 ? dim + rank : dim;
 
     /// <summary>Lines up one number per channel with the channels of an input.</summary>
     static Tensor PerChannel(Tensor values, int rank) => values.Reshape([1, -1, .. Enumerable.Repeat(1, rank - 2)]);
@@ -322,6 +330,22 @@ static class OnnxOperations {
             result[i] = source[place];
         }
         return new OnnxValue(result, shape, value.Kind);
+    }
+
+    /// <summary>Rounded weights of the file are the same each time, so a step that only arranges them runs once.</summary>
+    static OnnxOperation Once(OnnxOperation run) {
+        OnnxValue? stored = null;
+        return inputs => {
+            if (stored is not null) {
+                return [stored];
+            }
+            OnnxValue[] results = run(inputs);
+            if (inputs is [{ IsFixed: true, IsSmall: true }, ..] && inputs.All(input => input is null or { IsFixed: true })) {
+                results[0].IsFixed = true;
+                stored = results[0];
+            }
+            return results;
+        };
     }
 
     public static OnnxValue Join(OnnxValue[] parts, int axis) {
@@ -431,7 +455,7 @@ static class OnnxOperations {
         => value * Tensor.Zeros(value.Shape).ScatterAdd(axis, index, Tensor.Ones(index.Shape)).Eq(0) + Tensor.Zeros(value.Shape).ScatterAdd(axis, index, updates);
 
     /// <summary>As in NumPy, a vector on the left is a row and one on the right is a column, and that dimension vanishes again.</summary>
-    static Tensor Multiply(Tensor a, Tensor b) {
+    public static Tensor Multiply(Tensor a, Tensor b) {
         Tensor result = (a.Rank is 1 ? a.Unsqueeze(0) : a).MatMul(b.Rank is 1 ? b.Unsqueeze(1) : b);
         result = b.Rank is 1 ? result.Squeeze(-1) : result;
         return a.Rank is 1 ? result.Squeeze(b.Rank is 1 ? -1 : -2) : result;
@@ -445,20 +469,7 @@ static class OnnxOperations {
     };
 
     /// <summary>Swaps dimensions. Rounded weights of the file are the same each time, so they are turned only once.</summary>
-    static OnnxOperation Transpose(OnnxStep step) {
-        OnnxValue? stored = null;
-        return inputs => {
-            if (stored is not null) {
-                return [stored];
-            }
-            OnnxValue value = inputs[0]!, turned = Turn(value, step.Wholes("perm") ?? [.. Enumerable.Range(0, value.Rank).Reverse()]);
-            if (value is { IsFixed: true, IsSmall: true }) {
-                turned.IsFixed = true;
-                stored = turned;
-            }
-            return [turned];
-        };
-    }
+    static OnnxOperation Transpose(OnnxStep step) => Once(inputs => [Turn(inputs[0]!, step.Wholes("perm") ?? [.. Enumerable.Range(0, inputs[0]!.Rank).Reverse()])]);
 
     /// <summary>One number for each side, usually 1.</summary>
     public static int[] PerSide(OnnxStep step, string setting, int count) => step.Wholes(setting) ?? [.. Enumerable.Repeat(1, count)];
@@ -529,7 +540,7 @@ static class OnnxOperations {
         };
     }
 
-    static OnnxOperation AveragePool(OnnxStep step) {
+    public static OnnxOperation AveragePool(OnnxStep step) {
         int[] kernel = step.Wholes("kernel_shape")!, stride = PerSide(step, "strides", kernel.Length), dilation = PerSide(step, "dilations", kernel.Length), none = new int[kernel.Length];
         return inputs => {
             Tensor value = inputs[0]!.Tensor;

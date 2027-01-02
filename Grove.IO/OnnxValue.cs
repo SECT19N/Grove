@@ -11,6 +11,8 @@ sealed class OnnxValue {
     /// <summary>Numbers of 8 bits, signed ones with their usual bits. Weights in the order for multiplying take their place, so that they are not in memory twice.</summary>
     private byte[]? codes;
     private OnnxWeights? weights;
+    /// <summary>The same for weights with 4 bits, and the scales they were packed with.</summary>
+    private (OnnxValue Scales, bool IsExact, PackedWeights Weights)? blocks;
     /// <summary>What the 8-bit numbers were calculated from. Empty if they do not depend on the input.</summary>
     private readonly Tensor[] sources = [];
     private readonly Lock own = new();
@@ -38,11 +40,14 @@ sealed class OnnxValue {
     /// <summary>Number type of the format for whole numbers, or 0 if it is not known.</summary>
     public int Type { get; init; }
 
+    /// <summary>How many bits the file uses for each of the small numbers: 8 or 4. In memory each has a byte.</summary>
+    public int Bits { get; init; } = 8;
+
     /// <summary>Whether it is stored in the file, so that it is the same each time.</summary>
     public bool IsFixed { get; set; }
 
     /// <summary>Whether it is kept in 8 bits.</summary>
-    public bool IsSmall => codes is not null || weights is not null;
+    public bool IsSmall => codes is not null || weights is not null || blocks is not null;
 
     /// <summary>The tensors that numbers of 8 bits depend on.</summary>
     public Tensor[] Sources => IsSmall ? sources : IsExact ? [] : [Tensor];
@@ -51,7 +56,7 @@ sealed class OnnxValue {
     public byte[] Codes {
         get {
             lock (own) {
-                return codes ?? weights!.Unpack();
+                return codes ?? weights?.Unpack() ?? OnnxBlocks.Unpack(blocks!.Value.Weights, Shape);
             }
         }
     }
@@ -100,11 +105,28 @@ sealed class OnnxValue {
             if (weights is not null && weights.Fits(groups, outputsLast)) {
                 return weights;
             }
-            OnnxWeights arranged = new(codes ?? weights!.Unpack(), Shape, Type is OnnxReader.SignedByte, groups, outputsLast);
+            OnnxWeights arranged = new(Codes, Shape, Type is OnnxReader.SignedByte, groups, outputsLast);
             if (IsFixed) {
                 (weights, codes) = (arranged, null);
             }
             return arranged;
+        }
+    }
+
+    /// <summary>The numbers as weights with 4 bits. Those of the file are packed only once, and then take the place of the numbers.</summary>
+    /// <param name="scales">The scales they belong to.</param>
+    /// <param name="isExact">Whether products must not round their inputs.</param>
+    /// <param name="pack">Packs them.</param>
+    public PackedWeights AsBlocks(OnnxValue scales, bool isExact, Func<byte[], PackedWeights> pack) {
+        lock (own) {
+            if (blocks is (OnnxValue known, bool isKnownExact, PackedWeights packed) && known == scales && isKnownExact == isExact) {
+                return packed;
+            }
+            PackedWeights fresh = pack(Codes);
+            if (IsFixed && scales.IsFixed && blocks is null) {
+                (blocks, weights, codes) = ((scales, isExact, fresh), null, null);
+            }
+            return fresh;
         }
     }
 

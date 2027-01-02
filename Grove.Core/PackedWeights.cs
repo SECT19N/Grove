@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Grove.Core;
 
@@ -48,8 +49,8 @@ public sealed class PackedWeights {
     private readonly Int4Matrix? small;
     private PackedCodes? forDevice;
 
-    private PackedWeights(NumberType type, int[] shape, bool outputsLast, byte[]? data, float[] scales, Int8Matrix? matrix = null) {
-        if (type is NumberType.Int4 or NumberType.Nf4 && shape.Length is 2 && Int4Matrix.CanMultiply(outputsLast ? shape[0] : shape[1])) {
+    private PackedWeights(NumberType type, int[] shape, bool outputsLast, byte[]? data, float[] scales, Int8Matrix? matrix = null, bool isExact = false) {
+        if (!isExact && type is NumberType.Int4 or NumberType.Nf4 && shape.Length is 2 && Int4Matrix.CanMultiply(outputsLast ? shape[0] : shape[1])) {
             // Only the fast order is kept.
             small = new Int4Matrix(data, scales, BlockOf(type), CodesOf(type), shape[0], shape[1], outputsLast);
             (data, scales) = (null, []);
@@ -185,6 +186,16 @@ public sealed class PackedWeights {
             : new PackedWeights(type, shape, outputsLast, bytes, scales);
     }
 
+    /// <summary>Builds 4-bit weights that are multiplied without rounding the inputs. That is slower on processors with instructions for 8-bit numbers, and as exact as with unpacked weights.</summary>
+    /// <param name="shape">Shape of the matrix, [outputs, inputs].</param>
+    /// <param name="bytes">Two codes in each byte, and each row starts with a new one.</param>
+    /// <param name="scales">One scale per 32 values of a row.</param>
+    internal static PackedWeights Exact(int[] shape, byte[] bytes, float[] scales) {
+        (int wantedBytes, int wantedScales) = SizesOf(NumberType.Int4, shape, false);
+        return bytes.Length == wantedBytes && scales.Length == wantedScales ? new PackedWeights(NumberType.Int4, shape, false, bytes, scales, isExact: true)
+            : throw new ArgumentException($"The weights need {wantedBytes} bytes and {wantedScales} scales, got {bytes.Length} and {scales.Length}.", nameof(bytes));
+    }
+
     /// <summary>Packed zeros, for weights that are replaced later.</summary>
     internal static PackedWeights Zeros(NumberType type, int[] shape, bool outputsLast) {
         (int bytes, int scales) = SizesOf(type, shape, outputsLast);
@@ -244,7 +255,8 @@ public sealed class PackedWeights {
     /// <param name="rows">Number of rows.</param>
     /// <returns>Values shaped [rows, outputs], or null.</returns>
     internal float[]? Multiply(float[] input, int rows) => Matrix is { CanMultiply: true } ? Matrix.Multiply(input, rows, scales) : small is not null ? small.Multiply(input, rows)
-        : Type is NumberType.Float16 or NumberType.BFloat16 ? OutputsLast ? MultiplyColumns(input, rows) : MultiplyRows(input, rows) : null;
+        : Type is NumberType.Float16 or NumberType.BFloat16 ? OutputsLast ? MultiplyColumns(input, rows) : MultiplyRows(input, rows)
+        : Type is NumberType.Int4 && !OutputsLast && shape.Length is 2 ? MultiplyRows(input, rows) : null;
 
     /// <summary>For 16-bit floats with the outputs in the columns: each thread unpacks a small part of its own columns at a time, so it stays in the cache.</summary>
     private float[] MultiplyColumns(float[] input, int rows) {
@@ -286,7 +298,7 @@ public sealed class PackedWeights {
         if (MatrixKernels.IsWorth(rows, outputs)) {
             MatrixKernels.Multiply(new MatrixView(input, 0, inputs, 1), (first, count, target) => {
                 float[] part = ArrayPool<float>.Shared.Rent(count * inputs);
-                ToFloats(first * inputs, part.AsSpan(0, count * inputs));
+                UnpackRows(first, part.AsSpan(0, count * inputs));
                 MatrixKernels.Copy(new MatrixView(part, 0, 1, inputs), inputs, 0, count, target);
                 ArrayPool<float>.Shared.Return(part);
             }, rows, inputs, outputs, output, 0);
@@ -296,7 +308,7 @@ public sealed class PackedWeights {
             float[] part = ArrayPool<float>.Shared.Rent(Together * inputs);
             for (int first = start * Together; first < Math.Min(end * Together, outputs); first += Together) {
                 int height = Math.Min(Together, outputs - first);
-                ToFloats(first * inputs, part.AsSpan(0, height * inputs));
+                UnpackRows(first, part.AsSpan(0, height * inputs));
                 for (int row = 0; row < rows; row++) {
                     ReadOnlySpan<float> own = input.AsSpan(row * inputs, inputs);
                     if (height is Together) {
@@ -311,6 +323,33 @@ public sealed class PackedWeights {
             ArrayPool<float>.Shared.Return(part);
         });
         return output;
+    }
+
+    /// <summary>Unpacks neighbouring rows.</summary>
+    private void UnpackRows(int first, Span<float> target) {
+        if (Type is NumberType.Float16 or NumberType.BFloat16) {
+            ToFloats(first * RowLength, target);
+            return;
+        }
+        for (int row = 0; row < target.Length / RowLength; row++) {
+            UnpackRow(first + row, target.Slice(row * RowLength, RowLength));
+        }
+    }
+
+    /// <summary>Unpacks a whole block of <see cref="NumberType.Int4"/>.</summary>
+    static void UnpackBlock(ReadOnlySpan<byte> pairs, float scale, Span<float> target) {
+        Vector128<byte> both = Vector128.Create(pairs[..16]), low = both & Vector128.Create((byte) 15), high = Vector128.ShiftRightLogical(both, 4);
+        Vector256<float> scales = Vector256.Create(scale);
+        (Vector128<ushort> lowFirst, Vector128<ushort> lowLast) = Vector128.Widen(low);
+        (Vector128<ushort> highFirst, Vector128<ushort> highLast) = Vector128.Widen(high);
+        // Each pair of neighbours: the lower half of a byte, and then the upper one.
+        Vector256<short> zero = Vector256.Create((short) 8);
+        Vector256<short> first = Vector256.WidenLower(Vector256.Create((lowFirst | highFirst << 8).AsByte(), default)).AsInt16() - zero;
+        Vector256<short> last = Vector256.WidenLower(Vector256.Create((lowLast | highLast << 8).AsByte(), default)).AsInt16() - zero;
+        (Vector256.ConvertToSingle(Vector256.WidenLower(first)) * scales).CopyTo(target);
+        (Vector256.ConvertToSingle(Vector256.WidenUpper(first)) * scales).CopyTo(target[8..]);
+        (Vector256.ConvertToSingle(Vector256.WidenLower(last)) * scales).CopyTo(target[16..]);
+        (Vector256.ConvertToSingle(Vector256.WidenUpper(last)) * scales).CopyTo(target[24..]);
     }
 
     /// <summary>Unpacks 16-bit floats from any place.</summary>
@@ -368,6 +407,10 @@ public sealed class PackedWeights {
                 Span<float> table = stackalloc float[16];
                 for (int first = 0; first < length; first += block) {
                     float scale = scales[row * blocks + first / block];
+                    if (Type is NumberType.Int4 && first + block <= length) {
+                        UnpackBlock(own[(first / 2)..], scale, target[first..]);
+                        continue;
+                    }
                     for (int code = 0; code < 16; code++) {
                         table[code] = Type is NumberType.Int4 ? (code - 8) * scale : Nf4Codes[code] * scale;
                     }

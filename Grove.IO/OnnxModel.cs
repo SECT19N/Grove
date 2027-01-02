@@ -26,7 +26,7 @@ public sealed class OnnxModel : MultiModule {
         }
         List<string> problems = [];
         HashSet<string> averages = [.. graph.AllSteps.Where(step => step.Kind is "BatchNormalization").SelectMany(step => step.Inputs[3..5])];
-        HashSet<string> scales = [.. graph.AllSteps.Where(step => step.Kind is "QuantizeLinear" or "DequantizeLinear").Select(step => step.Inputs[1])];
+        HashSet<string> scales = [.. graph.AllSteps.SelectMany(OnnxOperations.FixedInputs)];
         network = new OnnxNetwork(graph, new OnnxBuilder(file.OperationSet, problems, averages, scales, (name, value) => AddParameter(name, value), AddBuffer));
         if (problems.Count > 0) {
             throw new NotSupportedException($"{source} has steps that Grove cannot do yet: {string.Join(", ", problems.Distinct().Order(StringComparer.Ordinal))}.");

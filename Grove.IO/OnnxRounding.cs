@@ -146,23 +146,24 @@ sealed class OnnxWeights {
 static class OnnxRounding {
     /// <summary>Smallest and largest number of a type.</summary>
     static (int Low, int High) RangeOf(int type) => type switch {
-        OnnxReader.UnsignedByte => (0, 255), OnnxReader.SignedByte => (-128, 127), OnnxReader.UnsignedShort => (0, 65535), OnnxReader.SignedShort => (-32768, 32767),
-        _ => throw new NotSupportedException($"numbers of the type {type} cannot be the result of rounding. 8 and 16 bits can.")
+        OnnxReader.UnsignedByte => (0, 255), OnnxReader.SignedByte => (-128, 127), OnnxReader.UnsignedShort => (0, 65535), OnnxReader.SignedShort => (-32768, 32767), OnnxReader.UnsignedHalf => (0, 15), OnnxReader.SignedHalf => (-8, 7),
+        _ => throw new NotSupportedException($"numbers of the type {type} cannot be the result of rounding. 4, 8 and 16 bits can.")
     };
 
     /// <summary>Divides by a scale and rounds.</summary>
     public static OnnxOperation Quantize(OnnxStep step) {
-        CheckBlocks(step);
+        CheckType(step);
         return inputs => {
             (OnnxValue value, OnnxValue scale, OnnxValue? zero) = (inputs[0]!, inputs[1]!, inputs.ElementAtOrDefault(2));
-            int type = zero is { Type: not 0 } ? zero.Type : step.Whole("output_dtype", 0) is int wanted and not 0 ? wanted : OnnxReader.UnsignedByte;
+            int type = zero is { Bits: 4 } ? zero.Type is OnnxReader.SignedByte ? OnnxReader.SignedHalf : OnnxReader.UnsignedHalf : zero is { Type: not 0 } ? zero.Type : step.Whole("output_dtype", 0) is int wanted and not 0 ? wanted : OnnxReader.UnsignedByte;
             (int low, int high) = RangeOf(type);
             using OperationStep? measured = OperationMeter.Step("QuantizeLinear", OnnxValue.Count(value.Shape));
             float[] values = value.Tensor.ToArray(), scales = scale.Tensor.ToArray();
             int[] zeros = ZerosOf(zero, scales.Length);
-            (int parts, int inner) = Parts(step, value.Shape, scales.Length);
-            if (type is OnnxReader.UnsignedByte or OnnxReader.SignedByte) {
-                return [new OnnxValue(All<byte>(), value.Shape, type is OnnxReader.SignedByte, value.Sources)];
+            int[]? places = BlockPlaces(step, value.Shape, scale.Shape);
+            (int parts, int inner) = places is null ? Parts(step, value.Shape, scales.Length) : (1, 1);
+            if (type is not (OnnxReader.UnsignedShort or OnnxReader.SignedShort)) {
+                return [new OnnxValue(All<byte>(), value.Shape, type is OnnxReader.SignedByte or OnnxReader.SignedHalf, value.Sources) { Bits = type is OnnxReader.UnsignedHalf or OnnxReader.SignedHalf ? 4 : 8 }];
             }
             return [new OnnxValue(Tensor.WithoutGradient(Tensor.FromArray(All<float>(), value.Shape), "QuantizeLinear", value.Sources), OnnxKind.Whole) { Type = type }];
 
@@ -170,7 +171,8 @@ static class OnnxRounding {
                 T[] rounded = new T[values.Length];
                 Kernels.Split(values.Length / Math.Max(1, inner), values.Length, (start, end) => {
                     for (int run = start; run < end; run++) {
-                        Round(values.AsSpan(run * inner, inner), rounded.AsSpan(run * inner, inner), scales[run % parts], zeros[run % parts], low, high);
+                        int part = places is null ? run % parts : places[run];
+                        Round(values.AsSpan(run * inner, inner), rounded.AsSpan(run * inner, inner), scales[part], zeros[part], low, high);
                     }
                 });
                 return rounded;
@@ -180,7 +182,7 @@ static class OnnxRounding {
 
     /// <summary>Turns rounded numbers back into floats.</summary>
     public static OnnxOperation Dequantize(OnnxStep step) {
-        CheckBlocks(step);
+        CheckType(step);
         OnnxValue? stored = null;
         return inputs => {
             if (stored is not null) {
@@ -190,14 +192,16 @@ static class OnnxRounding {
             using OperationStep? measured = OperationMeter.Step("DequantizeLinear", OnnxValue.Count(value.Shape));
             float[] scales = scale.Tensor.ToArray();
             int[] zeros = ZerosOf(zero, scales.Length);
-            (int parts, int inner) = Parts(step, value.Shape, scales.Length);
+            int[]? places = BlockPlaces(step, value.Shape, scale.Shape);
+            (int parts, int inner) = places is null ? Parts(step, value.Shape, scales.Length) : (1, 1);
             float[] result = new float[OnnxValue.Count(value.Shape)];
             byte[]? codes = value.IsSmall ? value.Codes : null;
             long[]? numbers = codes is null ? value.Numbers : null;
             bool isSigned = value.Type is OnnxReader.SignedByte;
             Kernels.Split(result.Length / Math.Max(1, inner), result.Length, (start, end) => {
                 for (int run = start; run < end; run++) {
-                    (float factor, int shift) = (scales[run % parts], zeros[run % parts]);
+                    int part = places is null ? run % parts : places[run];
+                    (float factor, int shift) = (scales[part], zeros[part]);
                     for (int i = run * inner; i < (run + 1) * inner; i++) {
                         result[i] = (codes is null ? numbers![i] - shift : (isSigned ? (sbyte) codes[i] : codes[i]) - shift) * factor;
                     }
@@ -229,13 +233,19 @@ static class OnnxRounding {
 
     /// <summary>Matrix product of 8-bit numbers. The sums are exact.</summary>
     public static OnnxValue[] Multiply(OnnxValue?[] inputs) {
-        (OnnxValue left, OnnxValue right) = (inputs[0]!.ToSmall(), inputs[1]!.ToSmall());
+        (int[] sums, int[] shape) = Product(inputs[0]!, inputs.ElementAtOrDefault(2), inputs[1]!, inputs.ElementAtOrDefault(3));
+        return [Sums(sums, shape, "MatMulInteger", inputs[0]!, inputs[1]!)];
+    }
+
+    /// <summary>The exact sums of a matrix product.</summary>
+    static (int[] Sums, int[] Shape) Product(OnnxValue left, OnnxValue? leftZero, OnnxValue right, OnnxValue? rightZeros) {
+        (left, right) = (left.ToSmall(), right.ToSmall());
         using OperationStep? measured = OperationMeter.Step("MatMulInteger", Math.Max(OnnxValue.Count(left.Shape), OnnxValue.Count(right.Shape)));
         if (left.Rank < 2 || right.Rank < 2) {
             throw new NotSupportedException("a product with a single row or column that is not a matrix.");
         }
-        (byte[] rows, int zero) = ToRows(left, inputs.ElementAtOrDefault(2));
-        long[] zeros = inputs.ElementAtOrDefault(3)?.Numbers ?? [0];
+        (byte[] rows, int zero) = ToRows(left, leftZero);
+        long[] zeros = rightZeros?.Numbers ?? [0];
         int columns = left.Shape[^1], outputs = right.Shape[^1];
         if (columns != right.Shape[^2] || zeros.Length != 1 && zeros.Length != outputs) {
             throw new ArgumentException($"[{string.Join(", ", left.Shape)}] and [{string.Join(", ", right.Shape)}] do not fit together.");
@@ -260,20 +270,29 @@ static class OnnxRounding {
                 }
             });
         }
-        return [Sums(product, shape, "MatMulInteger", left, right)];
+        return (product, shape);
     }
 
     /// <summary>Convolution of 8-bit numbers. Each window becomes a row of a matrix product.</summary>
     public static OnnxOperation Convolve(OnnxStep step) {
+        Func<OnnxValue, OnnxValue?, OnnxValue, OnnxValue?, (int[] Sums, int[] Shape)> convolve = Windows(step);
+        return inputs => {
+            (int[] sums, int[] shape) = convolve(inputs[0]!, inputs.ElementAtOrDefault(2), inputs[1]!, inputs.ElementAtOrDefault(3));
+            return [Sums(sums, shape, "ConvInteger", inputs[0]!, inputs[1]!)];
+        };
+    }
+
+    /// <summary>The exact sums of a convolution, from images, their zero, filters and their zeros.</summary>
+    static Func<OnnxValue, OnnxValue?, OnnxValue, OnnxValue?, (int[] Sums, int[] Shape)> Windows(OnnxStep step) {
         int groups = step.Whole("group", 1);
         if ((step.Wholes("kernel_shape") ?? step.Wholes("strides"))?.Length > 2) {
             throw new NotSupportedException("three-dimensional filters");
         }
-        return inputs => {
-            (OnnxValue images, OnnxValue filters) = (inputs[0]!.ToSmall(), inputs[1]!.ToSmall());
+        return (images, imageZero, filters, filterZeros) => {
+            (images, filters) = (images.ToSmall(), filters.ToSmall());
             using OperationStep? measured = OperationMeter.Step("ConvInteger", OnnxValue.Count(images.Shape));
-            (byte[] pixels, int zero) = ToRows(images, inputs.ElementAtOrDefault(2));
-            long[] zeros = inputs.ElementAtOrDefault(3)?.Numbers ?? [0];
+            (byte[] pixels, int zero) = ToRows(images, imageZero);
+            long[] zeros = filterZeros?.Numbers ?? [0];
             if (images.Rank > 4) {
                 throw new NotSupportedException("three-dimensional filters with 8 bits.");
             }
@@ -293,15 +312,15 @@ static class OnnxRounding {
             for (int image = 0; image < batch; image++) {
                 for (int group = 0; group < groups; group++) {
                     int source = (image * groups + group) * channels * height * width, target = (image * groups + group) * weights.Outputs * positions;
-                    int[] sums = weights.Multiply(Windows(source), group, zero, zeros.Length is 1 ? zeros : zeros.AsSpan(group * weights.Outputs, weights.Outputs));
+                    int[] sums = weights.Multiply(Cut(source), group, zero, zeros.Length is 1 ? zeros : zeros.AsSpan(group * weights.Outputs, weights.Outputs));
                     for (int i = 0; i < sums.Length; i++) {
                         result[target + i % weights.Outputs * positions + i / weights.Outputs] = sums[i];
                     }
                 }
             }
-            return [Sums(result, [batch, filters.Shape[0], .. sizes], "ConvInteger", images, filters)];
+            return (result, [batch, filters.Shape[0], .. sizes]);
 
-            byte[] Windows(int source) {
+            byte[] Cut(int source) {
                 byte[] windows = new byte[checked(positions * weights.Inputs)];
                 Kernels.Split(positions, windows.Length, (start, end) => {
                     for (int position = start; position < end; position++) {
@@ -322,6 +341,82 @@ static class OnnxRounding {
         };
     }
 
+    /// <summary>A matrix product with the result rounded to 8 bits again. Its inputs are two times numbers, scale and zero, and then the scale and zero of the result.</summary>
+    public static OnnxValue[] MultiplyAndRound(OnnxValue?[] inputs) {
+        (int[] sums, int[] shape) = Product(inputs[0]!, inputs[2], inputs[3]!, inputs[5]);
+        int outputs = shape[^1];
+        return [RoundSums(sums, shape, inputs, place => place % outputs)];
+    }
+
+    /// <summary>A convolution with the result rounded to 8 bits again. It can add a number with 32 bits to each channel first.</summary>
+    public static OnnxOperation ConvolveAndRound(OnnxStep step) {
+        Func<OnnxValue, OnnxValue?, OnnxValue, OnnxValue?, (int[] Sums, int[] Shape)> convolve = Windows(step);
+        return inputs => {
+            (int[] sums, int[] shape) = convolve(inputs[0]!, inputs[2], inputs[3]!, inputs[5]);
+            int positions = Math.Max(1, OnnxValue.Count(shape[2..])), channels = shape[1];
+            if (inputs.ElementAtOrDefault(8) is OnnxValue shift) {
+                long[] shifts = shift.Numbers;
+                for (int i = 0; i < sums.Length; i++) {
+                    sums[i] += (int) shifts[i / positions % channels];
+                }
+            }
+            return [RoundSums(sums, shape, inputs, place => place / positions % channels)];
+        };
+    }
+
+    /// <summary>Brings exact sums to the scale of the result. The weights can have a scale for each output.</summary>
+    static OnnxValue RoundSums(int[] sums, int[] shape, OnnxValue?[] inputs, Func<int, int> outputOf) {
+        if (inputs[1]!.Tensor.ToArray() is not [float first] || inputs[6]!.Tensor.ToArray() is not [float last]) {
+            throw new NotSupportedException("another scale for each row.");
+        }
+        float[] factors = Array.ConvertAll(inputs[4]!.Tensor.ToArray(), scale => first * scale / last);
+        bool isSigned = inputs[7]?.Type is OnnxReader.SignedByte;
+        (int low, int high) = isSigned ? (-128, 127) : (0, 255);
+        int zero = inputs[7] is OnnxValue own ? (int) own.Numbers[0] : 0;
+        byte[] rounded = new byte[sums.Length];
+        Kernels.Split(sums.Length, sums.Length, (start, end) => {
+            for (int i = start; i < end; i++) {
+                rounded[i] = (byte) (int) (Math.Clamp(MathF.Round(sums[i] * factors[factors.Length is 1 ? 0 : outputOf(i)]), low - zero, high - zero) + zero);
+            }
+        });
+        return new OnnxValue(rounded, shape, isSigned, [.. inputs[0]!.Sources, .. inputs[3]!.Sources]);
+    }
+
+    /// <summary>A product of 8-bit numbers that gives floats. The scales of the weights can differ for each output.</summary>
+    static OnnxValue[] MultiplyToReal(string name, OnnxValue left, OnnxValue leftScale, OnnxValue? leftZero, OnnxValue right, OnnxValue rightScale, OnnxValue? rightZero, OnnxValue? shift) {
+        (int[] sums, int[] shape) = Product(left, leftZero, right, rightZero);
+        float first = leftScale.Tensor.ToArray() is [float only] ? only : throw new NotSupportedException("another scale for each row.");
+        float[] factors = Array.ConvertAll(rightScale.Tensor.ToArray(), scale => first * scale), result = new float[sums.Length];
+        for (int i = 0; i < result.Length; i++) {
+            result[i] = sums[i] * factors[factors.Length is 1 ? 0 : i % shape[^1]];
+        }
+        Tensor product = Tensor.WithoutGradient(Tensor.FromArray(result, shape), name, [.. left.Sources, .. right.Sources]);
+        return [new OnnxValue(shift is null ? product : product + shift.Tensor)];
+    }
+
+    /// <summary>A product of 8-bit numbers that gives floats.</summary>
+    public static OnnxValue[] MultiplyToReal(OnnxValue?[] inputs)
+        => MultiplyToReal("MatMulIntegerToFloat", inputs[0]!, inputs[2]!, inputs.ElementAtOrDefault(4), inputs[1]!, inputs[3]!, inputs.ElementAtOrDefault(5), inputs.ElementAtOrDefault(6));
+
+    /// <summary>The same for floats on the left, which are rounded over their own range first.</summary>
+    public static OnnxValue[] RoundAndMultiply(OnnxValue?[] inputs) {
+        OnnxValue[] left = QuantizeByRange([inputs[0]]);
+        return MultiplyToReal("DynamicQuantizeMatMul", left[0], left[1], left[2], inputs[1]!, inputs[2]!, inputs.ElementAtOrDefault(3), inputs.ElementAtOrDefault(4));
+    }
+
+    static readonly OnnxStep Plain = new("", "", [], [], new Dictionary<string, object>());
+
+    /// <summary>Calculates with floats in between: each input comes as numbers, scale and zero, and the result is rounded to its own scale.</summary>
+    /// <param name="inputs">The inputs of the step.</param>
+    /// <param name="places">Where the numbers of each input are. Its scale and zero follow.</param>
+    /// <param name="scale">Where the scale of the result is. Its zero follows.</param>
+    /// <param name="function">The calculation.</param>
+    public static OnnxValue[] InReal(OnnxValue?[] inputs, int[] places, int scale, Func<Tensor[], Tensor> function) {
+        Tensor[] values = Array.ConvertAll(places, place => Dequantize(Plain)([inputs[place], inputs[place + 1], inputs.ElementAtOrDefault(place + 2)])[0].Tensor);
+        OnnxValue[] result = Quantize(Plain)([new OnnxValue(function(values)), inputs[scale], inputs.ElementAtOrDefault(scale + 1)]);
+        return result;
+    }
+
     /// <summary>Numbers from 0 to 255, and which of them stands for zero.</summary>
     static (byte[] Rows, int Zero) ToRows(OnnxValue value, OnnxValue? zero) {
         long own = zero is null ? 0 : zero.Numbers is [long only] ? only : throw new NotSupportedException("another zero for each row.");
@@ -340,12 +435,28 @@ static class OnnxRounding {
         return new OnnxValue(Tensor.WithoutGradient(Tensor.FromArray(floats, shape), name, [.. first.Sources, .. second.Sources]), OnnxKind.Whole) { Type = OnnxReader.SignedInteger };
     }
 
-    static void CheckBlocks(OnnxStep step) {
-        if (step.Whole("block_size", 0) is not 0) {
-            throw new NotSupportedException("one scale for each block (block_size)");
+    /// <summary>With a scale for each block, the place of the scale of each number. Null without blocks.</summary>
+    static int[]? BlockPlaces(OnnxStep step, int[] shape, int[] scales) {
+        int block = step.Whole("block_size", 0);
+        if (block is 0) {
+            return null;
         }
-        if (step.Whole("output_dtype", OnnxReader.UnsignedByte) is not (0 or 1 or OnnxReader.UnsignedByte or OnnxReader.SignedByte or OnnxReader.UnsignedShort or OnnxReader.SignedShort)) {
-            throw new NotSupportedException("a number type for results that is not 8 or 16 bits");
+        int axis = OnnxOperations.Dim(step.Whole("axis", 1), shape.Length);
+        int[] wanted = [.. shape.Select((size, dim) => dim == axis ? (size + block - 1) / block : size)];
+        if (!wanted.AsSpan().SequenceEqual(scales)) {
+            throw new ArgumentException($"Blocks of {block} in [{string.Join(", ", shape)}] need scales shaped [{string.Join(", ", wanted)}], not [{string.Join(", ", scales)}].");
+        }
+        int inner = OnnxValue.Count(shape[(axis + 1)..]), size = shape[axis];
+        int[] places = new int[OnnxValue.Count(shape)];
+        for (int i = 0; i < places.Length; i++) {
+            places[i] = (i / (size * inner) * wanted[axis] + i / inner % size / block) * inner + i % inner;
+        }
+        return places;
+    }
+
+    static void CheckType(OnnxStep step) {
+        if (step.Whole("output_dtype", OnnxReader.UnsignedByte) is not (0 or 1 or OnnxReader.UnsignedByte or OnnxReader.SignedByte or OnnxReader.UnsignedShort or OnnxReader.SignedShort or OnnxReader.UnsignedHalf or OnnxReader.SignedHalf)) {
+            throw new NotSupportedException("a number type for results that is not 4, 8 or 16 bits");
         }
     }
 

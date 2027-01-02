@@ -4,7 +4,7 @@ using System.Text;
 namespace Grove.IO.Tests;
 
 /// <summary>A value for a hand-written ONNX file.</summary>
-/// <param name="Type">Number type of the format: 1 float, 7 whole number, 9 yes or no.</param>
+/// <param name="Type">Number type of the format: 1 float, 7 whole number, 9 yes or no, 21 and 22 whole numbers with 4 bits.</param>
 /// <param name="Shape">Its sizes.</param>
 /// <param name="Numbers">Its numbers.</param>
 public sealed record OnnxNumbers(int Type, int[] Shape, double[] Numbers) {
@@ -17,7 +17,7 @@ public sealed record OnnxNumbers(int Type, int[] Shape, double[] Numbers) {
     /// <summary>The bytes as the format stores them.</summary>
     public byte[] Raw() => Type switch {
         1 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (float) number).AsSpan()).ToArray(), 7 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (long) number).AsSpan()).ToArray(), 
-        3 => Array.ConvertAll(Numbers, number => (byte) (sbyte) number), 4 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (ushort) number).AsSpan()).ToArray(), 5 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (short) number).AsSpan()).ToArray(),
+        3 => Array.ConvertAll(Numbers, number => (byte) (sbyte) number), 21 or 22 => [.. Numbers.Chunk(2).Select(pair => (byte) ((int) pair[0] & 15 | (pair.Length > 1 ? (int) pair[1] & 15 : 0) << 4))], 4 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (ushort) number).AsSpan()).ToArray(), 5 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (short) number).AsSpan()).ToArray(),
         6 => MemoryMarshal.AsBytes(Array.ConvertAll(Numbers, number => (int) number).AsSpan()).ToArray(), _ => Array.ConvertAll(Numbers, number => (byte) number)
     };
 }
@@ -48,6 +48,9 @@ public static class OnnxFiles {
         }]))
     ];
 
+    /// <summary>Makes a step one of ONNX Runtime's own.</summary>
+    public static byte[] Own(byte[] step) => [.. step, .. Field(7, "com.microsoft")];
+
     /// <summary>An input or output. Without a shape, the type is left out too.</summary>
     static byte[] Slot(string name, int type, int[]? shape) => [.. Field(1, name), .. shape is null ? [] : Field(2, Field(1, [.. Field(1, type), .. Field(2, [.. shape.SelectMany(size => Field(1, Field(1, size)))])]))];
 
@@ -59,7 +62,7 @@ public static class OnnxFiles {
 
     /// <summary>A whole file.</summary>
     public static byte[] Model(int version, byte[][] steps, (string Name, OnnxNumbers Value)[] inputs, string[] outputs, params byte[][] stored) => [
-        .. Field(1, 8), .. Field(8, Field(2, version)), .. Field(7, [
+        .. Field(1, 10), .. Field(8, Field(2, version)), .. Field(8, [.. Field(1, "com.microsoft"), .. Field(2, 1)]), .. Field(7, [
             .. steps.SelectMany(step => Field(1, step)), .. Field(2, "graph"), .. stored.SelectMany(constant => Field(5, constant)),
             .. inputs.SelectMany(input => Field(11, Slot(input.Name, input.Value.Type, input.Value.Shape))), .. outputs.SelectMany(output => Field(12, Slot(output, 0, null)))
         ])

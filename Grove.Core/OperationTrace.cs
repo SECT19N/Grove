@@ -5,7 +5,8 @@ namespace Grove.Core;
 /// <param name="Result">The result.</param>
 /// <param name="Inputs">What it was calculated from.</param>
 /// <param name="Numbers">Settings such as dimensions and sizes.</param>
-readonly record struct TracedOperation(string Name, Tensor Result, Tensor[] Inputs, int[] Numbers);
+/// <param name="Weights">Weights in a small number type, if it used some.</param>
+readonly record struct TracedOperation(string Name, Tensor Result, Tensor[] Inputs, int[] Numbers, PackedWeights? Weights = null);
 
 /// <summary>Writes down which operations run on this thread, so that a network can be stored as a list of them.</summary>
 static class OperationTrace {
@@ -49,6 +50,12 @@ static class OperationTrace {
     /// <returns>The result.</returns>
     public static Tensor Add(string name, Tensor result, Tensor input, params ReadOnlySpan<int> numbers) {
         current?.Add(new TracedOperation(name, result, [input], numbers.ToArray()));
+        return result;
+    }
+
+    /// <summary>Writes down an operation with weights in a small number type if a trace is on.</summary>
+    public static Tensor Add(string name, Tensor result, Tensor input, PackedWeights weights) {
+        current?.Add(new TracedOperation(name, result, [input], [], weights));
         return result;
     }
 

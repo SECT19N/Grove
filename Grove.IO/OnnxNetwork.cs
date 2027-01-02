@@ -21,7 +21,7 @@ sealed class OnnxScope(OnnxScope? outside, int loopLimit) {
 /// <param name="Version">Version of the operations.</param>
 /// <param name="Problems">Collects what Grove cannot do.</param>
 /// <param name="Averages">Names of the averages of batch norm. They are not learned by gradients.</param>
-/// <param name="Scales">Names of the steps between rounded numbers. They are not learned either.</param>
+/// <param name="Scales">Names of the steps between rounded numbers, and of tables for positions. They are not learned either.</param>
 /// <param name="AddWeight">Registers a weight.</param>
 /// <param name="AddAverage">Registers a value that is saved but not trained.</param>
 sealed record OnnxBuilder(int Version, List<string> Problems, HashSet<string> Averages, HashSet<string> Scales, Func<string, Tensor, Parameter> AddWeight, Func<string, Tensor, Buffer> AddAverage);
@@ -76,6 +76,7 @@ sealed class OnnxNetwork {
         HashSet<string> known = [.. graph.Inputs.Select(input => input.Name), .. graph.Constants.Select(constant => constant.Name), .. graph.Steps.SelectMany(step => step.Outputs)];
         Outside = [.. entries.SelectMany(Uses).Concat(outputNames).Where(name => name.Length > 0 && !known.Contains(name)).Distinct()];
         finished = FindFinished();
+        graph.Constants.Clear();                                    // the values have them now, and weights that are packed must not stay here a second time
     }
 
     /// <summary>Its inputs, in the order of the file.</summary>
