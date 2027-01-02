@@ -197,4 +197,33 @@ public sealed class OnnxTests : IDisposable {
         small.Quantize(NumberType.Int8);
         Assert.Contains("Quantize", Assert.Throws<NotSupportedException>(() => Onnx.Save(path, small, sample)).Message);
     }
+
+    /// <summary>4-bit weights stay small in the file. The blocks of dense layers and tables are stored as they are, and those of transformers are rounded once more.</summary>
+    [Theory]
+    [InlineData(48, true)]
+    [InlineData(35, false)]
+    public void SavesFourBits(int features, bool hasLayer) {
+        Tensor tokens = Tensor.FromArray([.. Enumerable.Range(0, 21).Select(i => (float) (i * 7 % 20))], 3, 7);
+        Module[] layers = [new Embedding(20, features), .. hasLayer ? [new TransformerEncoderLayer(features, 2, 64, causal: true)] : Array.Empty<Module>(), new LayerNorm(), new Dense(20)];
+        Sequential words = new(layers);
+        words.Build(tokens);
+        Onnx.Save(path, words, tokens, wholeNumbers: true);
+        long before = new FileInfo(path).Length;
+        words.Quantize(NumberType.Int4);
+        Assert.True(Onnx.Save(path, words, tokens, wholeNumbers: true).AnyBatchSize);
+        Assert.True(new FileInfo(path).Length < before);
+        // Processors with fast 8-bit instructions round the inputs in Grove, but not in the file.
+        Check.Close(words.Forward(tokens).ToArray(), Onnx.Load(path).AsModule().Forward(tokens), hasLayer ? 0.6 : 0.1);
+
+        // Products with such weights can be loaded and saved again without any change.
+        Sequential dense = new(new Dense(40), new Dense(3));
+        Tensor sample = Tensor.Randn(2, 35);
+        dense.Build(sample);
+        dense.Quantize(NumberType.Int4);
+        Onnx.Save(path, dense, sample);
+        Module loaded = Onnx.Load(path).AsModule();
+        float[] expected = loaded.Forward(sample).ToArray();
+        Onnx.Save(path, loaded, sample);
+        Check.Close(expected, Onnx.Load(path).AsModule().Forward(sample), 1e-5);
+    }
 }

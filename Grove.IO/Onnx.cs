@@ -23,6 +23,12 @@ public static class Onnx {
 
     const int FormatVersion = 8;
 
+    /// <summary>The first version with numbers of 4 bits.</summary>
+    const int FormatVersionForHalves = 10;
+
+    /// <summary>Name for the operations of ONNX Runtime, which are not part of the standard.</summary>
+    const string RuntimeDomain = "com.microsoft";
+
     /// <summary>Loads a network from an ONNX file. Unlike a file of <see cref="ModelFile"/>, it needs no matching classes.</summary>
     /// <param name="path">File to read. If its weights are in a second file, that must be in the same folder.</param>
     /// <returns>The network, with the names of the file for its inputs, outputs and weights.</returns>
@@ -52,8 +58,8 @@ public static class Onnx {
         if (samples.Values.Any(sample => sample.Rank is 0 || sample.Size(0) is 0 || sample.Size(0) != samples.Values.First().Size(0))) {
             throw new ArgumentException("Every example needs a batch dimension at the front, all of the same size and not empty.", nameof(samples));
         }
-        if (model.Parameters().Any(parameter => parameter.Packed is not null)) {
-            throw new NotSupportedException("The network has weights in a small number type. Call Quantize(NumberType.Float32) first.");
+        if (model.Parameters().Any(parameter => parameter.Packed is not (null or { Type: NumberType.Int4 }))) {
+            throw new NotSupportedException("The network has weights in a small number type other than Int4. Call Quantize(NumberType.Float32) or Quantize(NumberType.Int4) first.");
         }
         if (All(model).Any(module => module is OnnxModel { HasInnerNetworks: true })) {
             throw new NotSupportedException("The network came from a file with conditions or loops. Only the way that the example takes could be saved, which would be wrong for other inputs.");
@@ -130,15 +136,22 @@ public static class Onnx {
         private readonly Dictionary<Tensor, string> names = new(ReferenceEqualityComparer.Instance), constants = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<Tensor> secondNames = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<Tensor, string> weightNames = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PackedWeights, string> packedNames = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PackedWeights, (string Codes, string Scales)> blockNames = new(ReferenceEqualityComparer.Instance), tableNames = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, string> lists = [];
         private readonly HashSet<string> usedNames = [];
         private readonly List<Message> nodes = [], stored = [];
         private int count;
+        private bool usesRuntime;
 
         public Graph(Trace first, Trace second, Module model, IReadOnlyCollection<string> wholeNumbers) {
             (this.first, this.second, this.wholeNumbers) = (first, second, wholeNumbers);
             foreach ((string name, Parameter weight) in model.NamedParameters()) {
-                weightNames.TryAdd(weight.Value, name);
+                if (weight.Packed is PackedWeights packed) {
+                    packedNames.TryAdd(packed, name);
+                } else {
+                    weightNames.TryAdd(weight.Value, name);
+                }
             }
         }
 
@@ -202,10 +215,13 @@ public static class Onnx {
                 graph.Add(12, Description(name, output, second.Outputs[name], 1));
             }
             Message model = new();
-            model.Add(1, FormatVersion);
+            model.Add(1, usesRuntime ? FormatVersionForHalves : FormatVersion);
             model.Add(2, "Grove");
             model.Add(7, graph);
             model.Add(8, new Message().Add(1, "").Add(2, OperationSet));
+            if (usesRuntime) {
+                model.Add(8, new Message().Add(1, RuntimeDomain).Add(2, 1));
+            }
             if (model.Length > int.MaxValue) {
                 throw new NotSupportedException("The network is larger than 2 GB, which one ONNX file cannot hold.");
             }
@@ -288,6 +304,12 @@ public static class Onnx {
                     return Node("CumSum", [Input(0), List(numbers[0])]);
                 case "MultiplyRows":
                     return Node("MatMul", [Input(0), names.ContainsKey(operation.Inputs[1]) ? Node("Transpose", [Input(1)], ("perm", new[] { 1, 0 })) : Turned(operation.Inputs[1], twin.Inputs[1])]);
+                case "MultiplyPacked" or "LookupPacked" when operation.Weights is not { Type: NumberType.Int4 } || operation.Weights != twin.Weights:
+                    throw new NotSupportedException("weights in a small number type other than Int4.");
+                case "MultiplyPacked":
+                    return MultiplyBlocks(Input(0), operation.Weights!);
+                case "LookupPacked":
+                    return GatherBlocks(Node("Cast", [Input(0)], ("to", 7)), operation.Weights!);
                 case "Conv" or "ConvTranspose":
                     return Node(operation.Name, [Input(0), Input(1)], ("strides", PerSide(0, 1)), ("pads", PerSide(2, 2)), ("dilations", PerSide(4, 1)), ("group", numbers[6]));
                 case "MaxPool":
@@ -298,6 +320,56 @@ public static class Onnx {
 
             // The numbers for height and width, or only that for the width.
             int[] PerSide(int place, int times) => [.. Enumerable.Repeat(isFlat ? new[] { numbers[place + 1] } : [numbers[place], numbers[place + 1]], times).SelectMany(sides => sides)];
+        }
+
+        const int Block = 32;
+
+        /// <summary>A product with 4-bit weights. ONNX Runtime wants the blocks along the inputs. Where Grove has them along the outputs, the weights are rounded again.</summary>
+        private string MultiplyBlocks(string input, PackedWeights weights) {
+            int outputs = weights.OutputsLast ? weights.Shape[1] : weights.Shape[0], inputs = weights.OutputsLast ? weights.Shape[0] : weights.Shape[1], blocks = (inputs + Block - 1) / Block;
+            if (!blockNames.TryGetValue(weights, out (string Codes, string Scales) names)) {
+                PackedWeights turned = weights.OutputsLast ? PackedWeights.Pack(weights.Unpack().T, NumberType.Int4) : weights;
+                byte[] rows = turned.ToBytes(), filled = new byte[outputs * blocks * Block / 2];
+                int length = (inputs + 1) / 2;
+                for (int row = 0; row < outputs; row++) {
+                    rows.AsSpan(row * length, length).CopyTo(filled.AsSpan(row * blocks * Block / 2));
+                }
+                string name = packedNames.GetValueOrDefault(weights) ?? "weights";
+                blockNames[weights] = names = (Store($"{name}.codes", [outputs, blocks, Block / 2], filled, OnnxReader.UnsignedByte), Store($"{name}.scales", [outputs, blocks], turned.Scales));
+            }
+            // Without accuracy_level, ONNX Runtime does not round the inputs to 8 bits, which would change the results of language models visibly.
+            return RuntimeNode("MatMulNBits", [input, names.Codes, names.Scales], ("K", inputs), ("N", outputs), ("bits", 4), ("block_size", Block));
+        }
+
+        /// <summary>Takes rows of 4-bit weights, such as the vectors of tokens. Here the blocks are the same as in Grove.</summary>
+        private string GatherBlocks(string index, PackedWeights weights) {
+            int rows = weights.Shape[0], columns = weights.Shape[1], length = (columns + 1) / 2, blocks = (columns + Block - 1) / Block;
+            if (!tableNames.TryGetValue(weights, out (string Codes, string Scales) names)) {
+                byte[] codes = weights.ToBytes();
+                if (columns % 2 is not 0) {
+                    // In the file, a row can begin in the middle of a byte.
+                    byte[] source = codes;
+                    codes = new byte[(rows * columns + 1) / 2];
+                    for (int i = 0; i < rows * columns; i++) {
+                        codes[i / 2] |= (byte) ((source[i / columns * length + i % columns / 2] >> 4 * (i % columns % 2) & 15) << 4 * (i % 2));
+                    }
+                }
+                string name = packedNames.GetValueOrDefault(weights) ?? "table";
+                tableNames[weights] = names = (Store($"{name}.table", [rows, columns], codes, OnnxReader.UnsignedHalf), Store($"{name}.tableScales", [rows, blocks], weights.Scales));
+            }
+            string zeros = Once($"table zeros {rows} {blocks}", () => {
+                byte[] eights = new byte[(rows * blocks + 1) / 2];
+                Array.Fill(eights, (byte) 0x88);
+                return Store("zeros", [rows, blocks], eights, OnnxReader.UnsignedHalf);
+            });
+            return RuntimeNode("GatherBlockQuantized", [names.Codes, index, names.Scales, zeros], ("bits", 4), ("block_size", Block), ("gather_axis", 0), ("quantize_axis", 1));
+        }
+
+        private string RuntimeNode(string kind, string[] inputs, params ReadOnlySpan<(string Name, object Value)> settings) {
+            usesRuntime = true;
+            string output = Unique($"{kind}_{++count}");
+            nodes.Add(NodeMessage(kind, inputs, output, settings).Add(7, RuntimeDomain));
+            return output;
         }
 
         /// <summary>Name of a value: a result of an earlier step, or a fixed tensor.</summary>
@@ -369,13 +441,13 @@ public static class Onnx {
 
         private string Once(string key, Func<string> create) => lists.TryGetValue(key, out string? name) ? name : lists[key] = create();
 
-        private string Store<TNumber>(string name, int[] shape, TNumber[] values) where TNumber : unmanaged {
+        private string Store<TNumber>(string name, int[] shape, TNumber[] values, int? type = null) where TNumber : unmanaged {
             string unique = Unique(name);
             Message tensor = new();
             foreach (int size in shape) {
                 tensor.Add(1, size);
             }
-            stored.Add(tensor.Add(2, typeof(TNumber) == typeof(float) ? 1 : 7).Add(8, unique).Add(9, MemoryMarshal.AsBytes<TNumber>(values).ToArray()));
+            stored.Add(tensor.Add(2, type ?? (typeof(TNumber) == typeof(float) ? 1 : 7)).Add(8, unique).Add(9, MemoryMarshal.AsBytes<TNumber>(values).ToArray()));
             return unique;
         }
 
