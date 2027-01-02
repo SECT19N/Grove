@@ -155,7 +155,7 @@ static class Kernels {
     /// <returns>The result in row-major order.</returns>
     public static float[] Binary<TOperation>(float[] a, int[] aShape, float[] b, int[] bShape, int[] shape)
         where TOperation : struct, IBinaryOperation {
-        float[] output = new float[Count(shape)];
+        float[] output = Arrays.Unfilled(Count(shape));
         if (output.Length is 0) {
             return output;
         }
@@ -215,7 +215,7 @@ static class Kernels {
     /// <param name="input">Values to change.</param>
     /// <returns>The results.</returns>
     public static float[] Unary<TOperation>(float[] input) where TOperation : struct, IUnaryOperation {
-        float[] output = new float[input.Length];
+        float[] output = Arrays.Unfilled(input.Length);
         Split(input.Length, input.Length * 4L, (start, end) => {
             int i = start, width = Vector<float>.Count;
             for (; i <= end - width; i += width) {
@@ -234,7 +234,7 @@ static class Kernels {
     /// <param name="max">Largest result.</param>
     /// <returns>The results.</returns>
     public static float[] Clamp(float[] input, float min, float max) {
-        float[] output = new float[input.Length];
+        float[] output = Arrays.Unfilled(input.Length);
         Split(input.Length, input.Length, (start, end) => {
             int i = start, width = Vector<float>.Count;
             Vector<float> lowest = new(min), highest = new(max);
@@ -257,7 +257,7 @@ static class Kernels {
     /// <param name="max">Upper end of the range, not included.</param>
     /// <returns>The results.</returns>
     public static float[] KeepInside(float[] gradient, float[] values, float min, float max) {
-        float[] output = new float[gradient.Length];
+        float[] output = Arrays.Unfilled(gradient.Length);
         Split(gradient.Length, gradient.Length, (start, end) => {
             int i = start, width = Vector<float>.Count;
             Vector<float> lowest = new(min), highest = new(max);
@@ -278,7 +278,7 @@ static class Kernels {
     /// <param name="function">Function of one number.</param>
     /// <returns>The results.</returns>
     public static float[] Map(float[] input, Func<float, float> function) {
-        float[] output = new float[input.Length];
+        float[] output = Arrays.Unfilled(input.Length);
         Split(input.Length, input.Length * 8L, (start, end) => {
             for (int i = start; i < end; i++) {
                 output[i] = function(input[i]);
@@ -335,7 +335,7 @@ static class Kernels {
     /// <param name="inner">Number of elements after the dimension.</param>
     /// <returns>Sums shaped [outer, inner].</returns>
     public static float[] SumMiddle(float[] input, int outer, int size, int inner) {
-        float[] output = new float[outer * inner];
+        float[] output = Arrays.Zeros(outer * inner);
         if (inner is 1) {
             Split(outer, input.Length, (start, end) => {
                 for (int row = start; row < end; row++) {
@@ -368,7 +368,7 @@ static class Kernels {
     /// <param name="order">Old dimension to place at each new position.</param>
     /// <returns>The reordered values.</returns>
     public static float[] Permute(float[] input, int[] shape, int[] order) {
-        float[] output = new float[input.Length];
+        float[] output = Arrays.Unfilled(input.Length);
         if (input.Length is 0) {
             return output;
         }
@@ -407,12 +407,12 @@ static class Kernels {
     /// <returns>The products, one after another.</returns>
     public static float[] MatMul(float[] left, int[] leftOffsets, float[] right, int[] rightOffsets, int rows, int inner, int columns) {
         int batch = leftOffsets.Length;
-        float[] output = new float[checked(batch * rows * columns)];
-        if (output.Length is 0 || inner is 0) {
-            return output;
-        }
         if (MatrixKernels.IsWorth(rows, columns)) {
             return MatrixKernels.Multiply(Views(leftOffsets, left, inner), Views(rightOffsets, right, columns), rows, inner, columns);
+        }
+        float[] output = Arrays.Zeros(checked(batch * rows * columns));
+        if (output.Length is 0 || inner is 0) {
+            return output;
         }
         long work = (long) batch * rows * inner * columns / 4;
         if (columns < Vector<float>.Count) {
@@ -475,12 +475,12 @@ static class Kernels {
     /// <param name="outputs">Rows of the right matrix.</param>
     /// <returns>Values shaped [rows, outputs].</returns>
     public static float[] MatMulTransposed(float[] left, float[] right, int rows, int inner, int outputs) {
-        float[] output = new float[checked(rows * outputs)];
-        if (output.Length is 0 || inner is 0) {
-            return output;
-        }
         if (MatrixKernels.IsWorth(rows, outputs)) {
             return MatrixKernels.Multiply([new MatrixView(left, 0, inner, 1)], [new MatrixView(right, 0, 1, inner)], rows, inner, outputs);
+        }
+        float[] output = Arrays.Zeros(checked(rows * outputs));
+        if (output.Length is 0 || inner is 0) {
+            return output;
         }
         const int Together = 8;
         int blocks = (outputs + Together - 1) / Together;

@@ -63,7 +63,7 @@ static class ConvolutionKernels {
     /// <returns>Values shaped [batch, filters, output height, output width].</returns>
     public static float[] Forward(float[] images, float[] weights, int batch, WindowShape shape) {
         int imageSize = shape.Filters * shape.OutputHeight * shape.OutputWidth;
-        float[] output = new float[checked(batch * imageSize)];
+        float[] output = Arrays.Zeros(checked(batch * imageSize));
         if (output.Length is not 0 && shape.Terms is not 0) {
             Run(images, batch, shape, (image, _, layout, rows, block) => FilterRows(rows, layout, weights, shape, block, output, image * imageSize));
         }

@@ -193,6 +193,7 @@ public sealed class Trainer {
                 }
             }
         } finally {
+            Arrays.Clear();                                          // nobody needs these sizes after the training
             foreach (Callback callback in Callbacks) {
                 callback.OnEnd(this);
             }

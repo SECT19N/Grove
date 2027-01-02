@@ -48,7 +48,7 @@ static class MatrixKernels {
     /// <param name="columns">Columns of the right matrices.</param>
     /// <returns>The products, one after another.</returns>
     public static float[] Multiply(ReadOnlySpan<MatrixView> left, ReadOnlySpan<MatrixView> right, int rows, int inner, int columns) {
-        float[] output = new float[checked(left.Length * rows * columns)];
+        float[] output = Arrays.Zeros(checked(left.Length * rows * columns));
         if (output.Length is 0 || inner is 0) {
             return output;
         }

@@ -160,7 +160,7 @@ public sealed partial class Tensor {
             new Edge(b, gradient => Broadcasting.SumToShape(Choose(condition, Scalar(0), gradient), b.shape))), [condition, a, b]);
 
         Tensor OnProcessor() {
-            float[] picks = condition.StretchTo(result).data, left = a.StretchTo(result).data, right = b.StretchTo(result).data, output = new float[picks.Length];
+            float[] picks = condition.StretchTo(result).data, left = a.StretchTo(result).data, right = b.StretchTo(result).data, output = Arrays.Unfilled(picks.Length);
             Kernels.Split(output.Length, output.Length, (start, end) => {
                 for (int i = start; i < end; i++) {
                     output[i] = picks[i] is not 0 ? left[i] : right[i];
@@ -360,7 +360,7 @@ public sealed partial class Tensor {
         int run = (end - start) * inner;
         using OperationStep? step = OperationMeter.Step("Slice", outer * run);
         if (outer * run is 0 || On(DeviceWith(this)?.CopyBlocks(storage, start * inner, size * inner, null, outer * run, 0, run, outer, run), ShapeWith(dim, end - start)) is not Tensor part) {
-            float[] output = new float[outer * run];
+            float[] output = Arrays.Unfilled(outer * run);
             for (int block = 0; block < outer; block++) {
                 data.AsSpan((block * size + start) * inner, run).CopyTo(output.AsSpan(block * run));
             }
@@ -434,7 +434,7 @@ public sealed partial class Tensor {
         }, "Gather", (gradient, device, target) => device.AddPicked(gradient.storage, target, index, outer, size, inner))), this, picked ?? new Tensor([.. index.Select(value => (float) value)], [index.Length]), dim);
 
         float[] OnProcessor(float[] data) {
-            float[] output = new float[checked(outer * count * inner)];
+            float[] output = Arrays.Unfilled(checked(outer * count * inner));
             Kernels.Split(outer, output.Length, (start, end) => {
                 for (int block = start; block < end; block++) {
                     int from = block * size * inner, to = block * count * inner;
@@ -499,7 +499,7 @@ public sealed partial class Tensor {
         using OperationStep? step = OperationMeter.Step("Concat", Kernels.Count(result));
         Device? device = DeviceWith(parts);
         DeviceArray? remote = null;
-        float[] output = new float[device is null ? Kernels.Count(result) : 0];
+        float[] output = Arrays.Unfilled(device is null ? Kernels.Count(result) : 0);
         Edge[] inputs = new Edge[parts.Length];
         int outer = Kernels.Count(result.AsSpan(0, dim)), row = Kernels.Count(result.AsSpan(dim)), offset = 0, start = 0;
         for (int i = 0; i < parts.Length; i++) {

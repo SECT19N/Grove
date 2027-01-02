@@ -38,7 +38,7 @@ public static class Autograd {
 /// <param name="Name">The operation, for reports. Only needed with <paramref name="Accumulate"/>, because the other function consists of operations with names.</param>
 readonly record struct Edge(Tensor Parent, Func<Tensor, Tensor>? Compute, Action<Tensor, float[]>? Accumulate = null, string Name = "", Action<Tensor, Device, DeviceArray>? AccumulateOnDevice = null);
 
-/// <summary>A gradient that is still being added up.</summary>
+/// <summary>A gradient that is still being added up. It is a holder of its array, see <see cref="Arrays"/>.</summary>
 sealed class PartialGradient {
     private readonly int[] shape;
     private Tensor? shared;
@@ -52,6 +52,9 @@ sealed class PartialGradient {
     /// <summary>The sum so far.</summary>
     public Tensor Total => remote is not null ? new Tensor(new Storage(remote, Kernels.Count(shape)), shape) : shared ?? new Tensor(total ?? new float[Kernels.Count(shape)], shape);
 
+    /// <summary>The array of the sum on the processor, if there is one.</summary>
+    public float[]? Held => total ?? shared?.Numbers.Present;
+
     /// <summary>Adds a contribution.</summary>
     /// <param name="gradient">Gradient from one use of the tensor.</param>
     public void Add(Tensor gradient) {
@@ -62,11 +65,14 @@ sealed class PartialGradient {
         }
         if (total is null && shared is null) {
             shared = gradient;            // not copied until a second contribution arrives
+            Arrays.Hold(Held);
             return;
         }
         using OperationStep? step = OperationMeter.Step("Add", Kernels.Count(shape));
         if (shared is not null && Tensor.AddOnDevice(shared, gradient) is Tensor sum) {
+            Arrays.Release(Held);
             shared = sum;
+            Arrays.Hold(Held);
         } else {
             Kernels.AddInto(Writable(), gradient.Data);
         }
@@ -75,10 +81,22 @@ sealed class PartialGradient {
     /// <summary>The sum so far as an array that may be changed.</summary>
     /// <returns>The array.</returns>
     public float[] Writable() {
-        total ??= remote is not null ? Total.ToArray() : shared is null ? new float[Kernels.Count(shape)] : shared.ToArray();
-        remote = null;
-        shared = null;
-        return total;
+        if (total is not null) {
+            return total;
+        }
+        int mark = Arrays.Mark();
+        float[] own;
+        if (remote is null && shared is null) {
+            own = Arrays.Zeros(Kernels.Count(shape));
+        } else {
+            own = Arrays.Unfilled(Kernels.Count(shape));
+            Total.Data.CopyTo(own, 0);
+        }
+        Arrays.Sweep(mark, own);
+        Arrays.Release(shared?.Numbers.Present);
+        Arrays.Hold(own);
+        (total, remote, shared) = (own, null, null);
+        return own;
     }
 
     /// <summary>Whether the sum is only on a device.</summary>

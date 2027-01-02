@@ -35,9 +35,11 @@ public sealed partial class Tensor {
             throw new ArgumentException("The gradient must have the shape of the tensor.", nameof(gradient));
         }
         PassBack(gradient, ResultsBeforeInputs(), null, (tensor, total) => {
-            if (tensor.edges.Length is 0) {
-                tensor.Collect(total);
+            if (tensor.edges.Length > 0) {
+                return false;
             }
+            tensor.Collect(total);
+            return true;
         });
     }
 
@@ -59,9 +61,11 @@ public sealed partial class Tensor {
         }
         Dictionary<Tensor, Tensor> found = [];
         PassBack(Ones(shape), order, useful, (tensor, total) => {
-            if (wanted.Contains(tensor)) {
-                found[tensor] = total;
+            if (!wanted.Contains(tensor)) {
+                return false;
             }
+            found[tensor] = total;
+            return true;
         });
         return Array.ConvertAll(tensors, tensor => found.TryGetValue(tensor, out Tensor? gradient) ? gradient : Zeros(tensor.shape));
     }
@@ -76,10 +80,11 @@ public sealed partial class Tensor {
     /// <param name="gradient">Gradient of this tensor.</param>
     /// <param name="order">Result of <see cref="ResultsBeforeInputs"/>.</param>
     /// <param name="useful">Only these tensors are visited, or null for all.</param>
-    /// <param name="report">Called once for each visited tensor.</param>
-    private void PassBack(Tensor gradient, List<Tensor> order, HashSet<Tensor>? useful, Action<Tensor, Tensor> report) {
+    /// <param name="report">Called once for each visited tensor. It returns true if the gradient is kept.</param>
+    private void PassBack(Tensor gradient, List<Tensor> order, HashSet<Tensor>? useful, Func<Tensor, Tensor, bool> report) {
         using IDisposable pause = Autograd.NoGrad();
         using IDisposable? backward = OperationMeter.Current?.Backward();
+        using IDisposable? arrays = Arrays.Follow();
         PartialGradient start = new(shape);
         start.Add(gradient);
         Dictionary<Tensor, PartialGradient> partial = new() { [this] = start };
@@ -88,7 +93,9 @@ public sealed partial class Tensor {
                 continue;
             }
             Tensor total = finished.Total;
-            report(tensor, total);
+            if (report(tensor, total)) {
+                Arrays.Leave(total.storage.Present);
+            }
             foreach (Edge edge in tensor.edges) {
                 if (useful?.Contains(edge.Parent) is false) {
                     continue;
@@ -97,17 +104,26 @@ public sealed partial class Tensor {
                     partial[edge.Parent] = sum = new PartialGradient(edge.Parent.shape);
                 }
                 if (edge.Compute is not null) {
-                    sum.Add(edge.Compute(total));
+                    int mark = Arrays.Mark();
+                    Tensor contribution = edge.Compute(total);
+                    Arrays.Sweep(mark, contribution.storage.Present);
+                    Arrays.Hold(contribution.storage.Present);
+                    sum.Add(contribution);
+                    Arrays.Release(contribution.storage.Present);
                 } else {
                     using OperationStep? step = OperationMeter.Step(edge.Name, total.storage.Length);
                     if (edge.AccumulateOnDevice is not null && DeviceForGradient(total, edge.Parent, sum.IsOnDevice) is Device device && sum.WritableOn(device) is DeviceArray target) {
                         edge.AccumulateOnDevice(total, device, target);
                         OperationMeter.RanOnDevice();
                     } else {
-                        edge.Accumulate!(total, sum.Writable());
+                        float[] own = sum.Writable();
+                        int mark = Arrays.Mark();
+                        edge.Accumulate!(total, own);
+                        Arrays.Sweep(mark, null);
                     }
                 }
             }
+            Arrays.Release(finished.Held);
         }
     }
 
