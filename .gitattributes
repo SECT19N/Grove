@@ -61,3 +61,6 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# test images must stay exactly as they are, also the ones that look like text
+Grove.Data.Tests/Images/** binary
