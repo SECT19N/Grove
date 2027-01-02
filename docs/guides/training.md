@@ -58,7 +58,7 @@ This saves after every epoch and also after every 500 updates, and keeps the las
 Console.WriteLine(OperationReport.Of(() => trainer.Fit(training)));
 ```
 
-This prints how often each kind of operation ran and how long it took, forwards and backwards. What is not an operation on tensors, such as reading files, is "everything else". "MB created" is the size of the new arrays. They are not in use at the same time, but the garbage collector must free them again, so an operation that creates many is worth a look. It works with and without a [graphics chip](graphics-chip.md#what-ran-where). `ModelSummary` shows the time per layer instead.
+This prints how often each kind of operation ran and how long it took, forwards and backwards. What is not an operation on tensors, such as reading files, is "everything else". "MB created" is the size of the new arrays. They are not in use at the same time, but the garbage collector must free them again, so an operation that creates many is worth a look. Without a graphics chip, the arrays of finished gradients are used again in the next step and do not count. It works with and without a [graphics chip](graphics-chip.md#what-ran-where). `ModelSummary` shows the time per layer instead.
 
 ## Reports and charts
 

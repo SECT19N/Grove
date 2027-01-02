@@ -15,7 +15,7 @@ public sealed partial class Tensor {
             Tensor remote = On(device.Softmax(input.storage, input.storage.Length / size, size, isLogarithm), input.shape)!;
             return OperationTrace.Add(isLogarithm ? "LogSoftmax" : "Softmax", Record(remote, new Edge(input, gradient => SoftmaxGradient(gradient, remote, size, isLogarithm))), input);
         }
-        float[] scores = input.data, output = new float[scores.Length];
+        float[] scores = input.data, output = Arrays.Unfilled(scores.Length);
         Kernels.Split(size is 0 ? 0 : scores.Length / size, scores.Length * 8L, (start, end) => {
             for (int row = start; row < end; row++) {
                 ReadOnlySpan<float> own = scores.AsSpan(row * size, size);
@@ -58,7 +58,7 @@ public sealed partial class Tensor {
             return On(device.SoftmaxGradient(gradient.storage, result.storage, gradient.storage.Length / size, size, isLogarithm), gradient.shape)!;
         }
         int width = Vector<float>.Count;
-        float[] output = result.data, wanted = gradient.data, total = new float[wanted.Length];
+        float[] output = result.data, wanted = gradient.data, total = Arrays.Unfilled(wanted.Length);
         Kernels.Split(size is 0 ? 0 : wanted.Length / size, wanted.Length * 8L, (start, end) => {
             for (int row = start; row < end; row++) {
                 ReadOnlySpan<float> own = wanted.AsSpan(row * size, size), values = output.AsSpan(row * size, size);
@@ -128,7 +128,7 @@ public sealed partial class Tensor {
         float total = shares is null ? rows : MathF.Max((float) Kernels.Sum(shares), 1e-12f);
         return Record(Scalar(-(float) Kernels.Sum(losses) / total), new Edge(scores, gradient => {
             using OperationStep? step = OperationMeter.Step("CrossEntropy", values.Length);
-            float[] changes = new float[values.Length];
+            float[] changes = Arrays.Zeros(values.Length);
             float slope = gradient.data[0] / total;
             Kernels.Split(rows, values.Length * 8L, (start, end) => {
                 for (int row = start; row < end; row++) {
@@ -160,7 +160,7 @@ public sealed partial class Tensor {
         using OperationStep? step = OperationMeter.Step("Silu", input.storage.Length);
         return Record(new Tensor(Kernels.Unary<SiluOperation>(input.data), input.shape), new Edge(input, gradient => {
             using OperationStep? step = OperationMeter.Step("Silu", input.storage.Length);
-            float[] values = input.data, wanted = gradient.data, changes = new float[values.Length];
+            float[] values = input.data, wanted = gradient.data, changes = Arrays.Unfilled(values.Length);
             Kernels.Split(values.Length, values.Length * 4L, (start, end) => {
                 int i = start, width = Vector<float>.Count;
                 for (; i <= end - width; i += width) {
@@ -187,7 +187,7 @@ public sealed partial class Tensor {
         Tensor Turn(Tensor tensor, float direction) {
             using OperationStep? step = OperationMeter.Step("Rope", tensor.storage.Length);
             int size = tensor.shape[^1], time = tensor.shape[^2], half = size / 2, width = Vector<float>.Count;
-            float[] values = tensor.data, across = cosines.data, up = sines.data, output = new float[values.Length];
+            float[] values = tensor.data, across = cosines.data, up = sines.data, output = Arrays.Unfilled(values.Length);
             Kernels.Split(values.Length / size, values.Length * 2L, (start, end) => {
                 for (int row = start; row < end; row++) {
                     int first = row * size, second = first + half, angle = row % time * half, i = 0;

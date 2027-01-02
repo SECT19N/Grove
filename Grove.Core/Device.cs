@@ -183,6 +183,9 @@ sealed class Storage {
     /// <summary>True if the CPU has no copy yet.</summary>
     public bool IsOnlyOnDevice => host is null;
 
+    /// <summary>The numbers for the CPU if it has a copy, otherwise null.</summary>
+    public float[]? Present => host;
+
     /// <summary>The numbers for the CPU. The first call waits for the device.</summary>
     public float[] Values => host ?? Fetch();
 

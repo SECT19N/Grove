@@ -23,7 +23,7 @@ public sealed partial class Tensor {
         }
         int run = input.data.Length / (batch * channels), count = batch * run;
         // All numbers are read before the work is split. A copy from a device on another thread would be missing in a report.
-        float[] values = input.data, scales = scale.data, shifts = shift.data, output = new float[values.Length], means = new float[channels], variances = new float[channels], inverse = new float[channels];
+        float[] values = input.data, scales = scale.data, shifts = shift.data, output = Arrays.Unfilled(values.Length), means = new float[channels], variances = new float[channels], inverse = new float[channels];
         ForEachChannel(channel => {
             double sum = 0, squares = 0;
             for (int row = 0; row < batch; row++) {
@@ -48,7 +48,7 @@ public sealed partial class Tensor {
             new Edge(input, gradient => {
                 (float[] sums, float[] products) = Statistics(gradient);
                 using OperationStep? step = OperationMeter.Step("BatchNormalization", values.Length);
-                float[] wanted = gradient.data, changes = new float[values.Length];
+                float[] wanted = gradient.data, changes = Arrays.Unfilled(values.Length);
                 ForEachChannel(channel => {
                     float factor = scales[channel] * inverse[channel], average = sums[channel] / count, slope = products[channel] / count * inverse[channel];
                     Vector<float> factors = new(factor), averages = new(average), slopes = new(slope), channelMean = new(means[channel]);
@@ -111,7 +111,7 @@ public sealed partial class Tensor {
             Tensor remote = On(normal, input.shape)!;
             return Record(remote, new Edge(input, gradient => NormalizeRowsGradient(gradient, remote, size, isCentered, name, null, numbers)));
         }
-        float[] values = input.data, output = new float[values.Length], factors = new float[rows];
+        float[] values = input.data, output = Arrays.Unfilled(values.Length), factors = new float[rows];
         Kernels.Split(rows, values.Length * 2L, (start, end) => {
             for (int row = start; row < end; row++) {
                 ReadOnlySpan<float> own = values.AsSpan(row * size, size);
@@ -142,7 +142,7 @@ public sealed partial class Tensor {
         }
         OperationMeter.Because(OperationMeter.NotOnChip);
         // The device keeps two numbers for each row, and the second one is the factor.
-        float[] own = factors ?? [.. remoteFactors!.Read(2 * rows).Where((_, i) => i % 2 is 1)], wanted = gradient.data, normal = result.data, changes = new float[normal.Length];
+        float[] own = factors ?? [.. remoteFactors!.Read(2 * rows).Where((_, i) => i % 2 is 1)], wanted = gradient.data, normal = result.data, changes = Arrays.Unfilled(normal.Length);
         Kernels.Split(rows, normal.Length * 2L, (start, end) => {
             for (int row = start; row < end; row++) {
                 ReadOnlySpan<float> slopes = wanted.AsSpan(row * size, size), values = normal.AsSpan(row * size, size);
