@@ -12,11 +12,11 @@ sealed record OnnxConstant(string Name, OnnxKind Kind, int[] Shape, float[]? Rea
     /// <summary>Number type of the format, such as 2 for 8 bits without a sign.</summary>
     public int Type { get; init; }
 
-    /// <summary>Numbers of 8 bits as they are in the file. Then there are no <see cref="Wholes"/>, which would take eight times the memory.</summary>
+    /// <summary>Numbers of 8 bits as they are in the file, or of 4 bits with a byte for each. Then there are no <see cref="Wholes"/>, which would take eight times the memory.</summary>
     public byte[]? Codes { get; init; }
 
     /// <summary>The value for calculations. Only for whole numbers.</summary>
-    public OnnxValue ToValue() => Codes is not null ? new OnnxValue(Codes, Shape, Type is OnnxReader.SignedByte) : new OnnxValue(Wholes!, Shape, Kind) { Type = Type };
+    public OnnxValue ToValue() => Codes is not null ? new OnnxValue(Codes, Shape, Type is OnnxReader.SignedByte or OnnxReader.SignedHalf) { Bits = Type is OnnxReader.UnsignedHalf or OnnxReader.SignedHalf ? 4 : 8 } : new OnnxValue(Wholes!, Shape, Kind) { Type = Type };
 }
 
 /// <summary>An input or output of a file. Sizes that can vary are null, and so is the shape if the file does not tell it.</summary>
@@ -61,6 +61,9 @@ sealed class OnnxReader {
 
     /// <summary>Number types of the format of whole numbers with 8 and 16 bits, and the usual one with 32.</summary>
     public const int UnsignedByte = 2, SignedByte = 3, UnsignedShort = 4, SignedShort = 5, SignedInteger = 6;
+
+    /// <summary>Number types of whole numbers with 4 bits. A byte of the file holds two of them.</summary>
+    public const int UnsignedHalf = 21, SignedHalf = 22;
 
     private readonly string folder;
 
@@ -241,7 +244,7 @@ sealed class OnnxReader {
 
     /// <summary>Kind of numbers for a number type of the format.</summary>
     public static OnnxKind KindOf(int type) => type switch {
-        1 or 10 or 11 or 16 => OnnxKind.Real, 2 or 3 or 4 or 5 or 6 or 7 or 12 or 13 => OnnxKind.Whole, 9 => OnnxKind.Truth,
+        1 or 10 or 11 or 16 => OnnxKind.Real, 2 or 3 or 4 or 5 or 6 or 7 or 12 or 13 or UnsignedHalf or SignedHalf => OnnxKind.Whole, 9 => OnnxKind.Truth,
         8 => throw new NotSupportedException("The file works with texts, which Grove cannot do."), _ => throw new NotSupportedException($"The file has numbers of the type {type}, which Grove does not know.")
     };
 
@@ -263,6 +266,7 @@ sealed class OnnxReader {
                 case 11: reals = Reals<double>(span, value => (float) value); break;
                 case 16: reals = Reals<ushort>(span, value => BitConverter.Int32BitsToSingle(value << 16)); break;
                 case UnsignedByte or SignedByte: codes = span.ToArray(); break;
+                case UnsignedHalf or SignedHalf: codes = Halves(span, count, type is SignedHalf); break;
                 case 9: wholes = Convert<byte, long>(span, value => value); break;
                 case 4: wholes = Convert<ushort, long>(span, value => value); break;
                 case 5: wholes = Convert<short, long>(span, value => value); break;
@@ -278,6 +282,8 @@ sealed class OnnxReader {
             };
         } else if (type is UnsignedByte or SignedByte) {
             codes = [.. Small().Select(value => (byte) value)];
+        } else if (type is UnsignedHalf or SignedHalf) {
+            codes = Halves([.. Small().Select(value => (byte) value)], count, type is SignedHalf);
         } else {
             wholes = [.. type is 7 or 12 or 13 ? fields.Where(field => field.Number is 7 or 11).SelectMany(field => field.Numbers()) : Small()];
         }
@@ -285,6 +291,19 @@ sealed class OnnxReader {
 
         IEnumerable<long> Small() => fields.Where(field => field.Number is 5).SelectMany(field => field.Numbers());
         static float[] Reals<TNumber>(ReadOnlySpan<byte> bytes, Converter<TNumber, float> convert) where TNumber : struct => Convert<TNumber, float>(bytes, convert);
+    }
+
+    /// <summary>Takes pairs of 4-bit numbers apart. The first is in the lower half. Signed ones get their usual bits.</summary>
+    static byte[] Halves(ReadOnlySpan<byte> pairs, int count, bool isSigned) {
+        if (pairs.Length != (count + 1) / 2) {
+            throw new FormatException("A value with 4 bits has not as many numbers as its shape says.");
+        }
+        byte[] codes = new byte[count];
+        for (int i = 0; i < count; i++) {
+            int code = pairs[i / 2] >> 4 * (i % 2) & 15;
+            codes[i] = (byte) (isSigned && code > 7 ? code - 16 : code);
+        }
+        return codes;
     }
 
     static TResult[] Convert<TNumber, TResult>(ReadOnlySpan<byte> bytes, Converter<TNumber, TResult> convert) where TNumber : struct => Array.ConvertAll(MemoryMarshal.Cast<byte, TNumber>(bytes).ToArray(), convert);

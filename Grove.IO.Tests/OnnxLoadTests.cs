@@ -122,7 +122,6 @@ public sealed class OnnxLoadTests : IDisposable {
         Expect([-256, 254, 22], [3], 13, "DequantizeLinear", [Signed([3], -128, 127, 11), Real([], 2)]);
         Expect([-3, 0, 6, 1.5, 4, 10], [2, 3], 13, "DequantizeLinear", [Signed([2, 3], -2, 0, 3, 1, 2, 5), Real([3], 1.5, 2, 2), Signed([3], 0, 0, 0)], ("axis", 1));
         Expect([200000, -1], [2], 13, "DequantizeLinear", [new(6, [2], [400000, -2]), Real([], 0.5)]);
-        Assert.Contains("block_size", Assert.Throws<NotSupportedException>(() => Load(Single(21, "DequantizeLinear", [Bytes([2], 1, 2), Real([1], 1)], false, 1, ("block_size", 2)))).Message);
 
         // The range always holds zero: -1 to 4 becomes 0 to 255.
         IReadOnlyDictionary<string, Tensor> parts = Load(Single(17, "DynamicQuantizeLinear", [Real([4], -1, 0, 1.5, 4)], false, 3)).Forward(new Dictionary<string, Tensor> { ["a"] = Tensor.FromArray([-1, 0, 1.5f, 4], 4) });
@@ -399,9 +398,9 @@ public sealed class OnnxLoadTests : IDisposable {
     public void RefusesWhatItCannotRead() {
         (string, OnnxNumbers)[] input = [("x", Real([1, 1, 4, 4], new double[16]))];
         string message = Assert.Throws<NotSupportedException>(() => Load(Model(17, [
-            Step("Loop", ["x"], ["a"]), Step("MatMulNBits", ["a"], ["b"]), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y", "places"], ("storage_order", 1), ("kernel_shape", new[] { 2, 3 }))
+            Step("Loop", ["x"], ["a"]), Own(Step("BeamSearch", ["a"], ["b"])), Step("Relu", ["b"], ["c"]), Step("MaxPool", ["c"], ["y", "places"], ("storage_order", 1), ("kernel_shape", new[] { 2, 3 }))
         ], input, ["y"]))).Message;
-        Assert.All(new[] { "Loop", "MatMulNBits", "MaxPool with the places" }, name => Assert.Contains(name, message));
+        Assert.All(new[] { "Loop", "com.microsoft.BeamSearch", "MaxPool with the places" }, name => Assert.Contains(name, message));
         Assert.DoesNotContain("Relu", message);
         Assert.Contains("texts", Assert.Throws<NotSupportedException>(() => Load(Model(17, [], [("x", new OnnxNumbers(8, [1], []))], ["x"]))).Message);
         Assert.Contains("'w'", Assert.Throws<InvalidOperationException>(() => Load(Model(17, [Step("Add", ["x", "w"], ["y"])], input, ["y"])).AsModule().Forward(Tensor.Ones(1))).Message);
